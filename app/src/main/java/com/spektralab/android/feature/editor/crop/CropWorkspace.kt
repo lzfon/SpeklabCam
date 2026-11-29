@@ -30,11 +30,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.spektralab.android.core.geometry.computeCenteredCrop
-import com.spektralab.android.core.geometry.computeCenteredCropByAspect
 import com.spektralab.android.core.geometry.cropAspectRatio
 import com.spektralab.android.core.geometry.cropAspectOptions
 import com.spektralab.android.core.geometry.cropRatioMirror
-import com.spektralab.android.core.geometry.overscanGateAspect
+import com.spektralab.android.core.geometry.cropRectFittedToAspect
+import com.spektralab.android.core.geometry.overscanGateAspectForCrop
 import com.spektralab.android.core.geometry.transposeCropAroundCenter
 import com.spektralab.android.feature.editor.EditorViewModel
 import com.spektralab.android.ui.components.OptionsDropdown
@@ -60,15 +60,19 @@ internal fun CropWorkspace(vm: EditorViewModel, modifier: Modifier = Modifier) {
         }
         val selection = vm.cropSelection
         // 片边开着时，成片会在裁剪框内部再按画幅门径居中收一刀（见 EditorParams.baseJson）。
-        // 这里把门径比例算出来：下拉里多一档「门径」可一键吸附，底部提示也用它。
+        // 朝向跟「框 + 旋转后」的长短边走，和渲染端同一套算法；这里多给一档「门径」可一键吸附。
+        val turnsOdd = Math.floorMod(vm.params.quarterTurns, 2) == 1
         val gate = if (vm.params.overscanActive && !vm.params.filmOff)
-            overscanGateAspect(vm.params.overscanFormat, source.width, source.height) else null
+            overscanGateAspectForCrop(vm.params.overscanFormat, selection[2], selection[3],
+                source.width, source.height, vm.params.quarterTurns) else null
+        // 吸附发生在源图空间，旋转会把长短边互换，所以这里用换回来的比例。
+        val gateFit = gate?.let { if (turnsOdd) 1f / it else it }
         // 横/竖模式：以当前裁剪框的实际宽高比为准（不是按下按钮才初始化），进来就看到当前框是横是竖。
         var portrait by remember {
             mutableStateOf(source.height > 0 && source.width > 0 &&
                 selection[3] * source.height > selection[2] * source.width)
         }
-        val lockedAspect = if (vm.cropAspect == "门径") gate else cropAspectRatio(vm.cropAspect)
+        val lockedAspect = if (vm.cropAspect == "门径") gateFit else cropAspectRatio(vm.cropAspect)
         Box(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)
                 .clip(RoundedCornerShape(12.dp)).background(Color.Black)
@@ -110,11 +114,13 @@ internal fun CropWorkspace(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 "比例", if (gate != null) cropAspectOptions(portrait) + "门径" else cropAspectOptions(portrait),
                 vm.cropAspect, Modifier.weight(1f)
             ) { aspect ->
-                if (aspect == "门径") {
-                    portrait = (gate ?: 1f) < 1f
+                if (aspect == "门径" && gate != null && gateFit != null) {
+                    // 吸附=在现有框内取门径比例的最大居中框，和成片实际取用的范围一致。
+                    portrait = gate < 1f
                     vm.cropAspect = aspect
-                    val crop = gate?.let { computeCenteredCropByAspect(it, source.width, source.height) } ?: selection
-                    vm.updateCropSelection(crop[0], crop[1], crop[2], crop[3])
+                    val snap = cropRectFittedToAspect(selection[0], selection[1], selection[2], selection[3],
+                        gateFit, source.width, source.height)
+                    vm.updateCropSelection(snap[0], snap[1], snap[2], snap[3])
                     return@OptionsDropdown
                 }
                 cropAspectRatio(aspect)?.let { portrait = it < 1f }

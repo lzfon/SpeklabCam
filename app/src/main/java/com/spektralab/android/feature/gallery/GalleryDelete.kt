@@ -1,36 +1,72 @@
 package com.spektralab.android.feature.gallery
 
+import android.Manifest
 import android.app.RecoverableSecurityException
+import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Log
 import androidx.activity.result.IntentSenderRequest
+import androidx.core.content.ContextCompat
 import com.spektralab.android.core.model.EditVersionUri
+import com.spektralab.android.data.library.SavedPhoto
 
 /**
  * 「从手机相册删除」的底层动作——真删原图，不是 App 内隐藏。
  *
- * 平台规则（决定上层能做成什么样）：
- *  - Android 11+：`MediaStore.createDeleteRequest` 可以一次交多张，系统只弹一个授权框；
- *  - Android 10：没有批量接口，只能逐张试删，被拦住时从 `RecoverableSecurityException` 里取授权 intent，
- *    所以多选 N 张就是 N 次系统框，绕不掉；
- *  - Android 9 及以下：需要 `WRITE_EXTERNAL_STORAGE`，本 App 没申请（避免连带触发存储与照片选取器权限口径），
- *    直接不支持，界面提示去系统相册删。
- * 我们自己写进相册的文件（OWNER_PACKAGE_NAME == 本包名）本来就有删除权，不用过系统授权。
+ * 两个必须绕的坑：
+ *  1. 系统照片选择器返回的是 content://media/picker/... 代理 uri，MediaProvider 不认它，
+ *     createDeleteRequest 直接返回 null。要先查回 _id，重新拼成标准
+ *     content://media/external/images/media/<id> 才谈得上删除。
+ *  2. 走选择器导入时 App 只有单张读授权，没有「照片」权限；没有它同样要不来删除授权。
+ *     所以下手前先确认运行时权限（13+ 是 READ_MEDIA_IMAGES，10-12 是 READ_EXTERNAL_STORAGE）。
  *
- * 注意：系统那道授权框不是我们的 UI，任何 App 都抑制不了；「不再提醒」只能跳过 App 自己的二次确认。
+ * 平台边界：Android 11+ 可以一次交多张（系统只弹一个框）；Android 10 没有批量接口，
+ * 只能逐张试删、从 RecoverableSecurityException 里取授权；Android 9 及以下需要
+ * WRITE_EXTERNAL_STORAGE（本 App 未申请），一律不支持。
+ * 系统那道授权框不是我们的 UI，任何 App 都抑制不了；「不再提醒」只跳过我们自己的二次确认。
  */
 internal object GalleryDelete {
+    private const val TAG = "SpekDelete"
+
     /** 这颗功能在当前设备上可用吗（Android 10 起）。 */
     val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
-    /** 只有系统相册里的媒体条目能这样删；App 派生成片、SAF 文档等一律排除，免得误删别的存储位置。 */
-    fun inMediaStore(uri: Uri): Boolean {
-        if (EditVersionUri.owns(uri)) return false
-        val authority = uri.authority ?: return false
-        return authority == "media" || authority.endsWith(".media") ||
-            authority == MediaStore.AUTHORITY || authority == "media.external"
+    /** 一张待删照片：库里的记录 + 真正能交给 MediaProvider 的标准 uri。 */
+    data class Target(val photo: SavedPhoto, val media: Uri)
+
+    /** 授权结果：Batch 一次覆盖多张（11+），One 一次一张（10 或批量接口不配合时）。 */
+    sealed class Consent {
+        data class Batch(val request: IntentSenderRequest, val targets: List<Target>) : Consent()
+        data class One(val request: IntentSenderRequest, val target: Target) : Consent()
+        /** 试删时就删掉了（本 App 自己的文件），不用问系统。 */
+        data class Deleted(val target: Target) : Consent()
+        data class None(val reason: String) : Consent()
+    }
+
+    val accessPermission: String
+        get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
+            else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    /** 有没有「能向系统要删除授权」的运行时权限。 */
+    fun hasAccess(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, accessPermission) == PackageManager.PERMISSION_GRANTED
+
+    /** 选择器 uri 转标准 MediaStore uri；查不到 _id（文件已不在或不是相册条目）返回 null。 */
+    fun canonicalize(context: Context, raw: String): Uri? {
+        val uri = Uri.parse(raw)
+        if (EditVersionUri.owns(uri) || uri.scheme != "content") return null
+        val id = try {
+            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getLong(0) else null }
+        } catch (failure: Exception) {
+            Log.w(TAG, "查 _id 失败 " + uri + ": " + failure)
+            null
+        } ?: return null
+        return ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
     }
 
     /** 这张图是不是本 App 自己写进相册的（是的话删除不用问系统）。 */
@@ -52,37 +88,41 @@ internal object GalleryDelete {
     fun deleteNow(context: Context, uris: List<Uri>): List<Uri> {
         val gone = ArrayList<Uri>(uris.size)
         for (uri in uris) {
-            try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) { }
+            try { context.contentResolver.delete(uri, null, null) }
+            catch (security: RecoverableSecurityException) { Log.i(TAG, "还需要系统授权：" + uri) }
+            catch (failure: Exception) { Log.w(TAG, "delete 失败 " + uri + ": " + failure) }
             if (!exists(context, uri)) gone += uri
         }
         return gone
     }
 
-    /** Android 11+ 的批量授权：一次弹一个系统框。失败返回 null（上层报“删不了”）。 */
-    fun batchConsent(context: Context, uris: List<Uri>): IntentSenderRequest? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || uris.isEmpty()) return null
+    /** 取一批照片的删除授权：11+ 先试批量，不配合就退回逐张。拿不到授权时 reason 里带原因。 */
+    fun consent(context: Context, targets: List<Target>): Consent {
+        if (targets.isEmpty()) return Consent.None("没有可删的照片")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val batch = try {
+                MediaStore.createDeleteRequest(context.contentResolver, targets.map { it.media })
+            } catch (failure: Exception) {
+                Log.w(TAG, "createDeleteRequest 抛异常: " + failure)
+                null
+            }
+            if (batch != null) {
+                val request = runCatching { IntentSenderRequest.Builder(batch).build() }.getOrNull()
+                if (request != null) return Consent.Batch(request, targets)
+            }
+            Log.i(TAG, "批量授权拿不到，改逐张")
+        }
+        val head = targets.first()
         return try {
-            IntentSenderRequest.Builder(MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender).build()
-        } catch (_: Exception) { null }
-    }
-
-    /**
-     * Android 10 的单张授权：先试删，成功就说明本来有权（返回 alreadyDeleted=true）；
-     * 被拦住则把系统授权 intent 交出去。
-     */
-    fun consentOne(context: Context, uri: Uri): QConsent {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return QConsent(null, false)
-        return try {
-            context.contentResolver.delete(uri, null, null)
-            QConsent(null, !exists(context, uri))
+            context.contentResolver.delete(head.media, null, null)
+            if (!exists(context, head.media)) Consent.Deleted(head) else Consent.None("系统没有给出这张的授权动作")
         } catch (security: RecoverableSecurityException) {
-            // getUserAction() 返回 RemoteAction，其 actionIntent（PendingIntent）就是系统删除授权动作。
-            QConsent(runCatching {
-                IntentSenderRequest.Builder(security.userAction.actionIntent).build()
-            }.getOrNull(), false)
-        } catch (_: Exception) { QConsent(null, false) }
+            val request =
+                runCatching { IntentSenderRequest.Builder(security.userAction.actionIntent).build() }.getOrNull()
+            if (request != null) Consent.One(request, head) else Consent.None("拿不到系统授权动作（RemoteAction 为空）")
+        } catch (failure: Exception) {
+            Log.w(TAG, "逐张删除异常 " + head.media + ": " + failure)
+            Consent.None("系统拒绝删除请求：" + failure.javaClass.simpleName + " " + failure.message.orEmpty())
+        }
     }
-
-    /** [request] 要拉起的系统授权；[alreadyDeleted] 为 true 表示不用问就已经删掉了。 */
-    data class QConsent(val request: IntentSenderRequest?, val alreadyDeleted: Boolean)
 }

@@ -85,6 +85,15 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
     LaunchedEffect(selection.deleteConsent) {
         selection.deleteConsent?.let { galleryDeleteLauncher.launch(it) }
     }
+    // 没有「照片」权限就向系统要一次：选择器只给了单张读授权，删不了原图。
+    val galleryDeletePermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            selection.onGalleryPermission(granted)
+        }
+    LaunchedEffect(selection.deletePermissionRequested) {
+        if (selection.deletePermissionRequested)
+            galleryDeletePermissionLauncher.launch(GalleryDelete.accessPermission)
+    }
     DisposableEffect(owner, controller) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) controller.refresh() }
         owner.lifecycle.addObserver(observer)

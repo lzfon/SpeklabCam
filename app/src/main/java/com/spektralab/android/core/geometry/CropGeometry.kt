@@ -103,6 +103,21 @@ fun cropRectFittedToAspect(x: Float, y: Float, w: Float, h: Float, target: Float
     }
 }
 
+/**
+ * 门径比例，但**朝向按裁剪框（加上旋转之后）的实际长短边**定，而不是源图原方位。
+ * 引擎是先按源图空间裁、再转 90° 的倍数，最后才画片边，所以横图裁成竖框、
+ * 或把竖图转成横的，齿孔都必须跟着换边——用源图方向判就会反过来。
+ */
+fun overscanGateAspectForCrop(
+    format: String, cropW: Float, cropH: Float, srcW: Int, srcH: Int, quarterTurns: Int,
+): Float {
+    val landscape = overscanGateAspect(format)
+    if (srcW <= 0 || srcH <= 0) return landscape
+    val box = if (cropW > 0f && cropH > 0f) (cropW * srcW) / (cropH * srcH) else srcW.toFloat() / srcH.toFloat()
+    val afterTurn = if (Math.floorMod(quarterTurns, 2) == 1) 1f / box else box
+    return if (afterTurn >= 1f) landscape else 1f / landscape
+}
+
 /** 片边画幅的门径宽高比（横持基准；竖图由重载函数取倒数）。 *//**
  * Gate ratio in the source image's orientation.
  *

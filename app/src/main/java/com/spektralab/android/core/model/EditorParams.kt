@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.spektralab.android.core.geometry.computeCenteredCropByAspect
 import com.spektralab.android.core.geometry.cropRectFittedToAspect
+import com.spektralab.android.core.geometry.overscanGateAspectForCrop
 import com.spektralab.android.core.geometry.overscanGateAspect
 import com.spektralab.android.core.geometry.FinishedCrop
 import com.spektralab.android.engine.StockCatalog
@@ -594,11 +595,14 @@ class EditorParams {
 
     private fun baseJson(srcW: Int, srcH: Int, preview: Boolean = false): JSONObject {
         require(unreadableSceneCurves == null || filmOff || preview) { "UNSUPPORTED_SCENE_CURVE" }
-        // 片边开启时不再丢掉用户裁剪：以用户的框为准，在框内部按画幅门径（gate）比例居中取用。
+        // 片边开启时不再丢掉用户裁剪：以用户的框为准，在框内部按画幅门径居中取用。
         // 旧逻辑是「有片边就整条退回全图居中」，表现为一加片边裁剪就消失。
+        // 门径朝向跟着「框 + 旋转后」的长短边变（横图裁成竖框 → 齿孔换到竖边），不再固定按源图方位。
         val c = if (overscanActive && !filmOff) {
-            cropRectFittedToAspect(cropX, cropY, cropW, cropH,
-                overscanGateAspect(overscanFormat, srcW, srcH), srcW, srcH)
+            val gate = overscanGateAspectForCrop(overscanFormat, cropW, cropH, srcW, srcH, quarterTurns)
+            // 拟合是在源图空间做的，旋转会把长短边互换，所以这里换回旋转前的比例。
+            val fitTarget = if (Math.floorMod(quarterTurns, 2) == 1) 1f / gate else gate
+            cropRectFittedToAspect(cropX, cropY, cropW, cropH, fitTarget, srcW, srcH)
         } else {
             floatArrayOf(cropX, cropY, cropW, cropH)
         }
