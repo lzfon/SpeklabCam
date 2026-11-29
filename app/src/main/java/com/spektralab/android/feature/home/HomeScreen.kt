@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.spektralab.android.R
@@ -379,6 +381,7 @@ private fun HomeActionBarItem(
  *  2. 下面一行同一水平线：智能配方（带所选配方全名与状态说明）贴屏幕左边，导入 | 拍摄胶囊贴右边。
  * 同一套形态：半透明主题绿底、白色图标文字；按下谁，谁翻成白底 + 主题绿。
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun HomeFloatingCluster(
     vm: EditorViewModel,
@@ -394,7 +397,7 @@ private fun HomeFloatingCluster(
     val recipe = vm.smartRecipe?.name ?: vm.smartStyle.title
     val recipeState = when {
         vm.smartImportRunning -> "准备 ${vm.smartImportCompleted}/${vm.smartImportTotal} 张照片"
-        vm.smartAutoEnabled -> "导入后逐张分析，自动选片与调色"
+        vm.smartAutoEnabled -> "自动分析配光与调色"
         else -> "自动处理已关闭，可手动应用"
     }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
@@ -414,24 +417,32 @@ private fun HomeFloatingCluster(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
+            // 两颗胶囊都是固定宽度：215dp（= 显示系统默认配方「电影浓郁」时量到的宽度）与 103dp
+            // （14+23+14 + 1 + 14+23+14）。以前它们都是 wrap content，配方名一长智能配方框就变宽，
+            // 把右边导入|拍摄簇从 103dp 压到 74dp，图标挤在一起——现在宽度不再随文字变。
+            Surface(modifier = Modifier.width(RecipeChipWidth),
+                shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
                 contentColor = Color.White, tonalElevation = 0.dp, shadowElevation = 4.dp) {
                 HomeClusterHalf(enabled = enabled, green = green, height = null, onClick = onSmart,
                     description = "智能配方 $recipe") { pressed ->
                     val fg = if (pressed) green else Color.White
                     Icon(Icons.Rounded.Palette, null, Modifier.size(21.dp), tint = fg)
                     Spacer(Modifier.width(8.dp))
-                    Column(Modifier.widthIn(max = 186.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.width(RecipeTextWidth), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        // 配方名全称可能超过框体：超出的部分循环滚动显示（不超出就不动）。
                         Text("智能配方 · $recipe", fontSize = 12.sp, lineHeight = 15.sp,
-                            fontWeight = FontWeight.Medium, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, color = fg)
+                            fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                            overflow = TextOverflow.Clip, color = fg,
+                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE))
                         Text(recipeState, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = if (pressed) green.copy(alpha = .85f) else Color.White.copy(alpha = .85f))
                     }
                 }
             }
-            Surface(shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
+            // requiredWidth：空间不够时也让导入|拍摄簇保持原宽，收缩的是左边那颗。
+            Surface(modifier = Modifier.requiredWidth(QuickActionWidth),
+                shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
                 contentColor = Color.White, tonalElevation = 0.dp, shadowElevation = 4.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     HomeFabHalf(Icons.Rounded.AddPhotoAlternate, "导入照片", enabled, green, onImport)
@@ -442,6 +453,11 @@ private fun HomeFloatingCluster(
         }
     }
 }
+
+/** 首页悬浮簇的固定宽度：智能配方框、配方文字区、导入|拍摄簇。 */
+private val RecipeChipWidth = 215.dp
+private val RecipeTextWidth = 158.dp
+private val QuickActionWidth = 103.dp
 
 /** 悬浮簇里可按下的一块：按下翻白底，松开回半透明主题绿。 */
 @Composable

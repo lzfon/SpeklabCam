@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.spektralab.android.R
 import com.spektralab.android.ui.theme.TheiaShapes
 import androidx.compose.foundation.layout.*
@@ -92,7 +93,11 @@ internal fun AdjustmentWorkspace(
                     // 单行控制条：左（工作台 · 工具菜单）居中拖动条 右（撤销 · 重做 · 导出）。
                     // 三组各自相对整行中线对齐，保证图标/文字落在同一条水平线上。
                     Box(Modifier.fillMaxWidth().height(handleHeight).padding(horizontal = 8.dp)) {
-                        Row(Modifier.align(Alignment.CenterStart),
+                        // 左右两组按钮的层级必须高于中间的拖动把手：把手的命中框原来是居中的 92dp 宽方块（现已收到 68dp），
+                        // 以前它压在「拍摄」按钮上，点图标右半边被把手吃掉（只等拖动、不等单击），
+                        // 表现就是拍摄按钮经常点不到。zIndex 抬上来后，重叠区优先给按钮，
+                        // 把手仍保留中间可见横线那一段可以拖。
+                        Row(Modifier.align(Alignment.CenterStart).zIndex(1f),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             // 工作台按钮：文字 + 箭头。收起时是「上箭头」（点它把工作台拉上来），
@@ -115,7 +120,7 @@ internal fun AdjustmentWorkspace(
                             }
                             // 工具菜单：重置、裁剪、编辑配方、复制配方收到一个入口里。
                             Box {
-                                IconButton(onClick = { toolMenuOpen = true }, modifier = Modifier.size(34.dp)
+                                IconButton(onClick = { toolMenuOpen = true }, modifier = Modifier.size(38.dp)
                                     .semantics { contentDescription = "打开工具菜单" }) {
                                     Icon(painterResource(R.drawable.ic_spk_toolbox), null,
                                         modifier = Modifier.size(20.dp),
@@ -151,13 +156,17 @@ internal fun AdjustmentWorkspace(
                                         onClick = { toolMenuOpen = false; onCopyRecipe() }, enabled = canTransfer)
                                 }
                             }
-                            IconButton(onClick = onCapture, modifier = Modifier.size(34.dp)
+                            // 拍摄：入口与侧栏同一颗线框相机图标；热区 40dp（34dp 时指尖常落在
+                            // 图标外的把手命中框上，这就是「总是点不到」的直接原因）。
+                            IconButton(onClick = onCapture, modifier = Modifier.size(38.dp)
                                 .semantics { contentDescription = "拍摄" }) {
-                                Icon(painterResource(R.drawable.ic_spk_tab_capture), null,
+                                Icon(painterResource(R.drawable.ic_spk_capture), null,
                                     modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
-                        Box(Modifier.align(Alignment.Center).width(92.dp).fillMaxHeight()
+                        // 把手命中框从 92dp 收到 68dp：可见横线仍是 22dp 宽居中，
+                        // 收掉的是本来压在左右按钮上的那两段死区。
+                        Box(Modifier.align(Alignment.Center).width(68.dp).fillMaxHeight()
                             .draggable(dragState, Orientation.Vertical)
                             .semantics {
                                 contentDescription = "调整预览大小"
@@ -168,11 +177,11 @@ internal fun AdjustmentWorkspace(
                                     true
                                 }
                             }, contentAlignment = Alignment.Center) {
-                            // 把手横线缩短到原来一半，拖动热区仍是 92dp 宽。
+                            // 可见横线保持 22dp 宽居中，位置与以前一致。
                             Box(Modifier.size(22.dp, 4.dp).background(MaterialTheme.colorScheme.outline,
                                 RoundedCornerShape(2.dp)))
                         }
-                        Row(Modifier.align(Alignment.CenterEnd),
+                        Row(Modifier.align(Alignment.CenterEnd).zIndex(1f),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             ControlButton("撤销上一步", canUndo, onUndo) { tint ->
