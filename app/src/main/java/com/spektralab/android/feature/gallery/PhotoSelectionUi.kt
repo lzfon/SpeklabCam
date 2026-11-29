@@ -148,7 +148,11 @@ internal fun PhotoRemovalDialog(selection: PhotoSelectionController, enabled: Bo
 
 /** 真删前的 App 侧确认框：写清「从手机相册内删除」，并给「不再提醒」勾选。 */
 @Composable
-internal fun PhotoDeleteDialog(selection: PhotoSelectionController, enabled: Boolean) {
+internal fun PhotoDeleteDialog(
+    selection: PhotoSelectionController,
+    enabled: Boolean,
+    onOpenSettings: () -> Unit = {},
+) {
     if (!selection.confirmingDelete) return
     var neverAsk by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = selection::dismissGalleryDelete,
@@ -166,6 +170,11 @@ internal fun PhotoDeleteDialog(selection: PhotoSelectionController, enabled: Boo
                     modifier = Modifier.size(30.dp))
                 Text(stringResource(R.string.photos_delete_no_remind), fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface)
+            }
+            // 系统权限框被拒过一次就不会再弹，这里给一条明路。
+            TextButton(onClick = onOpenSettings, modifier = Modifier.padding(top = 2.dp)) {
+                Text("删不掉？先去系统设置里允许本应用访问照片", fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.primary)
             }
         } },
         confirmButton = { TextButton(

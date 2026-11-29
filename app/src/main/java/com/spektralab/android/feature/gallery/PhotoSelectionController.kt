@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.result.IntentSenderRequest
 import androidx.compose.runtime.getValue
+import androidx.core.app.ActivityCompat
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.spektralab.android.R
@@ -144,9 +145,23 @@ internal class PhotoSelectionController(
     private var deleteBatch = listOf<GalleryDelete.Target>()
     private var deletedPhotos = listOf<SavedPhoto>()
 
+    /** 等用户（权限框、系统授权框）期间不占进度条，否则回调一旦不回来整页就被锁死。 */
+    private fun resetDeleteWait() {
+        deleteQueue = emptyList()
+        deleteBatch = emptyList()
+        deletedPhotos = emptyList()
+        deleteConsent = null
+        deletePermissionRequested = false
+        confirmingDelete = false
+        pending = false
+    }
+
     /** 底栏「相册删除」：先过我们自己的确认框，除非用户勾过不再提醒。 */
     fun requestGalleryDelete() {
-        if (pending || !canStart() || selected.isEmpty()) return
+        if (pending) return
+        // 上一次停在等权限/等授权上：直接重开，不留悬空状态。
+        if (deletePermissionRequested || deleteConsent != null) resetDeleteWait()
+        if (!canStart() || selected.isEmpty()) return
         if (!GalleryDelete.supported) {
             error = "Android 9 及以下不允许 App 删相册原图，请在系统相册里删除"
             return
@@ -163,28 +178,15 @@ internal class PhotoSelectionController(
         startGalleryDelete()
     }
 
-    /** 权限结果：给了继续删，没给就到此为止（不动相册，也不动库）。 */
-    fun onGalleryPermission(granted: Boolean) {
-        deletePermissionRequested = false
-        if (!granted) {
-            error = "没有「照片」访问权限就删不了相册原图；要么去系统设置里允许，要么在系统相册里删"
-            return
-        }
-        startGalleryDelete()
-    }
-
+    /** 先静默删掉本 App 自己写的，剩下的（系统相机、微信保存的）必须要「照片」权限才问得出删除请求。 */
     private fun startGalleryDelete() {
         if (pending || !canStart() || selected.isEmpty()) return
         val picked = selected.values.toList()
-        pending = true
         error = null
+        message = null
         deletedPhotos = emptyList()
         job = scope.launch {
             try {
-                if (!GalleryDelete.hasAccess(context)) {
-                    deletePermissionRequested = true
-                    return@launch
-                }
                 // 选择器给的 picker uri 不能直接删，先按 _id 换成标准相册 uri。
                 val targets = withContext(Dispatchers.IO) {
                     picked.mapNotNull { photo ->
@@ -192,16 +194,62 @@ internal class PhotoSelectionController(
                     }
                 }
                 if (targets.isEmpty()) {
-                    error = "选中的 ${picked.size} 张已经不是手机相册里的图片（原片被移走或已删），没有可删的"
+                    error = "选中的 " + picked.size + " 张已经不是手机相册里的图片（原片被移走或已删），没有可删的"
                     return@launch
                 }
-                if (targets.size < picked.size) message = "其中 ${picked.size - targets.size} 张不是相册原图，已跳过"
+                if (targets.size < picked.size) message = "其中 " + (picked.size - targets.size) + " 张不是相册原图，已跳过"
                 deleteQueue = targets
+                val mine = withContext(Dispatchers.IO) {
+                    deleteQueue.filter { GalleryDelete.ownedByApp(context, it.media) }.map { it.media }
+                }
+                if (mine.isNotEmpty()) {
+                    val gone = withContext(Dispatchers.IO) { GalleryDelete.deleteNow(context, mine) }
+                    settleGalleryDelete(gone)
+                    val goneSet = gone.toSet()
+                    deleteQueue = deleteQueue.filterNot { it.media in goneSet }
+                }
+                if (deleteQueue.isEmpty()) { finishGalleryDelete(); return@launch }
+                // 剩下的是别人写的：没媒体权限就连删除请求都要不到。
+                if (!GalleryDelete.hasAccess(context)) {
+                    if (!canAskMediaPermission()) {
+                        error = "没有「照片」权限，删不了手机相册里系统相机拍的照片。本 App 自己导出到相册的照片不受影响。" +
+ "想删系统相册的图，请到 设置 - 应用 - SpeklabCam - 权限 - 照片和视频 里允许，" +
+                            "或直接在系统相册里删。"
+                        finishGalleryDelete()
+                        return@launch
+                    }
+                    // 释放进度条去弹权限框，结果回来再续。
+                    pending = false
+                    deletePermissionRequested = true
+                    return@launch
+                }
                 stepGalleryDelete()
             } catch (cancelled: CancellationException) { throw cancelled }
-            finally { if (!deletePermissionRequested && deleteConsent == null) pending = false }
+            catch (failure: Exception) {
+                error = "删除没走通：" + failure.javaClass.simpleName + " " + failure.message.orEmpty()
+            } finally {
+                if (deleteConsent == null && !deletePermissionRequested) pending = false
+            }
         }
     }
+
+    /** 权限框还弹得出来吗？勾过「禁止」后就再也弹不出来了，别再空跑一轮。 */
+    private fun canAskMediaPermission(): Boolean {
+        val activity = (context as? android.app.Activity) ?: return true
+        if (GalleryDelete.hasAccess(activity)) return true
+        return ActivityCompat.shouldShowRequestPermissionRationale(activity, GalleryDelete.accessPermission) ||
+            !spokeAboutMediaPermission
+    }
+
+    /** 本机第一次为删除申请媒体权限（记在 SharedPreferences，不依赖 Activity 状态）。 */
+    private var spokeAboutMediaPermission: Boolean
+        get() = context.getSharedPreferences("theia_ui", android.content.Context.MODE_PRIVATE)
+            .getBoolean("media_perm_asked", false)
+        set(value) {
+            context.getSharedPreferences("theia_ui", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("media_perm_asked", value).apply()
+        }
+
 
     /** 推进一轮：有所有权的先删，剩下的换成系统授权请求；没有剩余就收口。 */
     private fun stepGalleryDelete() {
@@ -224,15 +272,23 @@ internal class PhotoSelectionController(
                     if (deleteQueue.isEmpty()) break
                     val consent = withContext(Dispatchers.IO) { GalleryDelete.consent(context, deleteQueue) }
                     when (consent) {
-                        // 11+ 批量：一个系统框覆盖剩下的全部。
+                        // 中途权限被收回：回到要权限，不占进度条。
+                        is GalleryDelete.Consent.Denied -> {
+                            pending = false
+                            deletePermissionRequested = true
+                            return@launch
+                        }
+                        // 11+ 批量：一个系统框覆盖剩下的全部；等结果期间不占进度条。
                         is GalleryDelete.Consent.Batch -> {
                             deleteBatch = consent.targets
+                            pending = false
                             deleteConsent = consent.request
                             return@launch
                         }
-                        // 10（或批量接口不配合）：一次一张，多选就是多弹几次，这是平台限制。
+                        // Android 10（或批量接口不配合）：一次一张，多选就是多弹几次，平台限制。
                         is GalleryDelete.Consent.One -> {
                             deleteBatch = listOf(consent.target)
+                            pending = false
                             deleteConsent = consent.request
                             return@launch
                         }
@@ -248,8 +304,25 @@ internal class PhotoSelectionController(
                 }
                 finishGalleryDelete()
             } catch (cancelled: CancellationException) { throw cancelled }
-            finally { if (!deletePermissionRequested && deleteConsent == null) pending = false }
+            catch (failure: Exception) {
+                error = "删除没走通：" + failure.javaClass.simpleName + " " + failure.message.orEmpty()
+            } finally {
+                if (deleteConsent == null && !deletePermissionRequested) pending = false
+            }
         }
+    }
+
+    /** 权限结果：给了就接着删剩下的；没给就说清去哪儿开，绝不把进度留着。 */
+    fun onGalleryPermission(granted: Boolean) {
+        deletePermissionRequested = false
+        spokeAboutMediaPermission = true
+        if (!granted) {
+            error = "没给「照片」权限，系统相册里的原图删不了。去 设置 - 应用 - SpeklabCam - 权限 - 照片和视频 里允许，" +
+                "或直接在系统相册里删；本应用不会假装删掉了它。"
+            finishGalleryDelete()
+            return
+        }
+        if (deleteQueue.isNotEmpty()) stepGalleryDelete() else startGalleryDelete()
     }
 
     /** 系统授权框关闭后由界面回调。取消也算收口：已删的照实记账。 */
@@ -260,7 +333,7 @@ internal class PhotoSelectionController(
         deleteBatch = emptyList()
         if (!approved) {
             error = if (deletedPhotos.isEmpty()) "已取消，没有删除任何照片"
-            else "已取消，剩余 ${deleteQueue.size} 张未删除"
+            else "已取消，剩余 " + deleteQueue.size + " 张未删除"
             finishGalleryDelete()
             return
         }
@@ -279,11 +352,16 @@ internal class PhotoSelectionController(
                 if (deleteQueue.isEmpty()) finishGalleryDelete()
                 else if (gone.isEmpty()) {
                     // 授权到手却删不动（文件已被别处移走 / ROM 吞了权限），别再循环要授权。
-                    error = "系统已允许删除，但剩余 ${deleteQueue.size} 张没能删掉"
+                    error = "系统已允许删除，但剩余 " + deleteQueue.size + " 张没能删掉"
                     finishGalleryDelete()
                 } else stepGalleryDelete()
             } catch (cancelled: CancellationException) { throw cancelled }
-            finally { if (!deletePermissionRequested && deleteConsent == null) pending = false }
+            catch (failure: Exception) {
+                error = "删除没走通：" + failure.javaClass.simpleName + " " + failure.message.orEmpty()
+                finishGalleryDelete()
+            } finally {
+                if (deleteConsent == null && !deletePermissionRequested) pending = false
+            }
         }
     }
 
@@ -301,13 +379,14 @@ internal class PhotoSelectionController(
         deletedPhotos = emptyList()
         confirmingDelete = false
         deletePermissionRequested = false
+        deleteConsent = null
         pending = false
         selected = emptyMap()
         active = false
         if (removed.isEmpty()) {
             if (error == null) error = "删除失败，照片还在手机相册里"
         } else {
-            message = "已从手机相册删除 ${removed.size} 张"
+            message = "已从手机相册删除 " + removed.size + " 张"
             scope.launch {
                 // 库里同步：标记隐藏，不物理删 DB 行（版本、相册、工作台引用都指向它）。
                 try { withContext(NonCancellable + Dispatchers.IO) { EditStore.hidePhotos(context, removed) } }

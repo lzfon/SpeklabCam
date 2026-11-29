@@ -45,15 +45,26 @@ internal object GalleryDelete {
         /** 试删时就删掉了（本 App 自己的文件），不用问系统。 */
         data class Deleted(val target: Target) : Consent()
         data class None(val reason: String) : Consent()
+        /** 没有媒体权限：向系统要不到删除授权，得先让用户给「照片」权限。 */
+        data object Denied : Consent()
     }
 
     val accessPermission: String
         get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
             else Manifest.permission.READ_EXTERNAL_STORAGE
 
-    /** 有没有「能向系统要删除授权」的运行时权限。 */
-    fun hasAccess(context: Context): Boolean =
-        ContextCompat.checkSelfPermission(context, accessPermission) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * 有没有能向系统要删除授权的运行时权限。
+     * 完整相册权限（13+ READ_MEDIA_IMAGES / 10-12 READ_EXTERNAL_STORAGE）之外，
+     * Android 14 的「部分访问」（只允许选定照片）也算——那些图到底能不能删，交给系统判定。
+     */
+    fun hasAccess(context: Context): Boolean {
+        if (ContextCompat.checkSelfPermission(context, accessPermission) == PackageManager.PERMISSION_GRANTED) return true
+        return Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        ) == PackageManager.PERMISSION_GRANTED
+    }
 
     /** 选择器 uri 转标准 MediaStore uri；查不到 _id（文件已不在或不是相册条目）返回 null。 */
     fun canonicalize(context: Context, raw: String): Uri? {
@@ -99,6 +110,11 @@ internal object GalleryDelete {
     /** 取一批照片的删除授权：11+ 先试批量，不配合就退回逐张。拿不到授权时 reason 里带原因。 */
     fun consent(context: Context, targets: List<Target>): Consent {
         if (targets.isEmpty()) return Consent.None("没有可删的照片")
+        // 剩的都是别人写的照片：没有媒体权限，系统连删除请求都不会给。
+        if (!hasAccess(context)) {
+            Log.i(TAG, "consent blocked: no media permission")
+            return Consent.Denied
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val batch = try {
                 MediaStore.createDeleteRequest(context.contentResolver, targets.map { it.media })

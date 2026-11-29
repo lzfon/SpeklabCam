@@ -280,7 +280,12 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
         }
     }
     PhotoRemovalDialog(selection, canAct)
-    PhotoDeleteDialog(selection, canAct)
+    PhotoDeleteDialog(selection, canAct, onOpenSettings = {
+        // 跳到本应用的系统设置页：权限被永久拒绝后只能在这儿开。
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.parse("package:" + context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    })
     PhotoOrganizationSheets(controller.organization)
     EditVersionsSheet(controller.versions, enabled && !controller.loading, onOpen = { photo, version ->
         controller.open(photo) { _ -> controller.versions.close(); onVersionOpen(version.editUri) }
