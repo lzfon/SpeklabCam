@@ -59,8 +59,12 @@ internal object GalleryDelete {
      * 完整相册权限（13+ READ_MEDIA_IMAGES / 10-12 READ_EXTERNAL_STORAGE）之外，
      * Android 14 的「部分访问」（只允许选定照片）也算——那些图到底能不能删，交给系统判定。
      */
+    /** 完整相册权限（不是「仅选定的照片」）。要不到它，升级权限也没有意义。 */
+    fun hasFullAccess(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, accessPermission) == PackageManager.PERMISSION_GRANTED
+
     fun hasAccess(context: Context): Boolean {
-        if (ContextCompat.checkSelfPermission(context, accessPermission) == PackageManager.PERMISSION_GRANTED) return true
+        if (hasFullAccess(context)) return true
         return Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(
             context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
         ) == PackageManager.PERMISSION_GRANTED
