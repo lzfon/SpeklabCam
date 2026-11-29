@@ -41,8 +41,6 @@ internal fun AdjustmentWorkspace(
     canReset: Boolean = false,
     onCrop: () -> Unit = {},
     canCrop: Boolean = false,
-    onFinishedCrop: () -> Unit = {},
-    canFinishedCrop: Boolean = false,
     canUndo: Boolean = false,
     canRedo: Boolean = false,
     onUndo: () -> Unit = {},
@@ -138,13 +136,6 @@ internal fun AdjustmentWorkspace(
                                             Spacer(Modifier.width(10.dp)); Text("裁剪")
                                         } },
                                         onClick = { toolMenuOpen = false; onCrop() }, enabled = canCrop)
-                                    DropdownMenuItem(
-                                        text = { Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(painterResource(R.drawable.ic_spk_scissors), null, Modifier.size(18.dp),
-                                                tint = MaterialTheme.colorScheme.onSurface)
-                                            Spacer(Modifier.width(10.dp)); Text("成片裁切")
-                                        } },
-                                        onClick = { toolMenuOpen = false; onFinishedCrop() }, enabled = canFinishedCrop)
                                     DropdownMenuItem(
                                         text = { Row(verticalAlignment = Alignment.CenterVertically) {
                                             Icon(painterResource(R.drawable.ic_spk_reset), null, Modifier.size(18.dp),

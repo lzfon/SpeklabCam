@@ -1,6 +1,7 @@
 package com.spektralab.android.feature.gallery
 
 import android.net.Uri
+import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -76,6 +77,14 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
         }
     }
     val owner = LocalLifecycleOwner.current
+    // 相册真删的系统授权框：控制器给一个 IntentSenderRequest，这里拉起并把结果原样交回去。
+    val galleryDeleteLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            selection.onGalleryConsent(result.resultCode == Activity.RESULT_OK)
+        }
+    LaunchedEffect(selection.deleteConsent) {
+        selection.deleteConsent?.let { galleryDeleteLauncher.launch(it) }
+    }
     DisposableEffect(owner, controller) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) controller.refresh() }
         owner.lifecycle.addObserver(observer)
@@ -262,6 +271,7 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
         }
     }
     PhotoRemovalDialog(selection, canAct)
+    PhotoDeleteDialog(selection, canAct)
     PhotoOrganizationSheets(controller.organization)
     EditVersionsSheet(controller.versions, enabled && !controller.loading, onOpen = { photo, version ->
         controller.open(photo) { _ -> controller.versions.close(); onVersionOpen(version.editUri) }

@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.spektralab.android.core.geometry.computeCenteredCropByAspect
+import com.spektralab.android.core.geometry.cropRectFittedToAspect
 import com.spektralab.android.core.geometry.overscanGateAspect
 import com.spektralab.android.core.geometry.FinishedCrop
 import com.spektralab.android.engine.StockCatalog
@@ -593,9 +594,11 @@ class EditorParams {
 
     private fun baseJson(srcW: Int, srcH: Int, preview: Boolean = false): JSONObject {
         require(unreadableSceneCurves == null || filmOff || preview) { "UNSUPPORTED_SCENE_CURVE" }
-        // 片边开启时，把源图居中裁到该画幅的门径（gate）比例，否则用用户的裁剪。
+        // 片边开启时不再丢掉用户裁剪：以用户的框为准，在框内部按画幅门径（gate）比例居中取用。
+        // 旧逻辑是「有片边就整条退回全图居中」，表现为一加片边裁剪就消失。
         val c = if (overscanActive && !filmOff) {
-            computeCenteredCropByAspect(overscanGateAspect(overscanFormat, srcW, srcH), srcW, srcH)
+            cropRectFittedToAspect(cropX, cropY, cropW, cropH,
+                overscanGateAspect(overscanFormat, srcW, srcH), srcW, srcH)
         } else {
             floatArrayOf(cropX, cropY, cropW, cropH)
         }

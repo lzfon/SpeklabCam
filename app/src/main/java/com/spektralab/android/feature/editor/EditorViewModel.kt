@@ -211,7 +211,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val app get() = getApplication<Application>()
 
-    internal val savedPhotos by lazy { com.spektralab.android.feature.gallery.SavedPhotosController(app, viewModelScope) }
+    internal val savedPhotos by lazy {
+        // 图库「相册删除」真删成功后，把这几张从工作台里摘掉，不留指向已删文件的空位。
+        com.spektralab.android.feature.gallery.SavedPhotosController(app, viewModelScope,
+            onGalleryDeleted = { uris -> uris.forEach { if (it in photos) removePhotoFromSession(it) } })
+    }
     internal val lightTableProjects by lazy { com.spektralab.android.feature.lighttable.LightTableProjectsController(app, viewModelScope) }
     internal val tableOutput by lazy { com.spektralab.android.feature.lighttable.TableOutputController(app, viewModelScope) }
     internal fun prepareVersionBoundary() {
@@ -296,45 +300,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     var hasPhoto by mutableStateOf(false)
         private set
     var isCropping by mutableStateOf(false)
-    // 成片裁切：在显影/调色/片边都完成后的成片上再裁一道，独立于源图裁剪。
-    var croppingFinished by mutableStateOf(false)
-        private set
     var cropWorkspaceBitmap by mutableStateOf<Bitmap?>(null)
         private set
-    private var finishedCropStart = com.spektralab.android.core.geometry.FinishedCrop.FULL
-    val cropSelection: FloatArray get() = if (croppingFinished) params.finishedCrop.let {
-        floatArrayOf(it.x, it.y, it.width, it.height)
-    } else floatArrayOf(params.cropX, params.cropY, params.cropW, params.cropH)
+    // 「成片裁切」入口已并入源图裁剪（见 EditorParams.baseJson 与 beginCrop）：
+    // params.finishedCrop 只作为历史兼容字段保留——旧存档带着它时照旧生效，界面不再写它。
+    val cropSelection: FloatArray get() = floatArrayOf(params.cropX, params.cropY, params.cropW, params.cropH)
 
     fun updateCropSelection(x: Float, y: Float, w: Float, h: Float) {
-        if (croppingFinished) params.finishedCrop = com.spektralab.android.core.geometry.FinishedCrop(x, y, w, h)
-        else { params.cropX = x; params.cropY = y; params.cropW = w; params.cropH = h }
+        params.cropX = x; params.cropY = y; params.cropW = w; params.cropH = h
         if (cropAspect == "原始") cropAspect = "自定义"
-    }
-
-    // 进入成片裁切：先把当前成片（不含已有成片裁切）转成位图作为裁剪底图。
-    fun beginFinishedCrop() {
-        if (busy || isExporting || isBatchExporting || isCropping || isApplyingEdits) return
-        val result = lastResult ?: return
-        val edit = params.copy().apply { finishedCrop = com.spektralab.android.core.geometry.FinishedCrop.FULL }
-        val photo = photoGeneration
-        val revision = renderGeneration
-        busy = true
-        viewModelScope.launch {
-            var bitmap: Bitmap? = null
-            try {
-                bitmap = withContext(Dispatchers.Default) { convertToBitmap(result, edit, resultColorSpace) }
-                if (photo != photoGeneration || revision != renderGeneration) return@launch
-                cropWorkspaceBitmap = bitmap; bitmap = null
-                finishedCropStart = params.finishedCrop
-                croppingFinished = true; cropAspect = "自定义"; isCropping = true
-            } catch (error: Exception) {
-                fail("成片裁切预览失败：${error.message.orEmpty()}")
-            } finally {
-                bitmap?.recycle()
-                if (photo == photoGeneration) busy = false
-            }
-        }
     }
 
     private fun releaseCropBitmap() {
@@ -1007,9 +981,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Enter the dedicated crop workspace and remember the pre-edit frame. */
     fun beginCrop() {
         if (isApplyingEdits) return
-        if (busy || isExporting || isBatchExporting || isCropping || sourceBitmap == null ||
-            (params.overscanActive && !params.filmOff)) return
-        croppingFinished = false
+        if (busy || isExporting || isBatchExporting || isCropping || sourceBitmap == null) return
         // 裁剪底图先按当前透视校正一遍，所见即所得。
         cropWorkspaceBitmap = com.spektralab.android.core.geometry.Perspective.preview(checkNotNull(sourceBitmap),
             params.perspectiveVertical, params.perspectiveHorizontal)
@@ -1019,11 +991,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Discard the current crop gesture and restore the frame on entry. */
     fun cancelCrop() {
-        if (croppingFinished) {
-            params.finishedCrop = finishedCropStart
-            croppingFinished = false; isCropping = false; releaseCropBitmap()
-            return
-        }
         val start = cropEditStart
         if (start != null && start.size == 4) {
             params.cropX = start[0]; params.cropY = start[1]
@@ -1036,10 +1003,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resetCropSelection() {
-        if (croppingFinished) {
-            params.finishedCrop = com.spektralab.android.core.geometry.FinishedCrop.FULL
-            cropAspect = "自定义"; return
-        }
         params.cropX = 0f; params.cropY = 0f; params.cropW = 1f; params.cropH = 1f
         cropAspect = "原始"
     }
@@ -1047,10 +1010,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Commit the crop overlay as a bounded geometry edit and re-render it. */
     fun finishCrop() {
         if (!isCropping) return
-        if (croppingFinished) {
-            isCropping = false; croppingFinished = false; releaseCropBitmap()
-            scheduleGrade(); return
-        }
         releaseCropBitmap()
         // Match the overlay's 2% minimum; a second 10% clamp changed valid selections.
         params.cropW = params.cropW.coerceIn(0.02f, 1f)
@@ -1058,7 +1017,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         params.cropX = params.cropX.coerceIn(0f, 1f - params.cropW)
         params.cropY = params.cropY.coerceIn(0f, 1f - params.cropH)
         isCropping = false
-        croppingFinished = false
         cropEditStart = null
         scheduleRender()
     }
@@ -2522,7 +2480,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun clearPhotoState() {
         releaseCropBitmap()
-        croppingFinished = false
         sceneCurveStart = null
         sceneCurveStartUnreadable = null
         paramsUri = null
