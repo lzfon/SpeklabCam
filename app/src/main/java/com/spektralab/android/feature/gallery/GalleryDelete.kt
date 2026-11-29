@@ -46,7 +46,7 @@ internal object GalleryDelete {
         data class Deleted(val target: Target) : Consent()
         data class None(val reason: String) : Consent()
         /** 没有媒体权限：向系统要不到删除授权，得先让用户给「照片」权限。 */
-        data object Denied : Consent()
+        data class Denied(val reason: String) : Consent()
     }
 
     val accessPermission: String
@@ -113,7 +113,7 @@ internal object GalleryDelete {
         // 剩的都是别人写的照片：没有媒体权限，系统连删除请求都不会给。
         if (!hasAccess(context)) {
             Log.i(TAG, "consent blocked: no media permission")
-            return Consent.Denied
+            return Consent.Denied("没有「照片」权限")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val batch = try {
@@ -136,6 +136,10 @@ internal object GalleryDelete {
             val request =
                 runCatching { IntentSenderRequest.Builder(security.userAction.actionIntent).build() }.getOrNull()
             if (request != null) Consent.One(request, head) else Consent.None("拿不到系统授权动作（RemoteAction 为空）")
+        } catch (denied: SecurityException) {
+            // 只有「仅选定的照片」授权时，范围外的图连删除请求都要不到，必须升级成完整相册权限。
+            Log.w(TAG, "访问范围不够，要不到删除请求 " + head.media + ": " + denied)
+            Consent.Denied("这几张不在已授予的相册访问范围内（只给了「仅选定的照片」）")
         } catch (failure: Exception) {
             Log.w(TAG, "逐张删除异常 " + head.media + ": " + failure)
             Consent.None("系统拒绝删除请求：" + failure.javaClass.simpleName + " " + failure.message.orEmpty())

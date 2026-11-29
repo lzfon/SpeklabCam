@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.result.IntentSenderRequest
 import androidx.compose.runtime.getValue
-import androidx.core.app.ActivityCompat
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.spektralab.android.R
@@ -144,6 +143,8 @@ internal class PhotoSelectionController(
     private var deleteQueue = listOf<GalleryDelete.Target>()
     private var deleteBatch = listOf<GalleryDelete.Target>()
     private var deletedPhotos = listOf<SavedPhoto>()
+    /** 为什么这轮要不到删除授权：升级成完整相册权限后，拒绝提示要说清卡在哪儿。 */
+    private var deniedReason: String? = null
 
     /** 等用户（权限框、系统授权框）期间不占进度条，否则回调一旦不回来整页就被锁死。 */
     private fun resetDeleteWait() {
@@ -209,16 +210,9 @@ internal class PhotoSelectionController(
                     deleteQueue = deleteQueue.filterNot { it.media in goneSet }
                 }
                 if (deleteQueue.isEmpty()) { finishGalleryDelete(); return@launch }
-                // 剩下的是别人写的：没媒体权限就连删除请求都要不到。
+                // 剩下的是别人写的：没有媒体权限，系统连删除请求都不会给，先去要权限。
                 if (!GalleryDelete.hasAccess(context)) {
-                    if (!canAskMediaPermission()) {
-                        error = "没有「照片」权限，删不了手机相册里系统相机拍的照片。本 App 自己导出到相册的照片不受影响。" +
- "想删系统相册的图，请到 设置 - 应用 - SpeklabCam - 权限 - 照片和视频 里允许，" +
-                            "或直接在系统相册里删。"
-                        finishGalleryDelete()
-                        return@launch
-                    }
-                    // 释放进度条去弹权限框，结果回来再续。
+                    deniedReason = "没有「照片」权限"
                     pending = false
                     deletePermissionRequested = true
                     return@launch
@@ -232,23 +226,6 @@ internal class PhotoSelectionController(
             }
         }
     }
-
-    /** 权限框还弹得出来吗？勾过「禁止」后就再也弹不出来了，别再空跑一轮。 */
-    private fun canAskMediaPermission(): Boolean {
-        val activity = (context as? android.app.Activity) ?: return true
-        if (GalleryDelete.hasAccess(activity)) return true
-        return ActivityCompat.shouldShowRequestPermissionRationale(activity, GalleryDelete.accessPermission) ||
-            !spokeAboutMediaPermission
-    }
-
-    /** 本机第一次为删除申请媒体权限（记在 SharedPreferences，不依赖 Activity 状态）。 */
-    private var spokeAboutMediaPermission: Boolean
-        get() = context.getSharedPreferences("theia_ui", android.content.Context.MODE_PRIVATE)
-            .getBoolean("media_perm_asked", false)
-        set(value) {
-            context.getSharedPreferences("theia_ui", android.content.Context.MODE_PRIVATE)
-                .edit().putBoolean("media_perm_asked", value).apply()
-        }
 
 
     /** 推进一轮：有所有权的先删，剩下的换成系统授权请求；没有剩余就收口。 */
@@ -274,6 +251,7 @@ internal class PhotoSelectionController(
                     when (consent) {
                         // 中途权限被收回：回到要权限，不占进度条。
                         is GalleryDelete.Consent.Denied -> {
+                            deniedReason = consent.reason
                             pending = false
                             deletePermissionRequested = true
                             return@launch
@@ -315,10 +293,10 @@ internal class PhotoSelectionController(
     /** 权限结果：给了就接着删剩下的；没给就说清去哪儿开，绝不把进度留着。 */
     fun onGalleryPermission(granted: Boolean) {
         deletePermissionRequested = false
-        spokeAboutMediaPermission = true
         if (!granted) {
-            error = "没给「照片」权限，系统相册里的原图删不了。去 设置 - 应用 - SpeklabCam - 权限 - 照片和视频 里允许，" +
-                "或直接在系统相册里删；本应用不会假装删掉了它。"
+            val why = if (deniedReason == null) "" else "（" + deniedReason + "）"
+            error = "还是没拿到完整的「照片」权限" + why + "。只给「仅选定的照片」删不了范围外的原图；" +
+                "请到 设置 - 应用 - SpeklabCam - 权限 - 照片和视频 改成「所有照片」，或直接在系统相册里删这几张。"
             finishGalleryDelete()
             return
         }
@@ -379,6 +357,7 @@ internal class PhotoSelectionController(
         deletedPhotos = emptyList()
         confirmingDelete = false
         deletePermissionRequested = false
+        deniedReason = null
         deleteConsent = null
         pending = false
         selected = emptyMap()
