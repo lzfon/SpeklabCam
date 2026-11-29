@@ -398,7 +398,8 @@ private fun HomeFloatingCluster(
     val recipeState = when {
         vm.smartImportRunning -> "准备 ${vm.smartImportCompleted}/${vm.smartImportTotal} 张照片"
         vm.smartAutoEnabled -> "自动分析配光与调色"
-        else -> "自动处理已关闭，可手动应用"
+        // 三个分支都控制在 9 字上下（≈95dp），否则 126dp 文字区放不下要被截断。
+        else -> "已关闭，可手动应用"
     }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -417,9 +418,12 @@ private fun HomeFloatingCluster(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            // 两颗胶囊都是固定宽度：215dp（= 显示系统默认配方「电影浓郁」时量到的宽度）与 103dp
-            // （14+23+14 + 1 + 14+23+14）。以前它们都是 wrap content，配方名一长智能配方框就变宽，
-            // 把右边导入|拍摄簇从 103dp 压到 74dp，图标挤在一起——现在宽度不再随文字变。
+            // 两颗胶囊的宽度都是「内容 + 左右各 14dp」算出来的死宽，不随文字变：
+            // 智能配方框 = 14 + 21(调色板) + 8 + 124(文字区) + 14 = 181dp；导入|拍摄簇 = 14+23+14 +1+ 14+23+14 = 103dp。
+            // 上一版把智能配方框锁在 215dp（文字区 158dp），那是照旧小字「导入后逐张分析，自动选片与调色」（15 字 ≈ 155dp）量的；
+            // 小字缩到 9 字（≈94dp）以后，第一行「智能配方 · 电影浓郁」实测只有 117dp，右边空出 41dp，看着很不协调。
+            // 现在文字区 124dp：内置四档（自然耐看 / 电影浓郁 / 轻柔复古 / 我的配方）都能整行显示完，左右留白都是 14dp；
+            // 自定义长名超过 124dp 时才封顶，第一行走跑马灯，右侧导入|拍摄簇照旧不受挤压。
             Surface(modifier = Modifier.width(RecipeChipWidth),
                 shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
                 contentColor = Color.White, tonalElevation = 0.dp, shadowElevation = 4.dp) {
@@ -454,9 +458,14 @@ private fun HomeFloatingCluster(
     }
 }
 
-/** 首页悬浮簇的固定宽度：智能配方框、配方文字区、导入|拍摄簇。 */
-private val RecipeChipWidth = 215.dp
-private val RecipeTextWidth = 158.dp
+/**
+ * 首页悬浮簇的固定宽度（真机 1080×2374、密度 3.0，屏宽 360dp，左右页边距各 14dp 实测得出）。
+ * 智能配方框 181dp = 14 + 21(调色板) + 8 + 124(文字区) + 14；文字区 124dp 是按
+ * 「智能配方 · 电影浓郁」实测 117dp 留 7dp 余量定的，内置四档名字都能整行显示。
+ * 导入|拍摄簇 103dp = 14+23+14 + 1(分隔线) + 14+23+14，两颗都是死宽，配方名再长也挤不到它。
+ */
+private val RecipeChipWidth = 181.dp
+private val RecipeTextWidth = 124.dp
 private val QuickActionWidth = 103.dp
 
 /** 悬浮簇里可按下的一块：按下翻白底，松开回半透明主题绿。 */
