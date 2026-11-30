@@ -28,6 +28,7 @@ import com.spektralab.android.core.model.SavedEditSession
 import com.spektralab.android.R
 import com.spektralab.android.core.model.ExportOptions
 import com.spektralab.android.core.model.EditorParams
+import com.spektralab.android.core.model.MediaSourceUri
 import com.spektralab.android.core.model.ExportRecipe
 import com.spektralab.android.data.cache.EffectThumbnailStore
 import com.spektralab.android.data.cache.ExportRenderCache
@@ -2736,12 +2737,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (uris.isEmpty() || busy || isApplyingEdits || isExporting || isBatchExporting) return
         viewModelScope.launch {
             try {
+                // 系统选择器里的「空位」（索引还挂着、原图已删）当场拦下，别让它混进图库和工作台。
+                val (usable, dead) = withContext(Dispatchers.IO) { uris.partition { MediaSourceUri.pickerSlotIsLive(app, it) } }
+                if (usable.isEmpty()) {
+                    fail("这 " + dead.size + " 张在手机相册里已经不存在了：那是系统照片选择器留下的空位，原图早已被删，没有可导入的图。")
+                    return@launch
+                }
+                if (dead.isNotEmpty()) toast("已跳过 " + dead.size + " 张失效空位（相册里已没有这张），其余 " + usable.size + " 张照常导入")
                 withContext(Dispatchers.IO) {
                     // 刚导入时选择器授权还在，先把原片位置存下来（导出时多半已经读不到了）。
-                    uris.forEach { uri -> captureGeo(uri) }
-                    EditStore.restoreImportedPhotos(app, uris)
+                    usable.forEach { uri -> captureGeo(uri) }
+                    EditStore.restoreImportedPhotos(app, usable)
                 }
-                if (addToSession) addPhotos(uris, openSelected = true) else openPhotos(uris)
+                if (addToSession) addPhotos(usable, openSelected = true) else openPhotos(usable)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { fail(app.getString(com.spektralab.android.R.string.photos_import_restore_error)) }
         }

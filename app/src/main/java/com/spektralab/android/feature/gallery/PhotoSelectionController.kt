@@ -204,20 +204,30 @@ internal class PhotoSelectionController(
         job = scope.launch {
             try {
                 // 选择器给的是 picker 代理 uri，删之前必须按 _id 换回标准相册 uri。
-                val targets = withContext(Dispatchers.IO) {
-                    picked.mapNotNull { photo ->
+                val resolved = withContext(Dispatchers.IO) {
+                    picked.map { photo ->
                         val media = GalleryDelete.canonicalize(context, photo.uri)
                         dlog(if (media == null) "换不出相册条目：" + photo.uri else "对应相册条目：" + photo.uri + " -> " + media)
-                        media?.let { GalleryDelete.Target(photo, it) }
+                        photo to media
                     }
                 }
+                val targets = resolved.mapNotNull { (photo, media) -> media?.let { GalleryDelete.Target(photo, it) } }
+                val missing = resolved.filter { entry -> entry.second == null }.map { it.first }
+                if (missing.isNotEmpty()) {
+                    // 相册里根本没有这张（选择器留下的空位）：App 记录顺手清掉，省得他再手动「移除」一遍。
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        EditStore.hidePhotosByUri(context, missing.map { it.uri })
+                    }
+                    dlog("失效空位 " + missing.size + " 条，已清掉 App 记录")
+                }
                 if (targets.isEmpty()) {
-                    error = "这 " + picked.size + " 张认不出对应的手机相册条目：原片可能被移走或已删，也可能是系统照片选择器的代理地址换不回相册编号（详情已记进日志）"
-                    dlog("换不出标准 uri，收口")
+                    error = "这 " + missing.size + " 张在手机相册里已经不存在了，那是系统照片选择器留下的空位（原图早已被删），App 里没有东西可删。" +
+                        "它们在本 App 图库里的记录已顺手清掉；选择器里的白格要等系统相册刷新缓存或重启手机才会消失。"
+                    dlog("全是失效空位，收口")
                     return@launch
                 }
                 if (targets.size < picked.size) message =
-                    "其中 " + (picked.size - targets.size) + " 张不是相册原图，已跳过"
+                    "其中 " + missing.size + " 张在相册里已不存在，已跳过并清掉它们的 App 记录"
                 deleteQueue = targets
                 stepGalleryDelete()
             } catch (cancelled: CancellationException) { throw cancelled }
