@@ -214,7 +214,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     internal val savedPhotos by lazy {
         // 图库「相册删除」真删成功后，把这几张从工作台里摘掉，不留指向已删文件的空位。
         com.spektralab.android.feature.gallery.SavedPhotosController(app, viewModelScope,
-            onGalleryDeleted = { uris -> uris.forEach { if (it in photos) removePhotoFromSession(it) } })
+            onGalleryDeleted = ::markSourcesDeleted)
     }
     internal val lightTableProjects by lazy { com.spektralab.android.feature.lighttable.LightTableProjectsController(app, viewModelScope) }
     internal val tableOutput by lazy { com.spektralab.android.feature.lighttable.TableOutputController(app, viewModelScope) }
@@ -233,8 +233,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     internal fun restoreWorkbench(session: SavedEditSession) {
         if (busy || isExporting || isBatchExporting || isApplyingEdits || session.photos.isEmpty()) return
         saveCurrentSidecar()
-        photos = session.photos.map(Uri::parse)
-        currentIndex = session.photos.indexOf(session.current).coerceAtLeast(0)
+        val restored = session.photos.map(Uri::parse).filterNot { it in deadSources }
+        if (restored.isEmpty()) { photos = emptyList(); persistWorkbench(); return }
+        photos = restored
+        val wanted = session.current?.let(Uri::parse)
+        currentIndex = restored.indexOf(wanted).coerceAtLeast(0)
         batchExportSelection = session.selected.mapTo(linkedSetOf(), Uri::parse)
         retainThumbnailRequests(photos.toSet())
         thumbnails = thumbnails.filterKeys { it in photos }
@@ -593,6 +596,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             msg.contains("RAW open: Unsupported file format or not RAW file") ->
                 "无法打开这张 RAW：文件格式不受支持，或拍摄后文件还没写完。原文件没有改动，稍后在相册里重新导入即可。"
             msg.contains("RAW open:") -> "无法打开这张 RAW（${msg.substringAfter("RAW open:").trim()}）。原文件没有改动。"
+            // 原图不在了（相册里被删 / 被别的应用整理走）：讲清后果，别甩一串异常名。
+            msg.contains("FileNotFoundException") || msg.contains("No item at ") ->
+                "这张原图已经不在手机相册里了，可能被删除或在别处整理过。已保存的调整仍留着；这一格可以从工作台移除，要接着修请重新选一张。"
             else -> msg
         }
         append(msg)
@@ -2519,6 +2525,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openPhoto(uri: Uri) {
+        // 刚被相册真删掉的原图不再尝试打开：直接把它从工作台上摘掉。
+        if (uri in deadSources) { flushDeadSources(); return }
         if (isApplyingEdits) return
         if (isExporting || isBatchExporting) return
         val photo = invalidatePhotoWork()
@@ -2602,7 +2610,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     busy = false
                 }
             } catch (ex: Exception) {
-                if (photo == photoGeneration) { fail("${ex::class.simpleName}: ${ex.message}"); busy = false }
+                if (photo == photoGeneration) {
+                    // 读不出原图 = 文件已经没了，顺手摘掉这一格，别留个打不开的位置。
+                    if (ex is java.io.FileNotFoundException || ex.cause is java.io.FileNotFoundException) {
+                        deadSources += uri
+                        flushDeadSources()
+                    }
+                    fail("${ex::class.simpleName}: ${ex.message}"); busy = false
+                }
             }
         }
     }
@@ -2820,7 +2835,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removeCurrentPhoto() {
-        if (busy || isExporting || isBatchExporting || currentIndex !in photos.indices) return
+        if (isExporting || isBatchExporting || isApplyingEdits || currentIndex !in photos.indices) return
         saveCurrentSidecar()
         invalidatePhotoWork()
         val removed = photos[currentIndex]
@@ -2844,9 +2859,45 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         persistWorkbench()
     }
 
+    /** 已被相册真删掉的原图：工作台上对应格子必须摘掉，也不再尝试打开。 */
+    private val deadSources = mutableSetOf<Uri>()
+
+    /**
+     * 图库「相册删除」真删成功后由 SavedPhotosController 回调。
+     * 原来这里是 forEach { if (it in photos) removePhotoFromSession(it) }，
+     * 而 removePhotoFromSession 一遇 busy 就 return——删除时编辑器多半还在跑，
+     * 格子就留下了：点它报一串 FileNotFoundException，能不能复全看那一刻忙不忙。
+     * 现在就地摘除，只有导出 / 批量应用进行中才延后重试。
+     */
+    internal fun markSourcesDeleted(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        deadSources += uris
+        flushDeadSources()
+        viewModelScope.launch {
+            var waited = 0
+            while (waited < 100 && (isExporting || isBatchExporting || isApplyingEdits)) { delay(100); waited++ }
+            flushDeadSources()
+        }
+    }
+
+    /** 把工作台里指向已删原图的格子逐格摘掉（最多 64 格，防意外死循环）。 */
+    private fun flushDeadSources() {
+        if (deadSources.isEmpty()) return
+        if (isExporting || isBatchExporting || isApplyingEdits) return
+        var guard = 0
+        while (guard < 64) {
+            guard++
+            val dead = photos.indexOfFirst { it in deadSources }
+            if (dead < 0) break
+            removePhotoFromSession(photos[dead], announce = false)
+        }
+        android.util.Log.i("SpekDelete", "工作台摘完剩 " + photos.size + " 张，死链标记 " + deadSources.size)
+    }
+
     /** Remove a photo from the temporary edit session without touching its source file. */
-    fun removePhotoFromSession(uri: Uri) {
-        if (busy || isExporting || isBatchExporting) return
+    fun removePhotoFromSession(uri: Uri, announce: Boolean = true) {
+        // 只挡导出与批量应用：「正在加载」不该成为摘不掉格子的理由（加载任务自己会被作废）。
+        if (isExporting || isBatchExporting || isApplyingEdits) return
         val index = photos.indexOf(uri)
         if (index < 0) return
         if (index == currentIndex) {
@@ -2862,7 +2913,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         batchExportSelection = batchExportSelection - uri
         if (index < currentIndex) currentIndex -= 1
         persistWorkbench()
-        toast("已从当前展厅移除；原始照片未删除")
+        if (announce) toast("已从当前展厅移除；原始照片未删除")
     }
 
     // 切换前把当前照片的编辑落盘（避免 120ms 去抖未到就切换而丢编辑）。
