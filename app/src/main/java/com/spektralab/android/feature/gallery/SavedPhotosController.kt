@@ -304,6 +304,11 @@ internal class SavedPhotosController(
         request.start()
     }
 
+    /** 关闭列表加载失败弹窗：清掉错误态，空态判断随之恢复。 */
+    fun dismissError() { error = null }
+    /** 关闭工作台会话读取失败弹窗。 */
+    fun dismissSessionError() { sessionError = null }
+
     private fun sourceOperation(photo: SavedPhoto, action: suspend () -> Unit) {
         if (loading) return
         load?.cancel()

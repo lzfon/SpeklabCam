@@ -282,4 +282,22 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
             } },
             dismissButton = { TextButton(onClick = { checkTarget = null }) { Text(stringResource(R.string.photos_check_cancel)) } })
     }
+    controller.error?.let { message ->
+        AlertDialog(onDismissRequest = { controller.dismissError() },
+            title = { Text("出错了") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { controller.dismissError() }) { Text("确定") } })
+    }
+    controller.sessionError?.let { message ->
+        AlertDialog(onDismissRequest = { controller.dismissSessionError() },
+            title = { Text("出错了") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { controller.dismissSessionError() }) { Text("确定") } })
+    }
+    if (controller.organization.target == null && !controller.organization.albumManager) controller.organization.error?.let { message ->
+        AlertDialog(onDismissRequest = { controller.organization.dismissError() },
+            title = { Text("出错了") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { controller.organization.dismissError() }) { Text("确定") } })
+    }
 }
