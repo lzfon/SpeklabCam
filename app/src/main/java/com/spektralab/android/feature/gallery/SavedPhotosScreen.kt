@@ -167,20 +167,6 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                             modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.photos_check_stop)) }
                     }
                 }
-                controller.sourceMessage?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                } }
-                controller.sessionError?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                } }
-                controller.error?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = controller::refresh) { Text(stringResource(R.string.photos_retry)) }
-                } }
-                if (controller.organization.target == null && !controller.organization.albumManager) controller.organization.error?.let { message -> item {
-                    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = controller.organization::dismissError) { Text(stringResource(R.string.library_cancel)) }
-                } }
                 if (controller.photos.isEmpty() && !controller.loading && controller.error == null) item {
                     Column(Modifier.fillMaxWidth().padding(vertical = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.Image, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
