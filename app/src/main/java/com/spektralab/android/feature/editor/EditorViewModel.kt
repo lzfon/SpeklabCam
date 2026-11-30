@@ -2742,7 +2742,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     fail("这 " + dead.size + " 张在手机相册里已经不存在了：那是系统照片选择器留下的空位，原图早已被删，没有可导入的图。")
                     return@launch
                 }
-                if (dead.isNotEmpty()) toast("已跳过 " + dead.size + " 张失效空位（相册里已没有这张），其余 " + usable.size + " 张照常导入")
                 withContext(Dispatchers.IO) {
                     // 刚导入时选择器授权还在，先把原片位置存下来（导出时多半已经读不到了）。
                     usable.forEach { uri -> captureGeo(uri) }
@@ -2898,13 +2897,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             guard++
             val dead = photos.indexOfFirst { it in deadSources }
             if (dead < 0) break
-            removePhotoFromSession(photos[dead], announce = false)
+            removePhotoFromSession(photos[dead])
         }
         android.util.Log.i("SpekDelete", "工作台摘完剩 " + photos.size + " 张，死链标记 " + deadSources.size)
     }
 
     /** Remove a photo from the temporary edit session without touching its source file. */
-    fun removePhotoFromSession(uri: Uri, announce: Boolean = true) {
+    fun removePhotoFromSession(uri: Uri) {
         // 只挡导出与批量应用：「正在加载」不该成为摘不掉格子的理由（加载任务自己会被作废）。
         if (isExporting || isBatchExporting || isApplyingEdits) return
         val index = photos.indexOf(uri)
@@ -2922,7 +2921,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         batchExportSelection = batchExportSelection - uri
         if (index < currentIndex) currentIndex -= 1
         persistWorkbench()
-        if (announce) toast("已从当前展厅移除；原始照片未删除")
     }
 
     // 切换前把当前照片的编辑落盘（避免 120ms 去抖未到就切换而丢编辑）。
