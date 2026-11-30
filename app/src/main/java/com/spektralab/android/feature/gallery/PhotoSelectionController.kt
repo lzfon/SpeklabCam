@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.spektralab.android.R
 import com.spektralab.android.core.model.PhotoLibraryFilter
+import com.spektralab.android.core.model.MediaSourceUri
 import com.spektralab.android.data.library.SavedPhoto
 import com.spektralab.android.data.local.EditStore
 import com.spektralab.android.ui.components.UiPrefs
@@ -205,7 +206,9 @@ internal class PhotoSelectionController(
                 // 选择器给的是 picker 代理 uri，删之前必须按 _id 换回标准相册 uri。
                 val targets = withContext(Dispatchers.IO) {
                     picked.mapNotNull { photo ->
-                        GalleryDelete.canonicalize(context, photo.uri)?.let { GalleryDelete.Target(photo, it) }
+                        val media = GalleryDelete.canonicalize(context, photo.uri)
+                        dlog(if (media == null) "换不出相册条目：" + photo.uri else "对应相册条目：" + photo.uri + " -> " + media)
+                        media?.let { GalleryDelete.Target(photo, it) }
                     }
                 }
                 if (targets.isEmpty()) {
@@ -247,7 +250,7 @@ internal class PhotoSelectionController(
             try {
                 while (deleteQueue.isNotEmpty()) {
                     val mine = withContext(Dispatchers.IO) {
-                        deleteQueue.filter { GalleryDelete.ownedByApp(context, it.media) }.map { it.media }
+                        deleteQueue.filter { !MediaSourceUri.isPicker(Uri.parse(it.photo.uri)) && GalleryDelete.ownedByApp(context, it.media) }.map { it.media }
                     }
                     if (mine.isNotEmpty()) {
                         val gone = withContext(Dispatchers.IO) { GalleryDelete.deleteNow(context, mine) }

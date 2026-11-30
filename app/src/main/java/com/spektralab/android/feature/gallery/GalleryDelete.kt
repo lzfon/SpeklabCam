@@ -92,10 +92,19 @@ internal object GalleryDelete {
             stored
         }
         if (MediaSourceUri.isPicker(source)) {
+            // 选择器代理地址路径尾号在真机上实测就是相册编号；早前误把它当行号，
+            // 错在拿代理地址去查 _ID（查回来的是代理表自己的行号）。这里直接取尾号。
             val id = embeddedId(source)
-            if (id != null && samePicture(context, source, imageUri(id))) {
-                Log.i(TAG, "代理 uri 按编号回推 " + raw + " -> " + id)
-                return imageUri(id)
+            if (id != null) {
+                val candidate = imageUri(id)
+                if (exists(context, candidate)) {
+                    // 同图校验只记日志，不再一票否决：校验不过也照样交给系统删除授权框，
+                    // 那张框带缩略图，由用户最后核对删的是哪张。
+                    Log.i(TAG, "代理 uri 按编号回推 " + raw + " -> " + id +
+                        " 同图校验=" + samePicture(context, source, candidate))
+                    return candidate
+                }
+                Log.w(TAG, "编号回推到的相册条目已不在 " + raw + " -> " + id)
             }
             Log.w(TAG, "选择器 uri 还原不成相册条目：" + raw)
             return null
@@ -109,30 +118,62 @@ internal object GalleryDelete {
         return null
     }
 
-    /** 代理 uri 和候选相册条目是不是同一张：宽高、拍摄时间、类型三项全对上才算。 */
+    /**
+     * 代理 uri 和候选相册条目是不是同一张。
+     * 没给完整权限时，系统对代理地址的某些列直接返回空，所以只比两侧都有值的列；
+     * 一项可比的都没有，就退回比字节数。任何一列单独查失败都不影响其余列。
+     */
     private fun samePicture(context: Context, picker: Uri, media: Uri): Boolean {
-        val a = signature(context, picker) ?: return false
-        val b = signature(context, media) ?: return false
-        return a == b
+        val a = fields(context, picker)
+        val b = fields(context, media)
+        var comparable = 0
+        for ((key, left) in a) {
+            val right = b[key] ?: continue
+            comparable++
+            if (left != right) {
+                Log.w(TAG, "同图校验不一致 $key：$left != $right")
+                return false
+            }
+        }
+        if (comparable > 0) {
+            Log.i(TAG, "同图校验通过：$comparable 列一致")
+            return true
+        }
+        return sameBytes(context, picker, b["size"])
     }
 
-    private fun signature(context: Context, uri: Uri): String? = try {
-        context.contentResolver.query(
-            uri,
-            arrayOf(
-                MediaStore.MediaColumns.WIDTH,
-                MediaStore.MediaColumns.HEIGHT,
-                MediaStore.Images.Media.DATE_TAKEN,
-                MediaStore.MediaColumns.MIME_TYPE,
-            ),
-            null, null, null,
-        )?.use { cursor ->
-            if (!cursor.moveToFirst()) return null
-            (0..3).joinToString("x") { column -> if (cursor.isNull(column)) "-" else cursor.getString(column).orEmpty() }
+    /** 一列一列单独查：相册表不接受的列（比如拍摄时间）不再连累其余列。 */
+    private fun fields(context: Context, uri: Uri): Map<String, String> {
+        val found = LinkedHashMap<String, String>(4)
+        val wanted = listOf(
+            "width" to MediaStore.MediaColumns.WIDTH,
+            "height" to MediaStore.MediaColumns.HEIGHT,
+            "mime" to MediaStore.MediaColumns.MIME_TYPE,
+            "size" to MediaStore.MediaColumns.SIZE,
+        )
+        for ((name, column) in wanted) {
+            try {
+                context.contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) found[name] = cursor.getString(0).orEmpty()
+                }
+            } catch (failure: Exception) {
+                Log.w(TAG, "读 $name 失败 " + uri + ": " + failure)
+            }
         }
-    } catch (failure: Exception) {
-        Log.w(TAG, "读比对信息失败 " + uri + ": " + failure)
-        null
+        return found
+    }
+
+    /** 没有可比列时的兜底：代理地址实际能读出的字节数，对上候选相册行登记的字节数。 */
+    private fun sameBytes(context: Context, picker: Uri, mediaSize: String?): Boolean {
+        if (mediaSize.isNullOrEmpty()) return false
+        val length = try {
+            context.contentResolver.openAssetFileDescriptor(picker, "r")?.use { it.length } ?: -1L
+        } catch (failure: Exception) {
+            Log.w(TAG, "读代理字节数失败 " + picker + ": " + failure)
+            -1L
+        }
+        Log.i(TAG, "字节兜底：代理=" + length + " 相册行=" + mediaSize)
+        return length > 0 && length.toString() == mediaSize
     }
 
     private fun imageUri(id: Long): Uri =
