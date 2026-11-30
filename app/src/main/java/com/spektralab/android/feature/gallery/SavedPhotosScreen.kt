@@ -170,12 +170,6 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                 controller.sourceMessage?.let { message -> item {
                     Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 } }
-                selection.message?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                } }
-                selection.error?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                } }
                 controller.sessionError?.let { message -> item {
                     Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 } }
