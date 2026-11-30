@@ -55,11 +55,8 @@ internal class PhotoSelectionController(
         selected = emptyMap()
         active = false
         confirming = false
-        confirmingDelete = false
-        deleteConsent = null
-        deleteQueue = emptyList()
-        deletedPhotos = emptyList()
         error = null
+        resetDeleteWait()
     }
 
     fun selectAll(filter: PhotoLibraryFilter) {
@@ -150,7 +147,10 @@ internal class PhotoSelectionController(
     /** 同一轮用户操作向系统要了几次授权，硬闸用。 */
     private var consentRounds = 0
 
-    /** 等用户（权限框、系统授权框）期间不占进度条，否则回调一旦不回来整页就被锁死。 */
+    /** 每一步记一行：真机上一闪一闪又不干活时，只能靠这条时间线看出卡在哪个分支。 */
+    private fun dlog(msg: String) { android.util.Log.i("SpekDelete", "sel: " + msg) }
+
+    /** 等用户（权限框、系统授权框）期间不占进度条，否则回调一旦不回来，整页就被 pending 锁死。 */
     private fun resetDeleteWait() {
         deleteQueue = emptyList()
         deleteBatch = emptyList()
@@ -158,13 +158,16 @@ internal class PhotoSelectionController(
         deleteConsent = null
         deletePermissionRequested = false
         confirmingDelete = false
+        deniedReason = null
+        escalated = false
+        consentRounds = 0
         pending = false
     }
 
-    /** 底栏「相册删除」：先过我们自己的确认框，除非用户勾过不再提醒。 */
+    /** 底栏「相册删除」：先过我们自己的确认框，除非用户勾过「不再提醒」。 */
     fun requestGalleryDelete() {
         if (pending) return
-        // 上一次停在等权限/等授权上：直接重开，不留悬空状态。
+        // 上一次停在等权限/等授权上：先清干净再重开，不留悬空状态。
         if (deletePermissionRequested || deleteConsent != null) resetDeleteWait()
         if (!canStart() || selected.isEmpty()) return
         if (!GalleryDelete.supported) {
@@ -176,19 +179,19 @@ internal class PhotoSelectionController(
 
     fun dismissGalleryDelete() { if (!pending) confirmingDelete = false }
 
-    /** [neverAsk] 勾上后以后不再弹我们这一层确认（系统授权框跳不过，Android 11+ 每次都会弹）。 */
+    /** [neverAsk] 勾上以后不再弹我们这一层确认；系统那道授权框跳不过，Android 11+ 每次都弹。 */
     fun confirmGalleryDelete(neverAsk: Boolean) {
         if (neverAsk) UiPrefs.updateSkipGalleryDeletePrompt(true)
         confirmingDelete = false
         startGalleryDelete()
     }
 
-    /** 先静默删掉本 App 自己写的，剩下的（系统相机、微信保存的）必须要「照片」权限才问得出删除请求。 */
-    /** 逐步记一行：真机上一闪一闪又不干活，只能靠这条时间线看出卡在哪儿。 */
-    private fun dlog(msg: String) { android.util.Log.i("SpekDelete", "sel: " + msg) }
-
+    /** 把勾选的几张换成能交给 MediaProvider 的标准相册 uri，剩下的交给 [stepGalleryDelete] 推进。 */
     private fun startGalleryDelete() {
-        if (pending || !canStart() || selected.isEmpty()) { dlog("start 拒发 pending=$pending 选中=" + selected.size); return }
+        if (pending || !canStart() || selected.isEmpty()) {
+            dlog("start 不发：pending=$pending，选中 " + selected.size + " 张")
+            return
+        }
         val picked = selected.values.toList()
         error = null
         message = null
@@ -199,7 +202,7 @@ internal class PhotoSelectionController(
         dlog("start 选中 " + picked.size + " 张")
         job = scope.launch {
             try {
-                // 选择器给的 picker uri 不能直接删，先按 _id 换成标准相册 uri。
+                // 选择器给的是 picker 代理 uri，删之前必须按 _id 换回标准相册 uri。
                 val targets = withContext(Dispatchers.IO) {
                     picked.mapNotNull { photo ->
                         GalleryDelete.canonicalize(context, photo.uri)?.let { GalleryDelete.Target(photo, it) }
@@ -207,38 +210,12 @@ internal class PhotoSelectionController(
                 }
                 if (targets.isEmpty()) {
                     error = "选中的 " + picked.size + " 张已经不是手机相册里的图片（原片被移走或已删），没有可删的"
-                    dlog("没有可换成的标准 uri，收口")
+                    dlog("换不出标准 uri，收口")
                     return@launch
                 }
-                if (targets.size < picked.size) message = "其中 " + (picked.size - targets.size) + " 张不是相册原图，已跳过"
+                if (targets.size < picked.size) message =
+                    "其中 " + (picked.size - targets.size) + " 张不是相册原图，已跳过"
                 deleteQueue = targets
-                val mine = withContext(Dispatchers.IO) {
-                    deleteQueue.filter { GalleryDelete.ownedByApp(context, it.media) }.map { it.media }
-                }
-                dlog("标准 uri " + targets.size + " 张，本 App 拥有的 " + mine.size + " 张，hasAccess=" +
-                    GalleryDelete.hasAccess(context) + " hasFullAccess=" + GalleryDelete.hasFullAccess(context))
-                if (mine.isNotEmpty()) {
-                    val gone = withContext(Dispatchers.IO) { GalleryDelete.deleteNow(context, mine) }
-                    settleGalleryDelete(gone)
-                    val goneSet = gone.toSet()
-                    deleteQueue = deleteQueue.filterNot { it.media in goneSet }
-                    dlog("自有照片静默删掉 " + gone.size + " 张，剩 " + deleteQueue.size)
-                }
-                if (deleteQueue.isEmpty()) { finishGalleryDelete(); return@launch }
-                // 剩下的是别人写的：没有媒体权限，系统连删除请求都不会给，先去要权限。
-                if (!GalleryDelete.hasAccess(context)) {
-                    deniedReason = "没有「照片」权限"
-                    if (GalleryDelete.hasFullAccess(context) || escalated) {
-                        error = "系统还是不认这次删除：没有可用的相册权限。"
-                        finishGalleryDelete()
-                        return@launch
-                    }
-                    escalated = true
-                    pending = false
-                    deletePermissionRequested = true
-                    dlog("去要「照片」权限，剩 " + deleteQueue.size)
-                    return@launch
-                }
                 stepGalleryDelete()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
@@ -250,11 +227,14 @@ internal class PhotoSelectionController(
         }
     }
 
-    /** 推进一轮：有所有权的先删，剩下的换成系统授权请求；没有剩余就收口。 */
+    /**
+     * 推进一轮：本 App 自己写进相册的先静默删（不用问系统），剩下的向系统要一次性删除授权。
+     * 所有要用户动手的出口（权限框、授权框）都从这里交出去，交出去之前先把进度条放下。
+     */
     private fun stepGalleryDelete() {
         if (deleteQueue.isEmpty()) { finishGalleryDelete(); return }
         consentRounds++
-        // 硬闸：同一轮用户操作最多问系统三次，绝不允许无限循环闪屏。
+        // 硬闸：一次用户操作最多问系统三回，杜绝来回要授权造成的闪屏循环。
         if (consentRounds > 3) {
             error = "反复拿不到系统授权，已停止（剩 " + deleteQueue.size + " 张未删）"
             finishGalleryDelete()
@@ -266,7 +246,6 @@ internal class PhotoSelectionController(
         job = scope.launch {
             try {
                 while (deleteQueue.isNotEmpty()) {
-                    // 本 App 自己写进相册的可以静默删，不必问系统。
                     val mine = withContext(Dispatchers.IO) {
                         deleteQueue.filter { GalleryDelete.ownedByApp(context, it.media) }.map { it.media }
                     }
@@ -275,27 +254,27 @@ internal class PhotoSelectionController(
                         settleGalleryDelete(gone)
                         val goneSet = gone.toSet()
                         deleteQueue = deleteQueue.filterNot { it.media in goneSet }
+                        dlog("自有照片静默删掉 " + gone.size + " 张")
                     }
                     if (deleteQueue.isEmpty()) break
                     val consent = withContext(Dispatchers.IO) { GalleryDelete.consent(context, deleteQueue) }
                     dlog("consent -> " + consent.javaClass.simpleName)
                     when (consent) {
-                        // 系统连删除请求都不给：能升级权限就升级一次，已经试过就直接收口。
                         is GalleryDelete.Consent.Denied -> {
                             deniedReason = consent.reason
                             pending = false
+                            // 已经有完整相册权限还被拒，再要一次也白要；只有还没拿到的才去申请。
                             if (escalated || GalleryDelete.hasFullAccess(context)) {
                                 error = "系统不认这次删除：" + consent.reason
-                                dlog("Denied 且无升级余地，收口")
                                 finishGalleryDelete()
                             } else {
                                 escalated = true
                                 deletePermissionRequested = true
-                                dlog("Denied -> 去升级权限")
+                                dlog("去申请「照片」权限，剩 " + deleteQueue.size)
                             }
                             return@launch
                         }
-                        // 11+ 批量：一个系统框覆盖剩下的全部；等结果期间不占进度条。
+                        // 11+ 批量：一个系统框覆盖剩下的全部。
                         is GalleryDelete.Consent.Batch -> {
                             deleteBatch = consent.targets
                             pending = false
@@ -335,7 +314,7 @@ internal class PhotoSelectionController(
     /** 权限结果：给了就接着删剩下的；没给就说清去哪儿开，绝不把进度留着。 */
     fun onGalleryPermission(granted: Boolean) {
         deletePermissionRequested = false
-        dlog("权限结果 granted=" + granted + " 待删剩 " + deleteQueue.size)
+        dlog("权限结果 granted=" + granted + "，待删剩 " + deleteQueue.size)
         if (!granted) {
             val why = if (deniedReason == null) "" else "（" + deniedReason + "）"
             error = "还是没拿到完整的「照片」权限" + why + "。只给「仅选定的照片」删不了范围外的原图；" +
@@ -346,13 +325,13 @@ internal class PhotoSelectionController(
         if (deleteQueue.isNotEmpty()) stepGalleryDelete() else startGalleryDelete()
     }
 
-    /** 系统授权框关闭后由界面回调。取消也算收口：已删的照实记账。 */
+    /** 系统授权框关闭后由界面回调。取消也算收口：已经删掉的照实记账。 */
     fun onGalleryConsent(approved: Boolean) {
         if (deleteConsent == null) { dlog("授权回调但手里没有请求，忽略"); return }
         deleteConsent = null
         val batch = deleteBatch
         deleteBatch = emptyList()
-        dlog("授权结果 approved=" + approved + " 覆盖 " + batch.size + " 张")
+        dlog("授权结果 approved=" + approved + "，覆盖 " + batch.size + " 张")
         if (!approved) {
             error = if (deletedPhotos.isEmpty()) "已取消，没有删除任何照片"
             else "已取消，剩余 " + deleteQueue.size + " 张未删除"
@@ -374,7 +353,7 @@ internal class PhotoSelectionController(
                 dlog("授权后实删 " + gone.size + " 张，剩 " + deleteQueue.size)
                 if (deleteQueue.isEmpty()) finishGalleryDelete()
                 else if (gone.isEmpty()) {
-                    // 授权到手却删不动（文件已被别处移走 / ROM 吞了权限），别再循环要授权。
+                    // 授权到手却删不动（原片被别处移走 / ROM 吞了权限），别再循环要授权。
                     error = "系统已允许删除，但剩余 " + deleteQueue.size + " 张没能删掉"
                     finishGalleryDelete()
                 } else stepGalleryDelete()
@@ -399,24 +378,20 @@ internal class PhotoSelectionController(
 
     private fun finishGalleryDelete() {
         val removed = deletedPhotos
-        deleteQueue = emptyList()
-        deleteBatch = emptyList()
-        deletedPhotos = emptyList()
-        confirmingDelete = false
-        deletePermissionRequested = false
-        deleteConsent = null
-        deniedReason = null
-        escalated = false
-        consentRounds = 0
-        pending = false
-        selected = emptyMap()
-        active = false
+        // 一张都没删成时保留勾选，让他能原地重来；删掉了才退出多选。
+        val keepSelection = removed.isEmpty()
+        resetDeleteWait()
+        if (!keepSelection) {
+            selected = emptyMap()
+            active = false
+        }
         dlog("收口，共删掉 " + removed.size + " 张")
         if (removed.isEmpty()) {
             if (error == null) error = "删除失败，照片还在手机相册里"
         } else {
             message = "已从手机相册删除 " + removed.size + " 张"
             scope.launch {
+                // 库里同步：标记隐藏，不物理删 DB 行（版本、相册、工作台引用都指向它）。
                 val outcome = runCatching {
                     withContext(NonCancellable + Dispatchers.IO) {
                         EditStore.hidePhotosByUri(context, removed.map { it.uri })

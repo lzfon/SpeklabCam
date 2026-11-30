@@ -357,7 +357,7 @@
     <string name="photos_remove_hint">仅从应用图库中隐藏这些照片。手机原片、编辑版本、相册归属和工作台均会保留。重新导入原片可恢复显示。</string>
     <string name="photos_delete_count">相册删除</string>
     <string name="photos_delete_title">从手机相册内删除所选 %1$d 张？</string>
-    <string name="photos_delete_hint">这会真删手机相册里的原图，不是只在本应用隐藏。删掉后编辑版本、相册归属和工作台里的这张也无法再打开，本应用不能恢复（系统相册的「最近删除」是否留档由手机厂商决定）。\n\nAndroid 11 及以上，系统随后还会再弹一次自己的删除确认，那一步任何应用都跳不过；这里的「不再提醒」只跳过我们这一层。</string>
+    <string name="photos_delete_hint">这会真删手机相册里的原图，不是只在本应用隐藏。删掉后编辑版本、相册归属和工作台里的这张也无法再打开，本应用不能恢复（系统相册的「最近删除」是否留档由手机厂商决定）。\n\nAndroid 11 及以上，系统随后还会再弹一次自己的删除确认，那一步任何应用都跳不过；这里的「不再提醒」只跳过我们这一层。\n\n删手机相册里的原图，需要在本应用的系统权限里允许访问「所有照片」；只给「仅选定的照片」时，范围外的原图删不了。</string>
     <string name="photos_delete_no_remind">不再提醒</string>
     <string name="photos_delete_confirm">从手机相册内删除</string>
     <string name="photos_removing">正在移除…</string>

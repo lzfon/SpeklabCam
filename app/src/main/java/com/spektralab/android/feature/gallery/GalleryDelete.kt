@@ -53,16 +53,15 @@ internal object GalleryDelete {
         get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
             else Manifest.permission.READ_EXTERNAL_STORAGE
 
-
-    /**
-     * 有没有能向系统要删除授权的运行时权限。
-     * 完整相册权限（13+ READ_MEDIA_IMAGES / 10-12 READ_EXTERNAL_STORAGE）之外，
-     * Android 14 的「部分访问」（只允许选定照片）也算——那些图到底能不能删，交给系统判定。
-     */
-    /** 完整相册权限（不是「仅选定的照片」）。要不到它，升级权限也没有意义。 */
+    /** 完整相册权限（不是「仅选定的照片」）。已经拿到了再申请一次也没意义。 */
     fun hasFullAccess(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, accessPermission) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * 能不能向系统要删除授权的运行时权限。
+     * 完整相册权限（13+ READ_MEDIA_IMAGES / 10-12 READ_EXTERNAL_STORAGE）之外，
+     * Android 14 的「部分访问」也算——只是范围外的图系统会回 Denied，由上层决定怎么升级。
+     */
     fun hasAccess(context: Context): Boolean {
         if (hasFullAccess(context)) return true
         return Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(
@@ -104,7 +103,7 @@ internal object GalleryDelete {
         val gone = ArrayList<Uri>(uris.size)
         for (uri in uris) {
             try { context.contentResolver.delete(uri, null, null) }
-            catch (security: RecoverableSecurityException) { Log.i(TAG, "还需要系统授权：" + uri) }
+            catch (security: RecoverableSecurityException) { Log.i(TAG, "还需要系统授权：" + uri + " " + security.message) }
             catch (failure: Exception) { Log.w(TAG, "delete 失败 " + uri + ": " + failure) }
             if (!exists(context, uri)) gone += uri
         }
