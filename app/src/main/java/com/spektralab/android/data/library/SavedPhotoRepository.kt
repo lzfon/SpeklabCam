@@ -163,6 +163,11 @@ internal class SavedPhotoRepository private constructor(private val directory: F
         }
         expected.forEach { db.insertOrThrow("hidden_photos", null, values("asset_id" to it.assetId)) }
     }
+    /** 已经隐藏过的不要再插一遍：重复插入会让整笔事务失败。 */
+    fun visibleForHiding(photos: List<SavedPhoto>) = photos.filter { photo ->
+        db.rawQuery("SELECT 1 FROM hidden_photos WHERE asset_id=?", arrayOf(photo.assetId)).use { !it.moveToFirst() }
+    }
+
 
     /** Only an explicit import restores library visibility; ordinary autosaves never do. */
     fun restoreImported(uris: List<Uri>) = transaction {

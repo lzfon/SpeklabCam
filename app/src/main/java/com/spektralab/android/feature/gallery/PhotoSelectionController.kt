@@ -110,7 +110,7 @@ internal class PhotoSelectionController(
         job = scope.launch {
             try {
                 // Once accepted, let the one SQLite transaction finish even if the screen closes.
-                withContext(NonCancellable + Dispatchers.IO) { EditStore.hidePhotos(context, expected) }
+                withContext(NonCancellable + Dispatchers.IO) { EditStore.hidePhotosByUri(context, expected.map { it.uri }) }
                 selected = emptyMap()
                 active = false
                 message = context.getString(R.string.photos_removed, expected.size)
@@ -391,8 +391,10 @@ internal class PhotoSelectionController(
     private fun settleGalleryDelete(gone: List<Uri>) {
         if (gone.isEmpty()) return
         val set = gone.toSet()
-        deletedPhotos = deletedPhotos + deleteQueue.filter { it.media in set }.map { it.photo }
-        onGalleryDeleted(gone)
+        val hit = deleteQueue.filter { it.media in set }
+        deletedPhotos = deletedPhotos + hit.map { it.photo }
+        // 工作台里存的是原始 uri（不是换出来的标准相册 uri），摘除必须按原始 uri 找。
+        onGalleryDeleted(hit.map { Uri.parse(it.photo.uri) })
     }
 
     private fun finishGalleryDelete() {
@@ -415,9 +417,16 @@ internal class PhotoSelectionController(
         } else {
             message = "已从手机相册删除 " + removed.size + " 张"
             scope.launch {
-                // 库里同步：标记隐藏，不物理删 DB 行（版本、相册、工作台引用都指向它）。
-                try { withContext(NonCancellable + Dispatchers.IO) { EditStore.hidePhotos(context, removed) } }
-                catch (_: Exception) { }
+                val outcome = runCatching {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        EditStore.hidePhotosByUri(context, removed.map { it.uri })
+                    }
+                }
+                outcome.exceptionOrNull()?.let { failure ->
+                    dlog("图库同步隐藏失败 " + failure)
+                    error = "相册里已经删掉了，但本应用图库没能同步移除：" + failure.message.orEmpty()
+                }
+                dlog("图库同步隐藏 " + outcome.getOrNull() + " 条")
                 refresh()
             }
         }
