@@ -31,7 +31,6 @@ import com.spektralab.android.core.model.PhotoLibraryFilter
 import com.spektralab.android.core.model.PhotoAlbum
 import com.spektralab.android.core.model.TableProjectSummary
 import com.spektralab.android.ui.components.DarkroomChrome
-import com.spektralab.android.ui.theme.TheiaShapes
 
 @Composable
 private fun SelectionBarItem(

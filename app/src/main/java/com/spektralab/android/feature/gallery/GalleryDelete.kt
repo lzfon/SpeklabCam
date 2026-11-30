@@ -11,7 +11,6 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.activity.result.IntentSenderRequest
 import androidx.core.content.ContextCompat
-import com.spektralab.android.core.model.EditVersionUri
 import com.spektralab.android.core.model.MediaSourceUri
 import com.spektralab.android.data.library.SavedPhoto
 
@@ -186,9 +185,8 @@ internal object GalleryDelete {
         return if (segments.any { it == "images" } && segments.lastOrNull()?.toLongOrNull() != null) uri else null
     }
 
-    /** 代理 uri 路径里通常带着媒体编号：取最后一个纯数字段。 */
-    private fun embeddedId(uri: Uri): Long? =
-        uri.pathSegments.lastOrNull { segment -> segment.isNotEmpty() && segment.all { ch -> ch.isDigit() } }?.toLongOrNull()
+    /** 代理 uri 的媒体编号：与导入拦空位共用同一套口径，见 MediaSourceUri.pickerMediaId。 */
+    private fun embeddedId(uri: Uri): Long? = MediaSourceUri.pickerMediaId(uri)
 
     private fun queryId(context: Context, uri: Uri): Long? = try {
         context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
@@ -284,4 +282,3 @@ internal object GalleryDelete {
         }
     }
 }
-

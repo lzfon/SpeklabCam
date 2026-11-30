@@ -70,7 +70,6 @@ fun transposeCropAroundCenter(x: Float, y: Float, w: Float, h: Float, srcW: Int,
     return floatArrayOf(nx, ny, newW, newH)
 }
 
-
 /** 按数值宽高比计算居中裁剪（归一化）。 */
 fun computeCenteredCropByAspect(target: Float, srcW: Int, srcH: Int): FloatArray {
     if (srcW <= 0 || srcH <= 0) return floatArrayOf(0f, 0f, 1f, 1f)
@@ -118,7 +117,10 @@ fun overscanGateAspectForCrop(
     return if (afterTurn >= 1f) landscape else 1f / landscape
 }
 
-/** 片边画幅的门径宽高比（横持基准；竖图由重载函数取倒数）。 *//**
+/**
+ * 片边画幅的门径宽高比（横持基准；竖图由重载函数取倒数）。
+ * 仅供测试与旧口径参考；渲染与裁剪界面统一走 overscanGateAspectForCrop。
+ *
  * Gate ratio in the source image's orientation.
  *
  * Windows treats a film gate as long-edge/short-edge, then rotates the

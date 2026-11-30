@@ -235,7 +235,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (busy || isExporting || isBatchExporting || isApplyingEdits || session.photos.isEmpty()) return
         saveCurrentSidecar()
         val restored = session.photos.map(Uri::parse).filterNot { it in deadSources }
-        if (restored.isEmpty()) { photos = emptyList(); persistWorkbench(); return }
+        if (restored.isEmpty()) {
+            // 整条工作台的原图都不在了：状态必须彻底复位，不能留着旧的 currentIndex / hasPhoto。
+            photos = emptyList(); currentIndex = 0; clearPhotoState(); persistWorkbench(); return
+        }
         photos = restored
         val wanted = session.current?.let(Uri::parse)
         currentIndex = restored.indexOf(wanted).coerceAtLeast(0)
@@ -1051,11 +1054,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    // 把渲染结果（rgba16）过一遍 Layer 2 调色，转成显示用 Bitmap。
-    private fun convertToBitmap(result: SpkResult, editParams: EditorParams = params, colorSpace: String = "sRGB"): Bitmap {
-        return convertPreview(result, editParams, colorSpace).first
-    }
-
+    // 把渲染结果（rgba16）过一遍 Layer 2 调色，转成显示用 Bitmap / 直方图。
     private fun convertPreview(result: SpkResult, editParams: EditorParams, colorSpace: String, checkCancelled: () -> Unit = {}): Pair<Bitmap, Histogram> {
         return if (editParams.finishedCrop.isFull) ColorPipeline.applyGradeToBitmap(result.rgba16, result.width, result.height,
             grade(editParams), colorSpace, checkCancelled)
@@ -2749,6 +2748,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     usable.forEach { uri -> captureGeo(uri) }
                     EditStore.restoreImportedPhotos(app, usable)
                 }
+                // 重新导入说明原片又回来了：从「已删」名单里摘掉，否则这张永远打不开。
+                deadSources.removeAll(usable.toSet())
                 if (addToSession) addPhotos(usable, openSelected = true) else openPhotos(usable)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { fail(app.getString(com.spektralab.android.R.string.photos_import_restore_error)) }

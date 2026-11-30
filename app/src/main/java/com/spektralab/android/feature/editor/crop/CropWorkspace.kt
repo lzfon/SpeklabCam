@@ -73,6 +73,8 @@ internal fun CropWorkspace(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 selection[3] * source.height > selection[2] * source.width)
         }
         val lockedAspect = if (vm.cropAspect == "门径") gateFit else cropAspectRatio(vm.cropAspect)
+        // 片边关掉后「门径」这档就不在选项里了：下拉继续显示「门径」会指向一个选不到的值，退回显示「自定义」。
+        val aspectLabel = if (gate == null && vm.cropAspect == "门径") "自定义" else vm.cropAspect
         Box(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)
                 .clip(RoundedCornerShape(12.dp)).background(Color.Black)
@@ -112,7 +114,7 @@ internal fun CropWorkspace(vm: EditorViewModel, modifier: Modifier = Modifier) {
             }
             OptionsDropdown(
                 "比例", if (gate != null) cropAspectOptions(portrait) + "门径" else cropAspectOptions(portrait),
-                vm.cropAspect, Modifier.weight(1f)
+                aspectLabel, Modifier.weight(1f)
             ) { aspect ->
                 if (aspect == "门径" && gate != null && gateFit != null) {
                     // 吸附=在现有框内取门径比例的最大居中框，和成片实际取用的范围一致。

@@ -8,10 +8,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.spektralab.android.core.geometry.computeCenteredCropByAspect
 import com.spektralab.android.core.geometry.cropRectFittedToAspect
 import com.spektralab.android.core.geometry.overscanGateAspectForCrop
-import com.spektralab.android.core.geometry.overscanGateAspect
 import com.spektralab.android.core.geometry.FinishedCrop
 import com.spektralab.android.engine.StockCatalog
 import com.spektralab.android.core.color.SceneCurves

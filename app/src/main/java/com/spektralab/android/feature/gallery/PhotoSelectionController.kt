@@ -2,7 +2,6 @@ package com.spektralab.android.feature.gallery
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import androidx.activity.result.IntentSenderRequest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -401,6 +400,7 @@ internal class PhotoSelectionController(
         dlog("收口，共删掉 " + removed.size + " 张")
         if (removed.isEmpty()) {
             if (error == null) error = "删除失败，照片还在手机相册里"
+            refresh()
         } else {
             message = "已从手机相册删除 " + removed.size + " 张"
             scope.launch {
@@ -418,7 +418,6 @@ internal class PhotoSelectionController(
                 refresh()
             }
         }
-        refresh()
     }
 
     fun leave() {
@@ -429,4 +428,3 @@ internal class PhotoSelectionController(
         clear()
     }
 }
-
