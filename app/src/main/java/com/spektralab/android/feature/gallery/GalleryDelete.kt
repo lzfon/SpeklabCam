@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.activity.result.IntentSenderRequest
 import androidx.core.content.ContextCompat
 import com.spektralab.android.core.model.EditVersionUri
+import com.spektralab.android.core.model.MediaSourceUri
 import com.spektralab.android.data.library.SavedPhoto
 
 /**
@@ -69,18 +70,111 @@ internal object GalleryDelete {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    /** 选择器 uri 转标准 MediaStore uri；查不到 _id（文件已不在或不是相册条目）返回 null。 */
+    /**
+     * 库里的 uri 换成能交给 MediaProvider 的标准相册 uri（content://media/external/images/media/<id>）。
+     *
+     * 两个坑，按顺序排：
+     *  1. 照片选择器给的是代理 uri（content://media/picker/0/com.android.providers.media.photopicker/media/19698），
+     *     createDeleteRequest 不认它。必须走 MediaSourceUri 还原成底层相册条目；还原不成时
+     *     才退回「取路径里的编号」，而且必须拿宽高+拍摄时间+类型比对确认是同一张才敢用。
+     *     绝对不能再对代理 uri 直接查 _ID 来拼 uri——那查到的是选择器行号，
+     *     拼出来指向别的照片，删下去就是删错图，比删不掉严重得多。
+     *  2. 编辑版本 uri（本 App 私有的 content://<authority>.editversions/copies/...）不是相册条目，
+     *     要先顺着版本记录回到它的源图。
+     * 换不出来返回 null：这张要么不在相册里，要么确认不了身份，不猜。
+     */
     fun canonicalize(context: Context, raw: String): Uri? {
-        val uri = Uri.parse(raw)
-        if (EditVersionUri.owns(uri) || uri.scheme != "content") return null
-        val id = try {
-            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getLong(0) else null }
+        val stored = Uri.parse(raw)
+        val source = try {
+            com.spektralab.android.data.local.EditStore.mediaSourceUri(context, stored)
         } catch (failure: Exception) {
-            Log.w(TAG, "查 _id 失败 " + uri + ": " + failure)
-            null
-        } ?: return null
-        return ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            Log.w(TAG, "还原源 uri 失败 " + raw + ": " + failure)
+            stored
+        }
+        if (MediaSourceUri.isPicker(source)) {
+            val id = embeddedId(source)
+            if (id != null && samePicture(context, source, imageUri(id))) {
+                Log.i(TAG, "代理 uri 按编号回推 " + raw + " -> " + id)
+                return imageUri(id)
+            }
+            Log.w(TAG, "选择器 uri 还原不成相册条目：" + raw)
+            return null
+        }
+        standardItem(source)?.let { if (exists(context, it)) return it }
+        if (source.scheme == "content") {
+            queryId(context, source)?.let { return imageUri(it) }
+        }
+        filePath(source)?.let { path -> queryIdByPath(context, path)?.let { return imageUri(it) } }
+        Log.w(TAG, "换不出标准相册 uri：" + raw)
+        return null
+    }
+
+    /** 代理 uri 和候选相册条目是不是同一张：宽高、拍摄时间、类型三项全对上才算。 */
+    private fun samePicture(context: Context, picker: Uri, media: Uri): Boolean {
+        val a = signature(context, picker) ?: return false
+        val b = signature(context, media) ?: return false
+        return a == b
+    }
+
+    private fun signature(context: Context, uri: Uri): String? = try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(
+                MediaStore.MediaColumns.WIDTH,
+                MediaStore.MediaColumns.HEIGHT,
+                MediaStore.Images.Media.DATE_TAKEN,
+                MediaStore.MediaColumns.MIME_TYPE,
+            ),
+            null, null, null,
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            (0..3).joinToString("x") { column -> if (cursor.isNull(column)) "-" else cursor.getString(column).orEmpty() }
+        }
+    } catch (failure: Exception) {
+        Log.w(TAG, "读比对信息失败 " + uri + ": " + failure)
+        null
+    }
+
+    private fun imageUri(id: Long): Uri =
+        ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+
+    /** .../images/media/<数字> 这种标准形式直接收下，省一次查询。 */
+    private fun standardItem(uri: Uri): Uri? {
+        if (uri.scheme != "content") return null
+        val segments = uri.pathSegments
+        return if (segments.any { it == "images" } && segments.lastOrNull()?.toLongOrNull() != null) uri else null
+    }
+
+    /** 代理 uri 路径里通常带着媒体编号：取最后一个纯数字段。 */
+    private fun embeddedId(uri: Uri): Long? =
+        uri.pathSegments.lastOrNull { segment -> segment.isNotEmpty() && segment.all { ch -> ch.isDigit() } }?.toLongOrNull()
+
+    private fun queryId(context: Context, uri: Uri): Long? = try {
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getLong(0) else null }
+    } catch (failure: Exception) {
+        Log.w(TAG, "查 _id 失败 " + uri + ": " + failure)
+        null
+    }
+
+    /** file uri 或带裸路径的 content uri：取真实文件路径，用于回相册表反查。 */
+    private fun filePath(uri: Uri): String? = when (uri.scheme) {
+        "file" -> uri.path
+        "content" -> uri.path?.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }
+        else -> null
+    }
+
+    private fun queryIdByPath(context: Context, path: String): Long? = try {
+        context.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.MediaColumns._ID),
+            MediaStore.MediaColumns.DATA + "=?",
+            arrayOf(path),
+            null,
+        )?.use { if (it.moveToFirst()) it.getLong(0) else null }
+    } catch (failure: Exception) {
+        Log.w(TAG, "按路径反查失败 " + path + ": " + failure)
+        null
     }
 
     /** 这张图是不是本 App 自己写进相册的（是的话删除不用问系统）。 */
@@ -149,3 +243,4 @@ internal object GalleryDelete {
         }
     }
 }
+

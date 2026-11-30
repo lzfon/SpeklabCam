@@ -209,7 +209,7 @@ internal class PhotoSelectionController(
                     }
                 }
                 if (targets.isEmpty()) {
-                    error = "选中的 " + picked.size + " 张已经不是手机相册里的图片（原片被移走或已删），没有可删的"
+                    error = "这 " + picked.size + " 张认不出对应的手机相册条目：原片可能被移走或已删，也可能是系统照片选择器的代理地址换不回相册编号（详情已记进日志）"
                     dlog("换不出标准 uri，收口")
                     return@launch
                 }
@@ -416,3 +416,4 @@ internal class PhotoSelectionController(
         clear()
     }
 }
+
