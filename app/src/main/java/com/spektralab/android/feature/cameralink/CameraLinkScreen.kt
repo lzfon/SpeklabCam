@@ -454,6 +454,7 @@ private fun ControlPane(
             connected = connected,
             linkOn = linkOn,
             enabled = true,
+            showLink = false,
             onLink = onLink,
             onCapture = onCapture,
         )
@@ -588,34 +589,37 @@ private fun HintCard(text: String) {
     }
 }
 
-/** 连接导出页与控制页共用：左边小「连接」，右边宽「拍摄」。 */
+/** 连接导出页与控制页共用：窄「连接/断开」+ 宽「拍摄」；取景页可隐藏左键。 */
 @Composable
 private fun LinkBottomBar(
     connected: Boolean,
     linkOn: Boolean,
     enabled: Boolean,
+    showLink: Boolean = true,
     onLink: () -> Unit,
     onCapture: () -> Unit,
 ) {
     BottomActionBar {
-        ActionButton(
-            text = when {
-                connected -> "断开"
-                linkOn -> "连接中"
-                else -> "连接"
-            },
-            enabled = enabled,
-            accent = false,
-            onClick = onLink,
-            icon = {
-                Icon(
-                    if (connected) Icons.Rounded.LinkOff else Icons.Rounded.Link,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-            modifier = Modifier.weight(0.5f),
-        )
+        if (showLink) {
+            ActionButton(
+                text = when {
+                    connected -> "断开"
+                    linkOn -> "连接中"
+                    else -> "连接"
+                },
+                enabled = enabled,
+                accent = false,
+                onClick = onLink,
+                icon = {
+                    Icon(
+                        if (connected) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                modifier = Modifier.weight(0.5f),
+            )
+        }
         ActionButton(
             text = "拍摄",
             enabled = connected,
@@ -771,6 +775,13 @@ private fun valueLabel(code: Int, raw: Long): String = enumLabel(code, raw) ?: w
     else -> "$raw"
 }
 
+/** 这些属性是枚举语义，取值文案必须能在 enumLabel 里查到，否则说明该值不是合法档位。 */
+private fun isEnumCode(code: Int): Boolean = when (code) {
+    PROP_FOCUS_MODE, PROP_METERING, PROP_WB, PROP_DRIVE, PROP_SELFTIMER,
+    PROP_EXPOSURE_MODE, PROP_QUALITY -> true
+    else -> false
+}
+
 /** 机身没报值时按手动档给一个默认：1/200、最大光圈、ISO 100、0 EV。 */
 private fun defaultLabel(code: Int, prop: NikonTether.PanelProp): String = when (code) {
     PROP_SHUTTER -> "1/200"
@@ -790,7 +801,7 @@ private fun ParamSection(
 ) {
     var stripCode by remember { mutableStateOf(0) }
     var openFocus by remember { mutableStateOf(false) }
-    var openImage by remember { mutableStateOf(false) }
+    var openImage by remember { mutableStateOf(true) }
     if (!connected) {
         SectionCard {
             Text(
@@ -801,11 +812,10 @@ private fun ParamSection(
         return
     }
     ParamGroup("基本曝光", expanded = true, onToggle = { }) {
-        ParamRow(BASIC_CELLS, props, ink, stripCode) { stripCode = it }
-        ChoiceStrip(stripCode, props, onWriteProp) { stripCode = 0 }
-        Spacer(Modifier.height(6.dp))
-        ParamRow(listOf(PROP_EXPOSURE_MODE to "曝光模式"), props, ink, stripCode) { stripCode = it }
-        ChoiceStrip(stripCode, props, onWriteProp) { stripCode = 0 }
+        ParamRow(BASIC_CELLS, props, ink) { stripCode = it }
+        StripFor(BASIC_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
+        Spacer(Modifier.height(4.dp))
+        ParamRow(listOf(PROP_EXPOSURE_MODE to "曝光模式"), props, ink, readOnly = true) { }
     }
     Spacer(Modifier.height(8.dp))
     ParamGroup(
@@ -813,8 +823,8 @@ private fun ParamSection(
         expanded = openFocus,
         onToggle = { openFocus = !openFocus },
     ) {
-        ParamRow(FOCUS_CELLS, props, ink, stripCode) { stripCode = it }
-        ChoiceStrip(stripCode, props, onWriteProp) { stripCode = 0 }
+        ParamRow(FOCUS_CELLS, props, ink) { stripCode = it }
+        StripFor(FOCUS_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
     }
     Spacer(Modifier.height(8.dp))
     ParamGroup(
@@ -822,8 +832,22 @@ private fun ParamSection(
         expanded = openImage,
         onToggle = { openImage = !openImage },
     ) {
-        ParamRow(IMAGE_CELLS, props, ink, stripCode) { stripCode = it }
-        ChoiceStrip(stripCode, props, onWriteProp) { stripCode = 0 }
+        ParamRow(IMAGE_CELLS, props, ink) { stripCode = it }
+        StripFor(IMAGE_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
+    }
+}
+
+/** 只在"被点中的格子属于这一组"时才显示档位条，避免同一批胶囊在每张卡里重复出现。 */
+@Composable
+private fun StripFor(
+    cells: List<Pair<Int, String>>,
+    stripCode: Int,
+    props: Map<Int, NikonTether.PanelProp>,
+    onWriteProp: (Int, Long) -> Unit,
+    onClose: () -> Unit,
+) {
+    if (stripCode != 0 && cells.any { it.first == stripCode }) {
+        ChoiceStrip(stripCode, props, onWriteProp, onClose)
     }
 }
 
@@ -860,7 +884,7 @@ private fun ParamRow(
     cells: List<Pair<Int, String>>,
     props: Map<Int, NikonTether.PanelProp>,
     ink: Color,
-    stripCode: Int,
+    readOnly: Boolean = false,
     onPick: (Int) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -870,7 +894,7 @@ private fun ParamRow(
             ParamCell(
                 label = cell.second,
                 display = if (prop == null) "—" else paramDisplay(cell.first, prop),
-                enabled = prop != null,
+                enabled = prop != null && !readOnly,
                 ink = ink,
                 modifier = Modifier.weight(1f),
                 onClick = { onPick(cell.first) },
@@ -889,7 +913,9 @@ private fun ChoiceStrip(
 ) {
     val prop = props[code] ?: return
     val choices = remember(code, prop.current, prop.options, prop.min, prop.max) {
-        optionsOf(code, prop).map { it to valueLabel(code, it) }
+        optionsOf(code, prop)
+            .filter { enumLabel(code, it) != null || !isEnumCode(code) }
+            .map { it to valueLabel(code, it) }
     }
     Spacer(Modifier.height(8.dp))
     Row(
