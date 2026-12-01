@@ -124,35 +124,60 @@ internal object PtpIpWire {
                                val min: Long, val max: Long, val step: Long)
     fun numericProperty(data: ByteArray): NumericProperty {
         if (data.size < 5) throw IOException("Truncated property descriptor")
-        val b = le(data)
-        val code = b.short.toInt() and 0xffff
-        val type = b.short.toInt() and 0xffff
-        val writable = b.get().toInt() == 1
-        fun value(): Long = when (type) {
-            1 -> b.get().toLong()
-            2 -> b.get().toLong() and 0xff
-            3 -> b.short.toLong()
-            4 -> b.short.toLong() and 0xffff
-            5 -> b.int.toLong()
-            6 -> b.int.toLong() and 0xffffffffL
-            7, 8 -> b.long
-            else -> throw IOException("Non-numeric/unsupported property type: $type")
+        val head = le(data)
+        val code = head.short.toInt() and 0xffff
+        val type = head.short.toInt() and 0xffff
+        val writable = head.get().toInt() == 1
+        val body = data.copyOfRange(4, data.size)
+
+        // 类型码 0xFFFF = 未声明宽度（Z50 的对焦模式等就是这么报的）。
+        // 这种属性无法按类型取宽度，只能按"能完整解析"来试，2 字节最常见，其次 4、1。
+        val declaredSize = when (type) {
+            1, 2 -> 1
+            3, 4 -> 2
+            5, 6 -> 4
+            7, 8 -> 8
+            else -> 0
         }
-        try {
-            value() // factory default
-            val current = value()
-            var values = longArrayOf()
-            var min = 0L; var max = 0L; var step = 0L
-            when (b.get().toInt()) {
-                0 -> Unit
-                1 -> { min = value(); max = value(); step = value() }
-                2 -> { val count = b.short.toInt() and 0xffff; values = LongArray(count) { value() } }
-                else -> throw IOException("Unknown property form")
+        val sizes = if (declaredSize > 0) listOf(declaredSize) else listOf(2, 4, 1)
+
+        for (size in sizes) {
+            val parsed = runCatching { parseNumeric(body, code, type, writable, size) }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        throw IOException("Non-numeric/unsupported property type: $type")
+    }
+
+    /** 按给定字节宽度解析 DevicePropDesc 的 factory/current/form 三段。 */
+    private fun parseNumeric(
+        body: ByteArray,
+        code: Int,
+        type: Int,
+        writable: Boolean,
+        size: Int,
+    ): NumericProperty {
+        val b = le(body)
+        fun value(): Long = when (size) {
+            1 -> b.get().toLong() and 0xff
+            2 -> b.short.toLong() and 0xffff
+            4 -> b.int.toLong() and 0xffffffffL
+            else -> b.long
+        }
+        value() // factory default
+        val current = value()
+        var values = longArrayOf()
+        var min = 0L; var max = 0L; var step = 0L
+        when (b.get().toInt()) {
+            0 -> Unit
+            1 -> { min = value(); max = value(); step = value() }
+            2 -> {
+                val count = b.short.toInt() and 0xffff
+                if (count > 0x400) throw IOException("属性枚举数量异常: $count")
+                values = LongArray(count) { value() }
             }
-            return NumericProperty(code, type, writable, current, values, min, max, step)
-        } catch (e: java.nio.BufferUnderflowException) {
-            throw IOException("Truncated property descriptor", e)
+            else -> throw IOException("Unknown property form")
         }
+        return NumericProperty(code, type, writable, current, values, min, max, step)
     }
 
     data class DeviceInfo(val manufacturer: String, val model: String, val firmware: String,

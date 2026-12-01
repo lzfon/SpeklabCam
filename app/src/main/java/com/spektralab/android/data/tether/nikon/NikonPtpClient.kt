@@ -896,6 +896,9 @@ class NikonPtpClient {
         0x5003.toShort(),   // 图像尺寸
         0x5013.toShort(),   // 释放/驱动模式
         0xD063.toShort(),   // 自拍定时
+        0xD0F0.toShort(),   // 对焦区域（候选位 1）
+        0xD0F3.toShort(),   // 对焦区域（候选位 2）
+        0xD056.toShort(),   // 对焦区域（候选位 3）
 
 
 

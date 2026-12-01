@@ -642,6 +642,10 @@ private const val PROP_QUALITY = 0x5004
 private const val PROP_IMAGE_SIZE = 0x5003
 private const val PROP_DRIVE = 0x5013
 private const val PROP_SELFTIMER = 0xD063
+private const val PROP_AF_AREA = 0xD0F0
+
+/** 尼康机身把"对焦区域"放在不同私有位上，按顺序取第一个读得到的。 */
+private val AF_AREA_CANDIDATES = listOf(0xD0F0, 0xD0F3, 0xD056)
 
 
 
@@ -649,6 +653,8 @@ private const val PROP_SELFTIMER = 0xD063
 
 private val BASIC_CELLS = listOf(PROP_SHUTTER to "快门", PROP_APERTURE to "光圈", PROP_ISO to "ISO", PROP_BIAS to "补偿")
 private val FOCUS_CELLS = listOf(
+    PROP_FOCUS_MODE to "对焦模式",
+    PROP_AF_AREA to "对焦区域",
     PROP_FOCUS_MODE to "对焦模式",
 
     PROP_METERING to "测光模式",
@@ -659,7 +665,7 @@ private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_DRIVE to "释放
 /** 枚举类属性的显示文案（取妮妮在 Z30 上验过的口径）。 */
 private fun enumLabel(code: Int, raw: Long): String? = when (code) {
     PROP_FOCUS_MODE -> when (raw) {
-        1L -> "MF"; 0x8010L -> "AF-S"; 0x8011L -> "AF-C"; 0x8012L -> "AF-A"; else -> null
+        1L -> "MF"; 0x8010L -> "AF-S"; 0x8011L -> "AF-C"; 0x8012L -> "AF-A"; 0x8013L -> "AF-F"; else -> null
     }
     PROP_METERING -> when (raw) {
         2L -> "中央重点"; 3L -> "矩阵"; 4L -> "点测光"; 0x8010L -> "亮部重点"; else -> null
@@ -670,7 +676,7 @@ private fun enumLabel(code: Int, raw: Long): String? = when (code) {
         else -> null
     }
     PROP_DRIVE -> when (raw) {
-        1L -> "单张"; 2L -> "连拍 H"; 0x8010L -> "连拍 L"; 0x8011L -> "静音"; 0x8019L -> "定时"; else -> null
+        1L -> "单张"; 2L -> "连拍 H"; 0x8010L -> "连拍 L"; 0x8011L -> "静音"; 0x8019L -> "高速连拍(延长)"; else -> null
     }
     PROP_SELFTIMER -> when (raw) {
         0L -> "关"; 1L -> "2s"; 2L -> "5s"; 3L -> "10s"; 4L -> "20s"; else -> null
@@ -698,14 +704,15 @@ private fun enumOptions(code: Int): List<Long> = when (code) {
     else -> emptyList()
 }
 
-/** 画质三档：按机身返回的枚举升序标定——精细取最高一档 JPEG，RAW 取 4，RAW+精细取 0x8000 以上第一项。 */
+/** 画质三档：机身枚举里 ≤4 的是 JPEG 档位（2=基本、3=标准、4=精细），精细取其中最高一档；
+ *  RAW 取 5 以上、0x8000 以下的第一项；RAW+精细取 0x8000 以上最后一项。 */
 private fun qualityChoices(prop: NikonTether.PanelProp): List<Pair<Long, String>> {
     val list = prop.options.sorted()
-    if (list.isEmpty()) return listOf(3L to "精细", 4L to "RAW", 5L to "RAW+精细")
-    val jpegTiers = list.filter { it <= 3L }
-    val fine = jpegTiers.maxOrNull() ?: list.first()
-    val raw = list.firstOrNull { it in 4L..0x7FFF } ?: fine
-    val rawPlus = list.firstOrNull { it >= 0x8000L } ?: raw
+    if (list.isEmpty()) return listOf(4L to "精细", 5L to "RAW", 0x8012L to "RAW+精细")
+    val jpegTiers = list.filter { it <= 4L }
+    val fine = jpegTiers.maxOrNull() ?: 4L
+    val raw = list.firstOrNull { it in 5L..0x7FFF } ?: 5L
+    val rawPlus = list.lastOrNull { it >= 0x8000L } ?: 0x8012L
     return listOf(fine to "精细", raw to "RAW", rawPlus to "RAW+精细")
 }
 
@@ -866,7 +873,7 @@ private fun ParamRow(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         cells.forEachIndexed { index, cell ->
             if (index > 0) CellDivider()
-            val code = cell.first
+            val code = resolveCode(cell.first, props)
             ParamCell(
                 code = code,
                 label = cell.second,
@@ -882,6 +889,12 @@ private fun ParamRow(
 @Composable
 private fun CellDivider() {
     Box(Modifier.width(1.dp).height(34.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)))
+}
+
+/** 对焦区域在尼康机身上可能落在多个私有位，取第一个读得到的。 */
+private fun resolveCode(code: Int, props: Map<Int, NikonTether.PanelProp>): Int {
+    if (code != PROP_AF_AREA) return code
+    return AF_AREA_CANDIDATES.firstOrNull { props[it] != null } ?: AF_AREA_CANDIDATES.first()
 }
 
 @Composable
