@@ -642,15 +642,15 @@ private const val PROP_QUALITY = 0x5004
 private const val PROP_IMAGE_SIZE = 0x5003
 private const val PROP_DRIVE = 0x5013
 private const val PROP_SELFTIMER = 0xD063
-private const val PROP_AF_AREA = 0xD0F0
 
-/** Z 机身的对焦区域可能落在这些私有位上，逐个试。 */
-private val AF_AREA_CANDIDATES = listOf(0xD0F0, 0xD0F3, 0xD056)
+
+
+
 
 private val BASIC_CELLS = listOf(PROP_SHUTTER to "快门", PROP_APERTURE to "光圈", PROP_ISO to "ISO", PROP_BIAS to "补偿")
 private val FOCUS_CELLS = listOf(
     PROP_FOCUS_MODE to "对焦模式",
-    PROP_AF_AREA to "对焦区域",
+
     PROP_METERING to "测光模式",
     PROP_WB to "白平衡",
 )
@@ -698,12 +698,33 @@ private fun enumOptions(code: Int): List<Long> = when (code) {
     else -> emptyList()
 }
 
+/** 画质三档：按机身返回的枚举升序标定——精细取最高一档 JPEG，RAW 取 4，RAW+精细取 0x8000 以上第一项。 */
+private fun qualityChoices(prop: NikonTether.PanelProp): List<Pair<Long, String>> {
+    val list = prop.options.sorted()
+    if (list.isEmpty()) return listOf(3L to "精细", 4L to "RAW", 5L to "RAW+精细")
+    val jpegTiers = list.filter { it <= 3L }
+    val fine = jpegTiers.maxOrNull() ?: list.first()
+    val raw = list.firstOrNull { it in 4L..0x7FFF } ?: fine
+    val rawPlus = list.firstOrNull { it >= 0x8000L } ?: raw
+    return listOf(fine to "精细", raw to "RAW", rawPlus to "RAW+精细")
+}
+
+/** 某格点开后要给的档位列表（值 + 文案）。 */
+private fun choicesOf(code: Int, prop: NikonTether.PanelProp): List<Pair<Long, String>> =
+    if (code == PROP_QUALITY) qualityChoices(prop)
+    else optionsOf(code, prop).map { it to valueLabel(code, it) }
+
+/** 画质按 ordinal 标定，其余仍走枚举文案。 */
+private fun qualityLabel(prop: NikonTether.PanelProp, raw: Long): String =
+    qualityChoices(prop).firstOrNull { it.first == raw }?.second ?: "—"
+
 /** 某格显示什么：曝光四项走档位吸附文案，其余走枚举文案，取不到就显示原始数字。 */
 private fun paramDisplay(code: Int, prop: NikonTether.PanelProp): String = when (code) {
     PROP_SHUTTER -> shutterLabel(prop.current)
     PROP_APERTURE -> apertureLabel(prop.current)
     PROP_ISO -> "${prop.current}"
     PROP_BIAS -> biasLabel(prop.current)
+    PROP_QUALITY -> qualityLabel(prop, prop.current)
     else -> enumLabel(code, prop.current) ?: "${prop.current}"
 }
 
@@ -845,7 +866,7 @@ private fun ParamRow(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         cells.forEachIndexed { index, cell ->
             if (index > 0) CellDivider()
-            val code = resolveCode(cell.first, props)
+            val code = cell.first
             ParamCell(
                 code = code,
                 label = cell.second,
@@ -863,16 +884,6 @@ private fun CellDivider() {
     Box(Modifier.width(1.dp).height(34.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)))
 }
 
-/** 相机对焦区域这类属性可能落在多个私有位上，取第一个读得到的。 */
-private fun resolveCode(code: Int, props: Map<Int, NikonTether.PanelProp>): Int {
-    val candidates = when (code) {
-        PROP_AF_AREA -> AF_AREA_CANDIDATES
-        0xD161 -> AF_AREA_CANDIDATES
-        else -> return code
-    }
-    return candidates.firstOrNull { props[it] != null } ?: candidates.first()
-}
-
 @Composable
 private fun ParamCell(
     code: Int,
@@ -885,7 +896,7 @@ private fun ParamCell(
     var open by remember(code) { mutableStateOf(false) }
     val current = prop?.current
     val choices = remember(code, current, prop?.options, prop?.min, prop?.max) {
-        prop?.let { optionsOf(code, it) } ?: emptyList()
+        prop?.let { choicesOf(code, it) } ?: emptyList()
     }
     Box(modifier.fillMaxWidth()) {
         Column(
@@ -908,11 +919,11 @@ private fun ParamCell(
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
-                choices.forEach { raw ->
+                choices.forEach { (raw, text) ->
                     DropdownMenuItem(
                         text = {
                             Text(
-                                valueLabel(code, raw),
+                                text,
                                 fontSize = 13.sp,
                                 color = if (raw == current) ink else MaterialTheme.colorScheme.onSurface,
                             )

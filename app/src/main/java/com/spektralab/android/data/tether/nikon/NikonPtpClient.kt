@@ -896,9 +896,9 @@ class NikonPtpClient {
         0x5003.toShort(),   // 图像尺寸
         0x5013.toShort(),   // 释放/驱动模式
         0xD063.toShort(),   // 自拍定时
-        0xD0F0.toShort(),   // 对焦区域（Z 机身候选位 1）
-        0xD0F3.toShort(),   // 对焦区域（候选位 2）
-        0xD056.toShort(),   // 对焦区域（候选位 3）
+
+
+
     )
 
     /**
@@ -1075,13 +1075,13 @@ class NikonPtpClient {
      * 单项失败只跳过；连续失败说明这条通道不放行属性读取，立刻收手，避免把 PTP/IP 会话拖乱。
      */
     /**
-     * 这些属性在机身内部是 16 位宽度，但 Z50 一类固件在 DevicePropDesc 里把类型码报成 UINT8，
-     * 按声明宽度读写会截断：写"精细"变成"标准"、曝光补偿写进去显示不变、对焦模式直接写不进。
-     * 统一按数值宽度强制：2 = 16 位，4 = 32 位。
+     * 只有两个属性必须按固定宽度下发（与参考实现一致）：
+     * 曝光补偿 0x5010 是小端 2 字节有符号，快门 0x500D 是 micros→raw 的 4 字节。
+     * 其余一律跟随 DevicePropDesc 声明的 dataType——之前强行统一宽度反而把 ISO、对焦模式、画质弄坏了。
      */
-    private fun nativeSizeHint(code: Int): Int? = when (code and 0xffff) {
-        0x5004, 0x5003, 0x500A, 0x500B, 0x5005, 0x500E, 0x5013, 0xD063, 0x5007, 0x5010, 0xD0F0, 0xD0F3, 0xD056 -> 2
-        0x500D, 0x500F -> 4
+    private fun forcedSize(code: Int): Int? = when (code and 0xffff) {
+        0x5010 -> 2
+        0x500D -> 4
         else -> null
     }
 
@@ -1095,12 +1095,7 @@ class NikonPtpClient {
             if (!_isConnected.value) break
             val desc = runCatching { fetchPropDesc(code) }.getOrNull()
             if (desc != null) {
-                val hint = nativeSizeHint(code.toInt())
-                out[code] = if (hint != null && ptpTypeSize(desc.dataType) != hint) {
-                    desc.copy(dataType = typeOfSize(hint))
-                } else {
-                    desc
-                }
+                out[code] = desc
                 failures = 0
             } else if (++failures >= 3) {
                 activeListener?.onLog("相机连续拒绝属性读取，本会话不再读取拍摄参数")
@@ -1113,8 +1108,7 @@ class NikonPtpClient {
 
     /** 写回面板属性（先 DeviceReady 再 SetDevicePropValue），返回是否成功。 */
     suspend fun writePanelProp(code: Short, dataType: Int, raw: Long): Boolean {
-        val hint = nativeSizeHint(code.toInt())
-        val type = if (hint != null && ptpTypeSize(dataType) != hint) typeOfSize(hint) else dataType
+        val type = forcedSize(code.toInt())?.let { typeOfSize(it) } ?: dataType
         val ok = setPropRawValue(code, type, raw)
         // Z50 一类机身把对焦模式放在尼康私有位 0xD161，0x500A 写不进时补一发
         if (!ok && (code.toInt() and 0xffff) == 0x500A) {
