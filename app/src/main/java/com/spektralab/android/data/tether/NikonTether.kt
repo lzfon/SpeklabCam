@@ -456,13 +456,31 @@ object NikonTether {
         }
     }
 
-    /** 写回单个面板属性；成功后刷新快照，失败写日志。 */
+    /** 写回单个面板属性；先本地生效再回读校正，失败写日志。 */
     fun writeProp(code: Int, raw: Long) {
         val prop = _cameraProps.value[code] ?: return
+        // 乐观更新：立刻把界面上的值换掉，避免"设成功了但显示还是旧值"
+        _cameraProps.value = _cameraProps.value + (code to prop.copy(current = raw))
         scope.launch {
             val ok = runCatching { client.writePanelProp(code.toShort(), prop.dataType, raw) }.getOrDefault(false)
             note(if (ok) "参数已写入：0x${code.toString(16)} = $raw" else "参数写入被拒绝：0x${code.toString(16)}")
-            if (ok) refreshProps(force = true)
+            if (!ok) _cameraProps.value = _cameraProps.value + (code to prop)
+            // 无论成败都立刻回读一次真实值，避免机身把值夹到档位上而界面还停在我们填的数
+            runCatching {
+                val desc = client.readPanelProps()
+                _cameraProps.value = desc.mapKeys { (c, _) -> c.toInt() }.mapValues { (c, d) ->
+                    PanelProp(
+                        code = c,
+                        writable = d.writable,
+                        dataType = d.dataType,
+                        current = d.currentRaw,
+                        options = d.enumValues.toList(),
+                        min = d.rangeMin,
+                        max = d.rangeMax,
+                        step = d.rangeStep,
+                    )
+                }
+            }
         }
     }
 

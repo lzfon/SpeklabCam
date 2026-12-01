@@ -1071,14 +1071,35 @@ class NikonPtpClient {
      * 读取面板属性描述（含当前值、枚举/范围），供联机参数面板展示。
      * 单项失败只跳过；连续失败说明这条通道不放行属性读取，立刻收手，避免把 PTP/IP 会话拖乱。
      */
+    /**
+     * 这些属性在机身内部是 16 位宽度，但 Z50 一类固件在 DevicePropDesc 里把类型码报成 UINT8，
+     * 按声明宽度读写会截断：写"精细"变成"标准"、曝光补偿写进去显示不变、对焦模式直接写不进。
+     * 统一按数值宽度强制：2 = 16 位，4 = 32 位。
+     */
+    private fun nativeSizeHint(code: Int): Int? = when (code and 0xffff) {
+        0x5004, 0x5003, 0x500A, 0x500B, 0x5005, 0x500E, 0x5013, 0xD063, 0x5007, 0x5010 -> 2
+        0x500D, 0x500F -> 4
+        else -> null
+    }
+
+    /** 把声明类型码换成指定宽度对应的类型码（仅用其宽度，值仍然是小端原始值）。 */
+    private fun typeOfSize(size: Int): Int = if (size <= 1) 0x0002 else if (size == 2) 0x0004 else 0x0006
+
     suspend fun readPanelProps(): Map<Short, PropDesc> {
         val out = mutableMapOf<Short, PropDesc>()
         var failures = 0
         for (code in PANEL_PROPERTIES) {
             if (!_isConnected.value) break
             val desc = runCatching { fetchPropDesc(code) }.getOrNull()
-            if (desc != null) { out[code] = desc; failures = 0 }
-            else if (++failures >= 3) {
+            if (desc != null) {
+                val hint = nativeSizeHint(code.toInt())
+                out[code] = if (hint != null && ptpTypeSize(desc.dataType) != hint) {
+                    desc.copy(dataType = typeOfSize(hint))
+                } else {
+                    desc
+                }
+                failures = 0
+            } else if (++failures >= 3) {
                 activeListener?.onLog("相机连续拒绝属性读取，本会话不再读取拍摄参数")
                 break
             }
@@ -1088,8 +1109,16 @@ class NikonPtpClient {
     }
 
     /** 写回面板属性（先 DeviceReady 再 SetDevicePropValue），返回是否成功。 */
-    suspend fun writePanelProp(code: Short, dataType: Int, raw: Long): Boolean =
-        setPropRawValue(code, dataType, raw)
+    suspend fun writePanelProp(code: Short, dataType: Int, raw: Long): Boolean {
+        val hint = nativeSizeHint(code.toInt())
+        val type = if (hint != null && ptpTypeSize(dataType) != hint) typeOfSize(hint) else dataType
+        val ok = setPropRawValue(code, type, raw)
+        // Z50 一类机身把对焦模式放在尼康私有位 0xD161，0x500A 写不进时补一发
+        if (!ok && (code.toInt() and 0xffff) == 0x500A) {
+            return setPropRawValue(0xD161.toShort(), type, raw)
+        }
+        return ok
+    }
 
     /**
      * 📸 [真实功能] 获取机身 SD 卡内的真实照片列表 (防爆内存分页拉取设计)

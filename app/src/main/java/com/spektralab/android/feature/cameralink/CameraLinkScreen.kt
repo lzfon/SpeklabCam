@@ -645,7 +645,7 @@ private const val PROP_SELFTIMER = 0xD063
 
 private val BASIC_CELLS = listOf(PROP_SHUTTER to "快门", PROP_APERTURE to "光圈", PROP_ISO to "ISO", PROP_BIAS to "补偿")
 private val FOCUS_CELLS = listOf(PROP_FOCUS_MODE to "对焦模式", PROP_METERING to "测光模式", PROP_WB to "白平衡")
-private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_IMAGE_SIZE to "尺寸", PROP_DRIVE to "释放", PROP_SELFTIMER to "定时")
+private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质")
 
 /** 枚举类属性的显示文案（取妮妮在 Z30 上验过的口径）。 */
 private fun enumLabel(code: Int, raw: Long): String? = when (code) {
@@ -761,9 +761,18 @@ private fun rangeOptions(prop: NikonTether.PanelProp): List<Long> {
     return out
 }
 
+/** 画质只保留三档：精细 / RAW / RAW+精细；优先用机身枚举，拿不到按尼康通用值兜底。 */
+private fun qualityOptions(prop: NikonTether.PanelProp): List<Long> {
+    val keep = setOf("精细", "RAW", "RAW+精细")
+    val fromCamera = prop.options.filter { enumLabel(PROP_QUALITY, it) in keep }
+    if (fromCamera.isNotEmpty()) return fromCamera.sorted()
+    return listOf(2L, 4L, 0x8012L)
+}
+
 private fun optionsOf(code: Int, prop: NikonTether.PanelProp): List<Long> = when (code) {
     PROP_BIAS -> biasOptions()
     PROP_SHUTTER -> if (prop.options.isNotEmpty()) prop.options.sorted() else shutterOptions()
+    PROP_QUALITY -> qualityOptions(prop)
     else -> if (prop.options.isNotEmpty()) prop.options else enumOptions(code).ifEmpty { rangeOptions(prop) }
 }
 
@@ -800,8 +809,8 @@ private fun ParamSection(
     onWriteProp: (Int, Long) -> Unit,
 ) {
     var stripCode by remember { mutableStateOf(0) }
-    var openFocus by remember { mutableStateOf(false) }
-    var openImage by remember { mutableStateOf(true) }
+    // 0=都不开, 1=对焦与测光, 2=影像与拍摄；两组互斥，只会有一组展开
+    var openGroup by remember { mutableStateOf(0) }
     if (!connected) {
         SectionCard {
             Text(
@@ -811,17 +820,21 @@ private fun ParamSection(
         }
         return
     }
-    ParamGroup("基本曝光", expanded = true, onToggle = { }) {
+    ParamGroup(
+        title = "基本曝光",
+        expanded = true,
+        trailing = props[PROP_EXPOSURE_MODE]?.let { enumLabel(PROP_EXPOSURE_MODE, it.current) } ?: "—",
+        collapsible = false,
+        onToggle = { },
+    ) {
         ParamRow(BASIC_CELLS, props, ink) { stripCode = it }
         StripFor(BASIC_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
-        Spacer(Modifier.height(4.dp))
-        ParamRow(listOf(PROP_EXPOSURE_MODE to "曝光模式"), props, ink, readOnly = true) { }
     }
     Spacer(Modifier.height(8.dp))
     ParamGroup(
         title = "对焦与测光",
-        expanded = openFocus,
-        onToggle = { openFocus = !openFocus },
+        expanded = openGroup == 1,
+        onToggle = { openGroup = if (openGroup == 1) 0 else 1 },
     ) {
         ParamRow(FOCUS_CELLS, props, ink) { stripCode = it }
         StripFor(FOCUS_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
@@ -829,8 +842,8 @@ private fun ParamSection(
     Spacer(Modifier.height(8.dp))
     ParamGroup(
         title = "影像与拍摄",
-        expanded = openImage,
-        onToggle = { openImage = !openImage },
+        expanded = openGroup == 2,
+        onToggle = { openGroup = if (openGroup == 2) 0 else 2 },
     ) {
         ParamRow(IMAGE_CELLS, props, ink) { stripCode = it }
         StripFor(IMAGE_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
@@ -855,22 +868,23 @@ private fun StripFor(
 private fun ParamGroup(
     title: String,
     expanded: Boolean,
+    trailing: String? = null,
+    collapsible: Boolean = true,
     onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     SectionCard {
         Row(
-            Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 2.dp),
+            Modifier.fillMaxWidth()
+                .clickable(enabled = collapsible, onClick = onToggle)
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Icon(
-                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (trailing != null) {
+                Spacer(Modifier.weight(1f))
+                Text(trailing, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            }
         }
         if (expanded) {
             Spacer(Modifier.height(4.dp))
