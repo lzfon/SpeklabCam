@@ -297,15 +297,15 @@ private fun ConnectPane(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionCard(Modifier.weight(1f)) {
+                SectionCard(Modifier.weight(1f), compact = true) {
                     Text("本次拍摄", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
-                    Text("$shots 张", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("$shots 张", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
-                SectionCard(Modifier.weight(1f)) {
+                SectionCard(Modifier.weight(1f), compact = true) {
                     Text("已回传", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
-                    Text("$savedTotal 个文件", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("$savedTotal 个文件", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -412,18 +412,18 @@ private fun ControlPane(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionCard(Modifier.weight(1f)) {
+                SectionCard(Modifier.weight(1f), compact = true) {
                     Text("本次拍摄", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Text("$shots 张", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 }
-                SectionCard(Modifier.weight(1f)) {
+                SectionCard(Modifier.weight(1f), compact = true) {
                     Text("已回传", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Text("$savedTotal 个文件", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 }
                 if (hold) {
-                    SectionCard(Modifier.weight(1f)) {
+                    SectionCard(Modifier.weight(1f), compact = true) {
                         Text("待回传", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
                         Text("$held 张", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -642,10 +642,19 @@ private const val PROP_QUALITY = 0x5004
 private const val PROP_IMAGE_SIZE = 0x5003
 private const val PROP_DRIVE = 0x5013
 private const val PROP_SELFTIMER = 0xD063
+private const val PROP_AF_AREA = 0xD0F0
+
+/** Z 机身的对焦区域可能落在这些私有位上，逐个试。 */
+private val AF_AREA_CANDIDATES = listOf(0xD0F0, 0xD0F3, 0xD056)
 
 private val BASIC_CELLS = listOf(PROP_SHUTTER to "快门", PROP_APERTURE to "光圈", PROP_ISO to "ISO", PROP_BIAS to "补偿")
-private val FOCUS_CELLS = listOf(PROP_FOCUS_MODE to "对焦模式", PROP_METERING to "测光模式", PROP_WB to "白平衡")
-private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质")
+private val FOCUS_CELLS = listOf(
+    PROP_FOCUS_MODE to "对焦模式",
+    PROP_AF_AREA to "对焦区域",
+    PROP_METERING to "测光模式",
+    PROP_WB to "白平衡",
+)
+private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_DRIVE to "释放")
 
 /** 枚举类属性的显示文案（取妮妮在 Z30 上验过的口径）。 */
 private fun enumLabel(code: Int, raw: Long): String? = when (code) {
@@ -690,16 +699,12 @@ private fun enumOptions(code: Int): List<Long> = when (code) {
 }
 
 /** 某格显示什么：曝光四项走档位吸附文案，其余走枚举文案，取不到就显示原始数字。 */
-private fun paramDisplay(code: Int, prop: NikonTether.PanelProp): String {
-    if (prop.current <= 0L && code != PROP_SELFTIMER) return defaultLabel(code, prop)
-    return when (code) {
-        PROP_SHUTTER -> shutterLabel(prop.current)
-        PROP_APERTURE -> apertureLabel(prop.current)
-        PROP_ISO -> "${prop.current}"
-        PROP_BIAS -> biasLabel(prop.current)
-        PROP_IMAGE_SIZE -> "${prop.current}"
-        else -> enumLabel(code, prop.current) ?: "${prop.current}"
-    }
+private fun paramDisplay(code: Int, prop: NikonTether.PanelProp): String = when (code) {
+    PROP_SHUTTER -> shutterLabel(prop.current)
+    PROP_APERTURE -> apertureLabel(prop.current)
+    PROP_ISO -> "${prop.current}"
+    PROP_BIAS -> biasLabel(prop.current)
+    else -> enumLabel(code, prop.current) ?: "${prop.current}"
 }
 
 /** 尼康菜单里的快门序列（由快到慢），第一项是秒数，第二项是显示文案。 */
@@ -800,7 +805,7 @@ private fun defaultLabel(code: Int, prop: NikonTether.PanelProp): String = when 
     else -> "—"
 }
 
-/** 参数面板：三栏折叠（基本曝光 / 对焦与测光 / 影像与拍摄），点某格在卡下方出档位胶囊条。 */
+/** 参数面板：一框四行；点某格 → 该格右侧弹出可滚动的档位菜单。 */
 @Composable
 private fun ParamSection(
     connected: Boolean,
@@ -808,148 +813,47 @@ private fun ParamSection(
     ink: Color,
     onWriteProp: (Int, Long) -> Unit,
 ) {
-    var stripCode by remember { mutableStateOf(0) }
-    // 0=都不开, 1=对焦与测光, 2=影像与拍摄；两组互斥，只会有一组展开
-    var openGroup by remember { mutableStateOf(0) }
-    if (!connected) {
-        SectionCard {
+    SectionCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("基本曝光", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
             Text(
-                "连上相机后显示机身当前参数", fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                props[PROP_EXPOSURE_MODE]?.let { enumLabel(PROP_EXPOSURE_MODE, it.current) } ?: "—",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ink,
             )
         }
-        return
-    }
-    ParamGroup(
-        title = "基本曝光",
-        expanded = true,
-        trailing = props[PROP_EXPOSURE_MODE]?.let { enumLabel(PROP_EXPOSURE_MODE, it.current) } ?: "—",
-        collapsible = false,
-        onToggle = { },
-    ) {
-        ParamRow(BASIC_CELLS, props, ink) { stripCode = it }
-        StripFor(BASIC_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
-    }
-    Spacer(Modifier.height(8.dp))
-    ParamGroup(
-        title = "对焦与测光",
-        expanded = openGroup == 1,
-        onToggle = { openGroup = if (openGroup == 1) 0 else 1 },
-    ) {
-        ParamRow(FOCUS_CELLS, props, ink) { stripCode = it }
-        StripFor(FOCUS_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
-    }
-    Spacer(Modifier.height(8.dp))
-    ParamGroup(
-        title = "影像与拍摄",
-        expanded = openGroup == 2,
-        onToggle = { openGroup = if (openGroup == 2) 0 else 2 },
-    ) {
-        ParamRow(IMAGE_CELLS, props, ink) { stripCode = it }
-        StripFor(IMAGE_CELLS, stripCode, props, onWriteProp) { stripCode = 0 }
+        Spacer(Modifier.height(6.dp))
+        ParamRow(BASIC_CELLS, props, ink, connected, onWriteProp)
+        Spacer(Modifier.height(10.dp))
+        ParamRow(FOCUS_CELLS, props, ink, connected, onWriteProp)
+        Spacer(Modifier.height(10.dp))
+        ParamRow(IMAGE_CELLS, props, ink, connected, onWriteProp)
     }
 }
 
-/** 只在"被点中的格子属于这一组"时才显示档位条，避免同一批胶囊在每张卡里重复出现。 */
-@Composable
-private fun StripFor(
-    cells: List<Pair<Int, String>>,
-    stripCode: Int,
-    props: Map<Int, NikonTether.PanelProp>,
-    onWriteProp: (Int, Long) -> Unit,
-    onClose: () -> Unit,
-) {
-    if (stripCode != 0 && cells.any { it.first == stripCode }) {
-        ChoiceStrip(stripCode, props, onWriteProp, onClose)
-    }
-}
-
-@Composable
-private fun ParamGroup(
-    title: String,
-    expanded: Boolean,
-    trailing: String? = null,
-    collapsible: Boolean = true,
-    onToggle: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    SectionCard {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable(enabled = collapsible, onClick = onToggle)
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            if (trailing != null) {
-                Spacer(Modifier.weight(1f))
-                Text(trailing, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-            }
-        }
-        if (expanded) {
-            Spacer(Modifier.height(4.dp))
-            content()
-        }
-    }
-}
-
+/** 一组参数格子：等宽排列，格与格之间有细分隔线。 */
 @Composable
 private fun ParamRow(
     cells: List<Pair<Int, String>>,
     props: Map<Int, NikonTether.PanelProp>,
     ink: Color,
-    readOnly: Boolean = false,
-    onPick: (Int) -> Unit,
+    connected: Boolean,
+    onWriteProp: (Int, Long) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         cells.forEachIndexed { index, cell ->
             if (index > 0) CellDivider()
-            val prop = props[cell.first]
+            val code = resolveCode(cell.first, props)
             ParamCell(
+                code = code,
                 label = cell.second,
-                display = if (prop == null) "—" else paramDisplay(cell.first, prop),
-                enabled = prop != null && !readOnly,
+                prop = if (connected) props[code] else null,
                 ink = ink,
+                onWrite = onWriteProp,
                 modifier = Modifier.weight(1f),
-                onClick = { onPick(cell.first) },
             )
-        }
-    }
-}
-
-/** 档位胶囊条：点中某格后出现，选中即写回机身。 */
-@Composable
-private fun ChoiceStrip(
-    code: Int,
-    props: Map<Int, NikonTether.PanelProp>,
-    onWriteProp: (Int, Long) -> Unit,
-    onClose: () -> Unit,
-) {
-    val prop = props[code] ?: return
-    val choices = remember(code, prop.current, prop.options, prop.min, prop.max) {
-        optionsOf(code, prop)
-            .filter { enumLabel(code, it) != null || !isEnumCode(code) }
-            .map { it to valueLabel(code, it) }
-    }
-    Spacer(Modifier.height(8.dp))
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        choices.forEach { (raw, text) ->
-            val active = raw == prop.current
-            Box(
-                Modifier.clip(RoundedCornerShape(50))
-                    .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface)
-                    .clickable { onWriteProp(code, raw); onClose() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text,
-                    fontSize = 12.sp,
-                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                )
-            }
         }
     }
 }
@@ -959,30 +863,66 @@ private fun CellDivider() {
     Box(Modifier.width(1.dp).height(34.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)))
 }
 
+/** 相机对焦区域这类属性可能落在多个私有位上，取第一个读得到的。 */
+private fun resolveCode(code: Int, props: Map<Int, NikonTether.PanelProp>): Int {
+    val candidates = when (code) {
+        PROP_AF_AREA -> AF_AREA_CANDIDATES
+        0xD161 -> AF_AREA_CANDIDATES
+        else -> return code
+    }
+    return candidates.firstOrNull { props[it] != null } ?: candidates.first()
+}
+
 @Composable
 private fun ParamCell(
+    code: Int,
     label: String,
-    display: String,
-    enabled: Boolean,
+    prop: NikonTether.PanelProp?,
     ink: Color,
+    onWrite: (Int, Long) -> Unit,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit,
 ) {
-    Column(
-        modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(display, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                color = if (enabled) ink else MaterialTheme.colorScheme.onSurface)
-            if (enabled) {
-                Icon(Icons.Rounded.ExpandMore, null, Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    var open by remember(code) { mutableStateOf(false) }
+    val current = prop?.current
+    val choices = remember(code, current, prop?.options, prop?.min, prop?.max) {
+        prop?.let { optionsOf(code, it) } ?: emptyList()
+    }
+    Box(modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(enabled = prop != null) { open = true }
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (prop == null) "—" else paramDisplay(code, prop),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (prop != null) ink else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                choices.forEach { raw ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                valueLabel(code, raw),
+                                fontSize = 13.sp,
+                                color = if (raw == current) ink else MaterialTheme.colorScheme.onSurface,
+                            )
+                        },
+                        onClick = {
+                            onWrite(code, raw)
+                            open = false
+                        },
+                    )
+                }
             }
         }
     }
@@ -1161,12 +1101,16 @@ private fun LinkNavigationBar(current: LinkTab, onSelect: (LinkTab) -> Unit) {
 }
 
 @Composable
-private fun SectionCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun SectionCard(
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
         modifier.fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = if (compact) 8.dp else 12.dp),
         content = content,
     )
 }

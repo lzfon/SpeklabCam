@@ -896,6 +896,9 @@ class NikonPtpClient {
         0x5003.toShort(),   // 图像尺寸
         0x5013.toShort(),   // 释放/驱动模式
         0xD063.toShort(),   // 自拍定时
+        0xD0F0.toShort(),   // 对焦区域（Z 机身候选位 1）
+        0xD0F3.toShort(),   // 对焦区域（候选位 2）
+        0xD056.toShort(),   // 对焦区域（候选位 3）
     )
 
     /**
@@ -1077,7 +1080,7 @@ class NikonPtpClient {
      * 统一按数值宽度强制：2 = 16 位，4 = 32 位。
      */
     private fun nativeSizeHint(code: Int): Int? = when (code and 0xffff) {
-        0x5004, 0x5003, 0x500A, 0x500B, 0x5005, 0x500E, 0x5013, 0xD063, 0x5007, 0x5010 -> 2
+        0x5004, 0x5003, 0x500A, 0x500B, 0x5005, 0x500E, 0x5013, 0xD063, 0x5007, 0x5010, 0xD0F0, 0xD0F3, 0xD056 -> 2
         0x500D, 0x500F -> 4
         else -> null
     }
