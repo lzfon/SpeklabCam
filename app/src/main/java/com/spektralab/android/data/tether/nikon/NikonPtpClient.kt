@@ -246,6 +246,10 @@ class NikonPtpClient {
                 launch { listenEvents(c) }
                 launch { receiveNewPhotos(c, listener) }
                 launch { pollPhotoEvents(c) }
+                launch {
+                    val appMode = runCatching { operation(0x9435, intArrayOf(1), expected = c) }.getOrNull()
+                    listener?.onLog("ChangeApplicationMode(0x9435) → 0x${(appMode?.response?.code ?: -1).toString(16)}")
+                }
             } catch (e: CancellationException) { own?.close(); throw e
             } catch (e: Exception) {
                 trace?.note("CONNECT_ERROR session=${own?.label} stage=${_connectionStage.value} local=${own?.command?.localSocketAddress}\n${e.stackTraceToString()}")
@@ -784,18 +788,22 @@ class NikonPtpClient {
         val px = (fx * pixelW).toInt().coerceAtLeast(0)
         val py = (fy * pixelH).toInt().coerceAtLeast(0)
         var code = -4
+        // 参考 NikonCameraControl(Nini) 的已验证实现：移动对焦区域用 0x9205，参数是当前取景 JPEG 的像素坐标
         val attempts = listOf(
-            intArrayOf(px, py),
-            intArrayOf((fx * 1000).toInt(), (fy * 1000).toInt()),
-            intArrayOf(px, py, 0),
-            intArrayOf(px, pixelH - py),
+            Triple(0x9205, intArrayOf(px, py), "0x9205 像素"),
+            Triple(0x9205, intArrayOf((fx * 1000).toInt(), (fy * 1000).toInt()), "0x9205 千分比"),
+            Triple(0x9206, intArrayOf(px, py), "0x9206 像素"),
+            Triple(0x9206, intArrayOf((fx * 1000).toInt(), (fy * 1000).toInt()), "0x9206 千分比"),
+            Triple(0x9205, intArrayOf(px, pixelH - py), "0x9205 翻转Y"),
         )
-        for ((index, params) in attempts.withIndex()) {
-            val r = runCatching { operation(0x9206, params, expected = c) }.getOrNull()
+        for ((index, trial) in attempts.withIndex()) {
+            val (op, params, label) = trial
+            val r = runCatching { operation(op, params, expected = c) }.getOrNull()
             val rc = r?.response?.code ?: -4
-            activeListener?.onLog("触摸对焦 第${index + 1}种参数 ${params.joinToString()} → 0x${rc.toString(16)}")
+            activeListener?.onLog("触摸对焦 第${index + 1}种 ${label} ${params.joinToString()} → 0x${rc.toString(16)}")
             code = rc
-            if (rc == 0x2001 || rc == 0x2005 || rc == 0x200f) break
+            if (rc == 0x2001) break
+            if (rc == 0x2005) continue
         }
         if (code == 0x2001) {
             for ((i, afParams) in listOf(intArrayOf(), intArrayOf(0), intArrayOf(-1)).withIndex()) {
@@ -1113,13 +1121,17 @@ class NikonPtpClient {
             val allFiles = mutableListOf<com.spektralab.android.data.tether.nikon.CameraStorageFile>()
             var expanded = 0
             var denied = 0
-            suspend fun handlesOf(sid: Int, parent: Int): List<Int> {
-                val variants = if (parent == 0) listOf(intArrayOf(sid, 0, -1))
-                else listOf(intArrayOf(sid, parent, -1), intArrayOf(sid, parent, 0), intArrayOf(sid, parent))
-                for (v in variants) {
-                    val r = operation(0x1007, v, expected = c)
-                    if (r.response.code == 0x2001) return parseIntArray(r.data)
-                    activeListener?.onLog("0x1007 ${v.joinToString(",")} → 0x${r.response.code.toString(16)}")
+            suspend fun handlesOf(sid: Int, assoc: Int): List<Int> {
+                // PTP: GetObjectHandles(storageId, objectFormat, associationHandle)
+                // association = 0xFFFFFFFF 表示全量，0 表示根；格式位必须传 0（传 0xFFFFFFFF 会被 Z50 回 0x2014）
+                val values = if (assoc == -1) listOf(-1, 0) else listOf(assoc)
+                for (v in values) {
+                    val r = operation(0x1007, intArrayOf(sid, 0, v), expected = c)
+                    if (r.response.code == 0x2001) {
+                        activeListener?.onLog("0x1007 storage=${sid.toUInt()} assoc=${if (v == -1) "0xFFFFFFFF" else v.toUInt().toString()} 成功")
+                        return parseIntArray(r.data)
+                    }
+                    activeListener?.onLog("0x1007 storage=${sid.toUInt()} assoc=${if (v == -1) "0xFFFFFFFF" else v.toUInt().toString()} → 0x${r.response.code.toString(16)}")
                 }
                 return emptyList()
             }
@@ -1139,7 +1151,8 @@ class NikonPtpClient {
                     if (strLen > 0 && 53 + strLen * 2 <= packet.size)
                         nameRaw = String(packet, 53, (strLen - 1) * 2, Charsets.UTF_16LE)
                 }
-                val looksLikeFolder = format == NikonPhotoEvents.FORMAT_ASSOCIATION ||
+                val assocType = NikonPhotoEvents.assocType(packet)
+                val looksLikeFolder = format == NikonPhotoEvents.FORMAT_ASSOCIATION || assocType == 1 || assocType == 2 ||
                     (size <= 0 && !nameRaw.contains("."))
                 if (looksLikeFolder) {
                     activeListener?.onLog("目录「$nameRaw」handle=${handle.toUInt()}")
@@ -1162,17 +1175,18 @@ class NikonPtpClient {
                 val children = handlesOf(sid, parent)
                 activeListener?.onLog("storage=${sid.toUInt()} parent=${if (parent == 0) "根" else parent.toUInt().toString()} 有 ${children.size} 个对象")
                 for (handle in children) {
+                    if (handle == -1) continue
                     if (addObject(sid, handle) == 1 && expanded < 400) {
                         expanded++
                         expand(sid, handle)
                     }
                 }
             }
-            for (sid in queried) expand(sid, 0)
+            for (sid in queried) expand(sid, -1)
             if (allFiles.isEmpty()) {
                 // 兜底：MTP 里 parent=0xFFFFFFFF 表示“跨所有 parent 全量列举”
                 for (sid in queried) {
-                    val r = operation(0x1007, intArrayOf(sid, -1, -1), expected = c)
+                    val r = operation(0x1007, intArrayOf(sid, 0, -1), expected = c)
                     activeListener?.onLog("全量枚举 ${sid.toUInt()},-1,-1 → 0x${r.response.code.toString(16)}")
                     if (r.response.code != 0x2001) continue
                     val handles = parseIntArray(r.data)

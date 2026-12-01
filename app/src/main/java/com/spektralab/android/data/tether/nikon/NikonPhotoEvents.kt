@@ -20,6 +20,11 @@ internal object NikonPhotoEvents {
     fun hexHead(data: ByteArray, n: Int = 16): String =
         data.take(n).joinToString(" ") { "%02x".format(it.toInt() and 255) }
 
+    /** GetObjectInfo 包 offset 42 的 AssociationType：1/2 表示目录或文件夹容器。 */
+    fun assocType(data: ByteArray): Int =
+        if (data.size >= 44) ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+            .getShort(42).toInt() and 0xffff else 0
+
     /** 元数据格式码是否属于候选 RAW（最终类型仍以下载后的 TIFF 头为准）。 */
     fun isRawFormat(format: Int): Boolean = format in RAW_FORMATS
 

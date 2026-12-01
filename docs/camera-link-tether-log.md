@@ -344,3 +344,20 @@
 - 0x2014 的真正触发条件仍未知（可能是 parent 必须是"存储根 + 索引"而非对象句柄）；若三种组合与全量兜底都失败，需要改用 0x1007 的 storage 参数为具体卡槽号或走 MTP GetObjectPropList。
 - 对焦若 0x9206 不在支持列表，只能退化为"AF 驱动 + 中央对焦点"，无法点哪儿对哪儿。
 - 全部改动仍未 commit。
+## R35（2026-12-01 23:36 装机，参考两个开源 PTP 实现）
+
+参考项目：
+- https://github.com/YCC1999122/ycc-nikon-camera-suite（Python 桌面 PTP/IP 照片浏览器）
+- https://github.com/youdangshi/NikonCameraControl（"妮妮"，Android/Capacitor，PTP/IP + USB，Z30 已验证）
+
+* 图库枚举（关键修正）：`GetObjectHandles` 的参数次序是 `(storageId, objectFormat, associationHandle)`。我们之前把 parent 放在第 2 位、format 放在第 3 位，等于"用 DCIM 的句柄当格式码"，所以 Z50 回 0x2014 SpecificationByFormatUnsupported。两个参考项目都是 `(storageId, 0, association)`：format 固定 0（不过滤格式），association 先从 0xFFFFFFFF（全量）试、失败退 0（根）。已完全照此改写 handlesOf，并从 0xFFFFFFFF 起逐层下钻；目录判定改为 formatCode==0x3001 或 AssociationType(offset 42)==1/2（NikonPhotoEvents.assocType 新增）。
+* 对焦（关键修正）：Nini 在 Z30 上验证过的"移动对焦区域"是 **0x9205**（不是 0x9206），参数就是当前取景 JPEG 的像素坐标。focusAt 改为 0x9205 像素坐标打头，依次退回 0x9205 千分比 / 0x9206 像素 / 0x9206 千分比 / 0x9205 翻转Y，命中即停。
+* ChangeApplicationMode：连上后补发 `0x9435 [1]`（Nini 用它进应用控制模式，解锁更多遥控命令），非致命，结果打日志。
+* 尚未接的部分（对方有、我们暂时没有）：0x9428 扩展取景帧（更高清）、0x100A GetThumb 缩略图列表、0x101B GetPartialObject 读 EXIF、GetDeviceInfo 心跳保活（30s）。
+
+成功与否：编译通过并无线装机（lastUpdateTime 2026-12-01 23:36:52），包 C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r35.apk（53,136,071B，SHA16 F50A109CD47E150A）。图库与点对焦结果待真机确认。
+
+遗留隐患：
+- 全量列举（assoc=0xFFFFFFFF）在 Z50 上若仍只返回 DCIM 一个对象，说明卡上对象确实要靠根目录遍历，需看新日志里 `0x1007 storage=65537 assoc=0xFFFFFFFF 成功` 之后返回的句柄数。
+- 0x9205 被拒（0x2005/0x200f）时说明该固件的无线会话不开放移动对焦区域。
+- 全部改动仍未 commit。
