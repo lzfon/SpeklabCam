@@ -355,21 +355,21 @@ class NikonPtpClient {
                     throw IOException("相机当前仅公布有限命令；已暂停控制操作，等待配对流程验证")
                 }
                 try {
-                    val sampled = code != 0x9203 || c.transaction % 30 == 0
+                    val sampled = code != 0x9203 && code != 0x9428 || c.transaction % 30 == 0
                     val startedAt = System.nanoTime()
                     if (sampled) c.trace?.note("${c.label} OP_BEGIN opcode=0x${code.toString(16)} transaction=${c.transaction} params=${params.joinToString()} outbound=${data?.size ?: 0}")
-                    val timeout = when (code) { 0x9203 -> 4000L; 0x1009 -> 90000L; else -> 12000L }
+                    val timeout = when (code) { 0x9203, 0x9428 -> 4000L; 0x1009 -> 90000L; else -> 12000L }
                     val deadline = System.nanoTime() + timeout * 1_000_000
                     val result = PtpIpWire.transaction(c.command.inputStream, c.command.outputStream,
                         c.transaction++, code, params, data,
-                        if (code == 0x9203) 16 * 1024 * 1024 else PtpIpWire.MAX_DATA, trace = { direction, bytes ->
+                        if (code == 0x9203 || code == 0x9428) 16 * 1024 * 1024 else PtpIpWire.MAX_DATA, trace = { direction, bytes ->
                             if (sampled || direction.startsWith("RX_PARTIAL") || direction == "RX_INVALID_HEADER")
                                 c.record("command")(direction, bytes)
                         }) {
                         c.command.soTimeout = PtpIpWire.remainingMillis(deadline)
                     }
                     val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
-                    if (code == 0x9203 && (elapsedMs >= 250 || result.response.code != 0x2001))
+                    if ((code == 0x9203 || code == 0x9428) && (elapsedMs >= 250 || result.response.code != 0x2001))
                         c.trace?.note("${c.label} FRAME_RESULT transaction=${result.response.transaction} code=0x${result.response.code.toString(16)} bytes=${result.data.size} elapsedMs=$elapsedMs")
                     result
                 } catch (e: IOException) {
@@ -631,7 +631,9 @@ class NikonPtpClient {
             var badImages = 0
             while (isActive && connection === c && _isLiveViewActive.value) {
                 val start = System.nanoTime()
-                val result = operation(0x9203, expected = c)
+                val exFrame = runCatching { operation(0x9428, expected = c) }.getOrNull()
+                val result = if (exFrame != null && exFrame.response.code == 0x2001) exFrame
+                else operation(0x9203, expected = c)
                 when (result.response.code) {
                     0x2001 -> {
                         retries = 0
@@ -883,10 +885,17 @@ class NikonPtpClient {
     // 尼康专用属性码
     private val PROP_NIKON_AF_MODE: Short = 0xD161.toShort()  // AF-S / AF-C / MF
 
-    /** 联机参数面板可读的属性（码值已在协议层核对；测光模式 / 对焦区域为尼康专有码，待机身 desc 实测后补）。 */
+
+    /** 联机参数面板可读的属性：曝光四项 + 曝光模式 + 对焦/测光/白平衡 + 画质/尺寸/释放/定时。 */
     val PANEL_PROPERTIES: List<Short> = listOf(
-        PROP_FNUMBER, PROP_SHUTTER_SPEED, PROP_ISO, PROP_EXPOSURE_PROGRAM, PROP_NIKON_AF_MODE,
-        PROP_EXPOSURE_BIAS,
+        PROP_FNUMBER, PROP_SHUTTER_SPEED, PROP_ISO, PROP_EXPOSURE_BIAS, PROP_EXPOSURE_PROGRAM,
+        0x500A.toShort(),   // 对焦模式
+        0x500B.toShort(),   // 测光模式
+        0x5005.toShort(),   // 白平衡
+        0x5004.toShort(),   // 图像品质/压缩
+        0x5003.toShort(),   // 图像尺寸
+        0x5013.toShort(),   // 释放/驱动模式
+        0xD063.toShort(),   // 自拍定时
     )
 
     /**
@@ -1105,7 +1114,7 @@ class NikonPtpClient {
      * 机身 Wi-Fi，表现就是刚点读取、连接立刻掉、相机 Wi-Fi 灯灭。
      * 正确做法：GetStorageIDs(0x1004) → 每个存储 GetObjectHandles(0x1007, storage, 0, 0xFFFFFFFF)。
      */
-    suspend fun fetchCameraPhotos(startIdx: Int = 0, count: Int = 50, prepareTransfer: Boolean = false): List<com.spektralab.android.data.tether.nikon.CameraStorageFile> = withContext(Dispatchers.IO) {
+suspend fun fetchCameraPhotos(startIdx: Int = 0, count: Int = 50, prepareTransfer: Boolean = false, newestFirst: Boolean = true): List<com.spektralab.android.data.tether.nikon.CameraStorageFile> = withContext(Dispatchers.IO) {
         storageStatus = "正在读取相机文件列表"
         val resultList = mutableListOf<com.spektralab.android.data.tether.nikon.CameraStorageFile>()
         val c = connection ?: return@withContext resultList
@@ -1200,11 +1209,29 @@ class NikonPtpClient {
                 }
             }
             activeListener?.onLog("解析得到 ${allFiles.size} 个可显示文件（被拒 ${denied} 个）")
-            val ordered = allFiles.sortedByDescending { it.handle }
+            val ordered = if (newestFirst) allFiles.sortedBy { it.handle } else allFiles.sortedByDescending { it.handle }
             val total = ordered.size
             val from = maxOf(0, minOf(startIdx, total))
             val to = minOf(total, from + count)
-            if (from < to) resultList += ordered.subList(from, to)
+            val page = if (from < to) ordered.subList(from, to).toList() else emptyList()
+            // 列表页顺带取缩略图与 EXIF：缩略图走 0x100A，EXIF 走 0x101B 只读文件头 32KB
+            val enriched = ArrayList<com.spektralab.android.data.tether.nikon.CameraStorageFile>(page.size)
+            var thumbFails = 0
+            for (file in page) {
+                var thumb: ByteArray? = null
+                if (thumbFails < 6) {
+                    val t = runCatching { operation(0x100A, intArrayOf(file.handle), expected = c) }.getOrNull()
+                    if (t != null && t.response.code == 0x2001 && t.data != null && t.data!!.isNotEmpty()) {
+                        thumb = t.data
+                        thumbFails = 0
+                    } else {
+                        thumbFails++
+                    }
+                }
+                val exif = if (!file.isRaw) runCatching { readExifSummary(c, file.handle) }.getOrNull() else null
+                enriched.add(file.copy(thumb = thumb, exif = exif))
+            }
+            resultList += enriched
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             storageStatus = "读取失败：${e.message}"
@@ -1216,6 +1243,35 @@ class NikonPtpClient {
         else if (storageStatus == "正在读取相机文件列表" || storageStatus == "正在启动尼康传输流程") storageStatus = "相机未返回可显示的文件"
         return@withContext resultList
     }
+    /** 读机身缩略图（GetThumb 0x100A）。 */
+    suspend fun fetchThumb(handle: Int): ByteArray? = withContext(Dispatchers.IO) {
+        val c = connection ?: return@withContext null
+        val r = runCatching { operation(0x100A, intArrayOf(handle), expected = c) }.getOrNull() ?: return@withContext null
+        if (r.response.code != 0x2001) null else r.data
+    }
+
+    /** 局部读取对象字节（GetPartialObject 0x101B），读 EXIF 头而不整张下载。 */
+    suspend fun readPartialObject(handle: Int, offset: Int = 0, size: Int = 32768): ByteArray? = withContext(Dispatchers.IO) {
+        val c = connection ?: return@withContext null
+        val r = runCatching { operation(0x101B, intArrayOf(handle, offset, size), expected = c) }.getOrNull() ?: return@withContext null
+        if (r.response.code == 0x2001) r.data else null
+    }
+
+    /** 从 JPEG 头读一行 EXIF 摘要（光圈/快门/ISO/焦距）。 */
+    private suspend fun readExifSummary(c: Connection, handle: Int): String? {
+        val r = runCatching { operation(0x101B, intArrayOf(handle, 0, 32768), expected = c) }.getOrNull() ?: return null
+        if (r.response.code != 0x2001) return null
+        val bytes = r.data ?: return null
+        if (bytes.size < 128) return null
+        val exif = runCatching { androidx.exifinterface.media.ExifInterface(java.io.ByteArrayInputStream(bytes)) }.getOrNull() ?: return null
+        val parts = mutableListOf<String>()
+        exif.getAttribute("FNumber")?.let { parts.add("F$it") }
+        exif.getAttribute("ExposureTime")?.let { parts.add(it) }
+        exif.getAttribute("PhotographicSensitivity")?.let { parts.add("ISO $it") }
+        exif.getAttribute("FocalLength")?.let { parts.add(it) }
+        return if (parts.isEmpty()) null else parts.joinToString(" · ")
+    }
+
 
     /**
      * 📸 [真实功能] 从机身拉取全尺寸原图字节流 (GetObject)

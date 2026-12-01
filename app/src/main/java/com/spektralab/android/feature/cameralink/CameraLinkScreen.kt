@@ -80,6 +80,7 @@ import com.spektralab.android.data.tether.NikonTether
 import com.spektralab.android.data.tether.nikon.CameraStorageFile
 import com.spektralab.android.data.tether.nikon.NikonPtpClient
 import androidx.compose.foundation.Image
+import android.graphics.BitmapFactory
 
 private enum class LinkMode(
     val label: String,
@@ -135,6 +136,7 @@ internal fun CameraLinkScreen(
     val cameraProps by NikonTether.cameraProps.collectAsState()
     val cameraFiles by NikonTether.cameraFiles.collectAsState()
     val loadingFiles by NikonTether.loadingFiles.collectAsState()
+    val sortNewestFirst by NikonTether.sortNewestFirst.collectAsState()
 
     val current = LinkMode.valueOf(mode)
     val currentTab = LinkTab.valueOf(tab)
@@ -227,6 +229,8 @@ internal fun CameraLinkScreen(
                     downloading = downloading,
                     transfer = transfer,
                     ink = ink,
+                    sortNewestFirst = sortNewestFirst,
+                    onToggleSort = { NikonTether.toggleSort() },
                     onLoad = { NikonTether.loadCameraFiles() },
                     onPull = { chosen -> NikonTether.downloadCameraFiles(chosen) },
                 )
@@ -464,6 +468,8 @@ private fun GalleryPane(
     downloading: Boolean,
     transfer: String,
     ink: Color,
+    sortNewestFirst: Boolean,
+    onToggleSort: () -> Unit,
     onLoad: () -> Unit,
     onPull: (List<CameraStorageFile>) -> Unit,
 ) {
@@ -479,6 +485,9 @@ private fun GalleryPane(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("相机存储卡", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
+                TextButton(onClick = onToggleSort, enabled = files.isNotEmpty()) {
+                    Text(if (sortNewestFirst) "新→旧" else "旧→新", fontSize = 13.sp)
+                }
                 TextButton(onClick = onLoad, enabled = connected && !loading) {
                     Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -521,23 +530,46 @@ private fun GalleryPane(
 
 @Composable
 private fun SelectableFileRow(file: CameraStorageFile, checked: Boolean, onChecked: (Boolean) -> Unit) {
+    val thumb = remember(file.handle) {
+        file.thumb?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
+    }
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable { onChecked(!checked) }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = checked, onCheckedChange = onChecked)
-        Spacer(Modifier.width(4.dp))
+        Box(
+            Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surface),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = file.fileName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(if (file.isRaw) "RAW" else "JPG", fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(file.fileName, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(
-                if (file.isRaw) "RAW · ${file.sizeFormatted}" else "JPG · ${file.sizeFormatted}",
+                (if (file.isRaw) "RAW · " else "JPG · ") + file.sizeFormatted,
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            file.exif?.let {
+                Text(it, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
         }
         if (file.isDownloaded) {
             Text("已取", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -598,6 +630,73 @@ private const val PROP_APERTURE = 0x5007
 private const val PROP_SHUTTER = 0x500D
 private const val PROP_ISO = 0x500F
 private const val PROP_BIAS = 0x5010
+private const val PROP_EXPOSURE_MODE = 0x500E
+private const val PROP_FOCUS_MODE = 0x500A
+private const val PROP_METERING = 0x500B
+private const val PROP_WB = 0x5005
+private const val PROP_QUALITY = 0x5004
+private const val PROP_IMAGE_SIZE = 0x5003
+private const val PROP_DRIVE = 0x5013
+private const val PROP_SELFTIMER = 0xD063
+
+private val BASIC_CELLS = listOf(PROP_SHUTTER to "快门", PROP_APERTURE to "光圈", PROP_ISO to "ISO", PROP_BIAS to "补偿")
+private val FOCUS_CELLS = listOf(PROP_FOCUS_MODE to "对焦模式", PROP_METERING to "测光模式", PROP_WB to "白平衡")
+private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_IMAGE_SIZE to "尺寸", PROP_DRIVE to "释放", PROP_SELFTIMER to "定时")
+
+/** 枚举类属性的显示文案（取妮妮在 Z30 上验过的口径）。 */
+private fun enumLabel(code: Int, raw: Long): String? = when (code) {
+    PROP_FOCUS_MODE -> when (raw) {
+        1L -> "MF"; 0x8010L -> "AF-S"; 0x8011L -> "AF-C"; 0x8012L -> "AF-A"; else -> null
+    }
+    PROP_METERING -> when (raw) {
+        2L -> "中央重点"; 3L -> "矩阵"; 4L -> "点测光"; 0x8010L -> "亮部重点"; else -> null
+    }
+    PROP_WB -> when (raw) {
+        2L -> "自动"; 4L -> "白炽灯"; 5L -> "荧光灯"; 6L -> "晴天"; 7L -> "闪光灯"
+        0x8010L -> "阴天"; 0x8011L -> "阴影"; 0x8012L -> "色温"; 0x8013L -> "预设"; 0x8016L -> "自然光自动"
+        else -> null
+    }
+    PROP_DRIVE -> when (raw) {
+        1L -> "单张"; 2L -> "连拍 H"; 0x8010L -> "连拍 L"; 0x8011L -> "静音"; 0x8019L -> "定时"; else -> null
+    }
+    PROP_SELFTIMER -> when (raw) {
+        0L -> "关"; 1L -> "2s"; 2L -> "5s"; 3L -> "10s"; 4L -> "20s"; else -> null
+    }
+    PROP_EXPOSURE_MODE -> when (raw) {
+        1L -> "M"; 2L -> "P"; 3L -> "A"; 4L -> "S"; 0x8010L -> "AUTO"
+        0x8050L -> "U1"; 0x8051L -> "U2"; 0x8052L -> "U3"; else -> null
+    }
+    PROP_QUALITY -> when (raw) {
+        0L -> "基本"; 1L -> "标准"; 2L -> "精细"; 4L -> "RAW"
+        0x8010L -> "RAW+基本"; 0x8011L -> "RAW+标准"; 0x8012L -> "RAW+精细"; else -> null
+    }
+    else -> null
+}
+
+/** 枚举类属性没有机身返回的取值表时，用手上确认过的档位兜底。 */
+private fun enumOptions(code: Int): List<Long> = when (code) {
+    PROP_FOCUS_MODE -> listOf(1L, 0x8010L, 0x8011L, 0x8012L)
+    PROP_METERING -> listOf(3L, 2L, 4L, 0x8010L)
+    PROP_WB -> listOf(2L, 6L, 0x8010L, 0x8011L, 4L, 5L, 7L, 0x8012L, 0x8013L, 0x8016L)
+    PROP_DRIVE -> listOf(1L, 2L, 0x8010L, 0x8011L, 0x8019L)
+    PROP_SELFTIMER -> listOf(0L, 1L, 2L, 3L, 4L)
+    PROP_EXPOSURE_MODE -> listOf(1L, 2L, 3L, 4L, 0x8010L, 0x8050L, 0x8051L, 0x8052L)
+    PROP_QUALITY -> listOf(0L, 1L, 2L, 4L, 0x8010L, 0x8011L, 0x8012L)
+    else -> emptyList()
+}
+
+/** 某格显示什么：曝光四项走档位吸附文案，其余走枚举文案，取不到就显示原始数字。 */
+private fun paramDisplay(code: Int, prop: NikonTether.PanelProp): String {
+    if (prop.current <= 0L && code != PROP_SELFTIMER) return defaultLabel(code, prop)
+    return when (code) {
+        PROP_SHUTTER -> shutterLabel(prop.current)
+        PROP_APERTURE -> apertureLabel(prop.current)
+        PROP_ISO -> "${prop.current}"
+        PROP_BIAS -> biasLabel(prop.current)
+        PROP_IMAGE_SIZE -> "${prop.current}"
+        else -> enumLabel(code, prop.current) ?: "${prop.current}"
+    }
+}
 
 /** 尼康菜单里的快门序列（由快到慢），第一项是秒数，第二项是显示文案。 */
 private val SHUTTER_LADDER: List<Pair<Double, String>> = listOf(
@@ -661,10 +760,10 @@ private fun rangeOptions(prop: NikonTether.PanelProp): List<Long> {
 private fun optionsOf(code: Int, prop: NikonTether.PanelProp): List<Long> = when (code) {
     PROP_BIAS -> biasOptions()
     PROP_SHUTTER -> if (prop.options.isNotEmpty()) prop.options.sorted() else shutterOptions()
-    else -> if (prop.options.isNotEmpty()) prop.options.sorted() else rangeOptions(prop)
+    else -> if (prop.options.isNotEmpty()) prop.options else enumOptions(code).ifEmpty { rangeOptions(prop) }
 }
 
-private fun valueLabel(code: Int, raw: Long): String = when (code) {
+private fun valueLabel(code: Int, raw: Long): String = enumLabel(code, raw) ?: when (code) {
     PROP_APERTURE -> apertureLabel(raw)
     PROP_SHUTTER -> shutterLabel(raw)
     PROP_ISO -> "$raw"
@@ -681,7 +780,7 @@ private fun defaultLabel(code: Int, prop: NikonTether.PanelProp): String = when 
     else -> "—"
 }
 
-/** 一张卡里横排四个主参数；点开某格后，在卡下方横向滚动条里选档位。 */
+/** 参数面板：三栏折叠（基本曝光 / 对焦与测光 / 影像与拍摄），点某格在卡下方出档位胶囊条。 */
 @Composable
 private fun ParamSection(
     connected: Boolean,
@@ -690,98 +789,126 @@ private fun ParamSection(
     onWriteProp: (Int, Long) -> Unit,
 ) {
     var stripCode by remember { mutableStateOf(0) }
-    SectionCard {
-        if (!connected) {
-            Text("连上相机后显示机身当前参数", fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            return@SectionCard
-        }
-        val shutter = props[PROP_SHUTTER]
-        val aperture = props[PROP_APERTURE]
-        val iso = props[PROP_ISO]
-        val bias = props[PROP_BIAS]
-        if (shutter == null && aperture == null && iso == null && bias == null) {
-            Text("机身没有返回参数，稍后会自动重读", fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            return@SectionCard
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            ParamCell(
-                label = "快门",
-                display = when {
-                    shutter == null -> "—"
-                    shutter.current > 0 -> shutterLabel(shutter.current)
-                    else -> defaultLabel(PROP_SHUTTER, shutter)
-                },
-                enabled = shutter != null,
-                ink = ink,
-                modifier = Modifier.weight(1f),
-                onClick = { stripCode = if (stripCode == PROP_SHUTTER) 0 else PROP_SHUTTER },
-            )
-            CellDivider()
-            ParamCell(
-                label = "光圈",
-                display = when {
-                    aperture == null -> "—"
-                    aperture.current > 0 -> apertureLabel(aperture.current)
-                    else -> defaultLabel(PROP_APERTURE, aperture)
-                },
-                enabled = aperture != null,
-                ink = ink,
-                modifier = Modifier.weight(1f),
-                onClick = { stripCode = if (stripCode == PROP_APERTURE) 0 else PROP_APERTURE },
-            )
-            CellDivider()
-            ParamCell(
-                label = "ISO",
-                display = when {
-                    iso == null -> "—"
-                    iso.current > 0 -> "${iso.current}"
-                    else -> defaultLabel(PROP_ISO, iso)
-                },
-                enabled = iso != null,
-                ink = ink,
-                modifier = Modifier.weight(1f),
-                onClick = { stripCode = if (stripCode == PROP_ISO) 0 else PROP_ISO },
-            )
-            CellDivider()
-            ParamCell(
-                label = "曝光补偿",
-                display = bias?.let { biasLabel(it.current) } ?: "—",
-                enabled = bias != null,
-                ink = ink,
-                modifier = Modifier.weight(1f),
-                onClick = { stripCode = if (stripCode == PROP_BIAS) 0 else PROP_BIAS },
+    var openFocus by remember { mutableStateOf(false) }
+    var openImage by remember { mutableStateOf(false) }
+    if (!connected) {
+        SectionCard {
+            Text(
+                "连上相机后显示机身当前参数", fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        return
+    }
+    ParamGroup("基本曝光", expanded = true, onToggle = { }) {
+        ParamRow(BASIC_CELLS, props, ink, stripCode) { stripCode = it }
+        ChoiceStrip(stripCode, props, onWriteProp) { stripCode = 0 }
+        Spacer(Modifier.height(6.dp))
+        ParamRow(listOf(PROP_EXPOSURE_MODE to "曝光模式"), props, ink, stripCode) { stripCode = it }
+        ChoiceStrip(stripCode, props, onWriteProp) { stripCode = 0 }
+    }
+    Spacer(Modifier.height(8.dp))
+    ParamGroup(
+        title = "对焦与测光",
+        expanded = openFocus,
+        onToggle = { openFocus = !openFocus },
+    ) {
+        ParamRow(FOCUS_CELLS, props, ink, stripCode) { stripCode = it }
+        ChoiceStrip(stripCode, props, onWriteProp) { stripCode = 0 }
+    }
+    Spacer(Modifier.height(8.dp))
+    ParamGroup(
+        title = "影像与拍摄",
+        expanded = openImage,
+        onToggle = { openImage = !openImage },
+    ) {
+        ParamRow(IMAGE_CELLS, props, ink, stripCode) { stripCode = it }
+        ChoiceStrip(stripCode, props, onWriteProp) { stripCode = 0 }
+    }
+}
 
-        val selectedProp = props[stripCode]
-        if (stripCode != 0 && selectedProp != null) {
-            val choices = optionsOf(stripCode, selectedProp).map { it to valueLabel(stripCode, it) }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+@Composable
+private fun ParamGroup(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    SectionCard {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Icon(
+                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(4.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ParamRow(
+    cells: List<Pair<Int, String>>,
+    props: Map<Int, NikonTether.PanelProp>,
+    ink: Color,
+    stripCode: Int,
+    onPick: (Int) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        cells.forEachIndexed { index, cell ->
+            if (index > 0) CellDivider()
+            val prop = props[cell.first]
+            ParamCell(
+                label = cell.second,
+                display = if (prop == null) "—" else paramDisplay(cell.first, prop),
+                enabled = prop != null,
+                ink = ink,
+                modifier = Modifier.weight(1f),
+                onClick = { onPick(cell.first) },
+            )
+        }
+    }
+}
+
+/** 档位胶囊条：点中某格后出现，选中即写回机身。 */
+@Composable
+private fun ChoiceStrip(
+    code: Int,
+    props: Map<Int, NikonTether.PanelProp>,
+    onWriteProp: (Int, Long) -> Unit,
+    onClose: () -> Unit,
+) {
+    val prop = props[code] ?: return
+    val choices = remember(code, prop.current, prop.options, prop.min, prop.max) {
+        optionsOf(code, prop).map { it to valueLabel(code, it) }
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        choices.forEach { (raw, text) ->
+            val active = raw == prop.current
+            Box(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface)
+                    .clickable { onWriteProp(code, raw); onClose() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                choices.forEach { (raw, text) ->
-                    val active = raw == selectedProp.current
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(
-                                if (active) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surface
-                            )
-                            .clickable { onWriteProp(stripCode, raw); stripCode = 0 }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text,
-                            fontSize = 12.sp,
-                            color = if (active) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
+                Text(
+                    text,
+                    fontSize = 12.sp,
+                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
     }

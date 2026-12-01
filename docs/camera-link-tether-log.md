@@ -361,3 +361,21 @@
 - 全量列举（assoc=0xFFFFFFFF）在 Z50 上若仍只返回 DCIM 一个对象，说明卡上对象确实要靠根目录遍历，需看新日志里 `0x1007 storage=65537 assoc=0xFFFFFFFF 成功` 之后返回的句柄数。
 - 0x9205 被拒（0x2005/0x200f）时说明该固件的无线会话不开放移动对焦区域。
 - 全部改动仍未 commit。
+## R36（2026-12-02 00:07 装机，参数面板全面化 / 图库排序缩略图 EXIF / 扩展取景帧）
+
+改动内容：
+- 图库排序：`fetchCameraPhotos(newestFirst=true)` 按 handle 升序（handle 越大越新），`NikonTether.sortNewestFirst` 暴露状态 + `toggleSort()` 在已读列表上原地反转，不重新枚举机身；图库页右上新增「新→旧 / 旧→新」按钮。
+- 图库缩略图与 EXIF：枚举每项顺带 `0x100A GetThumb` 取缩略图（连续 6 次失败即停，避免卡死）与 `0x101B GetPartialObject(0,32768)` 读 JPEG 头，用 androidx.exifinterface 解析出「F光圈 · 快门 · ISO · 焦距」一行；列表行改为 44dp 缩略图 + 文件名 + 类型大小 + EXIF 灰字。
+- 参数面板全面化 + 三栏折叠：`PANEL_PROPERTIES` 从 6 个扩到 12 个（新增 0x500A 对焦模式、0x500B 测光、0x5005 白平衡、0x5004 画质、0x5003 图像尺寸、0x5013 释放模式、0xD063 自拍定时、0x500E 曝光模式）。UI 拆成「基本曝光（快门/光圈/ISO/补偿 + 曝光模式）/ 对焦与测光 / 影像与拍摄」三张卡，后两张默认折叠，点标题展开；取值文案按妮妮在 Z30 上验过的枚举表（MF/AF-S/AF-C/AF-A、矩阵/中央重点/点测光/亮部重点、白平衡十档、单张/连拍H/连拍L/静音/定时、2s~20s 自拍、M/P/A/S/AUTO/U1-U3、基本/标准/精细/RAW 系列）。
+- 扩展取景帧：取景循环先试 `0x9428`（扩展取景图，更大更清晰），非 0x2001 自动回退 `0x9203`；0x9428 同 0x9203 走 16MB 数据上限与 4s 超时。
+- 修复：`readPartialObject` 里 `return` 写在 `withContext` 表达式体内不合法，改为 `if (...) r.data else null`。
+
+调试内容：编译由 `compileReleaseKotlin` 逐步过（先后修 return 语法、重复局部变量、导入位置、参数面板重写后的常量与枚举表），assembleRelease 通过后无线装机，`mCurrentFocus` 确认落在 `com.spektralabcam.revamp/...MainActivity`，首页正常渲染、无 FATAL。
+
+成功与否：装机成功（lastUpdateTime 2026-12-02 00:07:23，versionName 1.1.0）。包 C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r36.apk（53,152,454B，SHA16 EF8E55FBDAC328C5）。参数面板与图库细节需连上 Z50 后真机验收。
+
+遗留隐患：
+- 缩略图/EXIF 逐项取每页多 2N 次往返，count=120 时首屏可能等几秒，后续若慢需要改懒加载（滚到哪取到哪）或把上限降到 30。
+- 新加属性里 0x5004/0x5003/0x5013/0xD063 在 Z50 一代上是否可写未验证，写被拒时只打日志不报错。
+- 0x9428 若在无线会话被拒（0x2005/0x2014），会自动退回 0x9203，画质提升看不到但不断帧。
+- handle 与拍摄时间是否单调递增只在 Z50 上按"旧照片在前"反推过一次，排序口径仍可能反了。

@@ -8,6 +8,10 @@ data class CameraStorageFile(
     val dateModified: Long,
     val isRaw: Boolean,
     val isDownloaded: Boolean = false,
+    /** 机身缩略图（GetThumb 0x100A）。RAW 可能没有。 */
+    val thumb: ByteArray? = null,
+    /** 列表页读到的 EXIF 摘要；读不到为 null。 */
+    val exif: String? = null,
 ) {
     val sizeFormatted: String
         get() = when {

@@ -62,6 +62,16 @@ object NikonTether {
     private val _cameraFiles = MutableStateFlow<List<com.spektralab.android.data.tether.nikon.CameraStorageFile>>(emptyList())
     val cameraFiles = _cameraFiles.asStateFlow()
 
+    /** 图库排序：true=新照片在前。 */
+    private val _sortNewestFirst = MutableStateFlow(true)
+    val sortNewestFirst: StateFlow<Boolean> = _sortNewestFirst.asStateFlow()
+
+    /** 切换图库排序（在已读列表上原地反转，不再重新枚举机身）。 */
+    fun toggleSort() {
+        _sortNewestFirst.value = !_sortNewestFirst.value
+        _cameraFiles.value = _cameraFiles.value.reversed()
+    }
+
     private val _loadingFiles = MutableStateFlow(false)
     val loadingFiles = _loadingFiles.asStateFlow()
 
@@ -465,7 +475,7 @@ object NikonTether {
             _transfer.value = "正在读取相机图库…"
             runCatching {
                 val files = withContext(Dispatchers.IO) {
-                    client.fetchCameraPhotos(0, count, prepareTransfer = true)
+                    client.fetchCameraPhotos(0, count, prepareTransfer = true, newestFirst = _sortNewestFirst.value)
                 }
                 _cameraFiles.value = files
                 _transfer.value = if (files.isEmpty()) (client.storageStatus.ifBlank { "相机没有返回可显示的文件" }) else "相机图库：${files.size} 个文件"
