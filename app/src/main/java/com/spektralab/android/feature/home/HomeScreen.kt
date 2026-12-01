@@ -119,6 +119,7 @@ internal fun HomeScreen(
     onImportPhotos: () -> Unit,
     onAddPhotos: () -> Unit,
     onOpenCamera: () -> Unit,
+    onOpenCameraLink: () -> Unit,
     onOpenEditor: () -> Unit,
     onOpenViewingStand: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -152,6 +153,8 @@ internal fun HomeScreen(
                             Icon(Icons.Rounded.Settings, "更多操作", modifier = Modifier.size(20.dp))
                         }
                         DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                            DropdownMenuItem(text = { Text("连接尼康相机") },
+                                onClick = { moreExpanded = false; onOpenCameraLink() })
                             DropdownMenuItem(text = { Text("中断的任务") },
                                 onClick = { moreExpanded = false; onOpenTasks() })
                             DropdownMenuItem(text = { Text("设置") },

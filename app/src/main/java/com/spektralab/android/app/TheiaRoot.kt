@@ -10,6 +10,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -24,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.launch
 import com.spektralab.android.AppRoute
+import com.spektralab.android.data.tether.NikonTether
 import com.spektralab.android.feature.about.AboutScreen
 import com.spektralab.android.feature.editor.EditorViewModel
 import com.spektralab.android.feature.editor.ui.EditorScreen
@@ -139,6 +141,30 @@ internal fun TheiaRoot(vm: EditorViewModel) {
         }
     }
 
+    // ---- 尼康联机回传：后台批量送入暗房工作台，不跳编辑页，图库同时保留 ----
+    LaunchedEffect(Unit) {
+        while (true) {
+            val queue = NikonTether.pendingImport.value
+            if (queue.isEmpty()) {
+                kotlinx.coroutines.delay(600L)
+                continue
+            }
+            // 等同次拍摄的 JPG + NEF 一起落库，再批量入暗房。
+            kotlinx.coroutines.delay(1500L)
+            val fresh = NikonTether.pendingImport.value.distinct()
+            if (fresh.isNotEmpty()) {
+                var waited = 0
+                while ((vm.busy || vm.isApplyingEdits || vm.isExporting || vm.isBatchExporting) && waited < 20) {
+                    kotlinx.coroutines.delay(500L)
+                    waited++
+                }
+                fresh.forEach(vm::persistReadPermission)
+                vm.importPhotos(fresh, addToSession = true)
+                NikonTether.consumeImport(fresh)
+            }
+        }
+    }
+
     fun openSystemCamera() {
         cameraMinId = currentMaxImageId(context)
         cameraArmed = true
@@ -168,7 +194,7 @@ internal fun TheiaRoot(vm: EditorViewModel) {
         route = when (route) {
             AppRoute.Home -> AppRoute.Home
             AppRoute.Editor, AppRoute.About, AppRoute.ViewingStand, AppRoute.SavedPhotos,
-            AppRoute.ExportTasks, AppRoute.Settings -> AppRoute.Home
+            AppRoute.ExportTasks, AppRoute.Settings, AppRoute.CameraLink -> AppRoute.Home
             AppRoute.FilmStocks -> AppRoute.Editor
         }
     }
@@ -190,6 +216,7 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 },
                 onEditFromStand = { homeStandEditRequest++; route = AppRoute.Editor },
                 onOpenCamera = { requestSystemCamera() },
+                onOpenCameraLink = { route = AppRoute.CameraLink },
                 onOpenEditor = { route = AppRoute.Editor },
                 onOpenAbout = { route = AppRoute.About },
                 onOpenTasks = { route = AppRoute.ExportTasks },
@@ -255,6 +282,11 @@ internal fun TheiaRoot(vm: EditorViewModel) {
             AppRoute.FilmStocks -> key(libraryVisit) {
                 FilmStockScreen(vm, onBack = { route = AppRoute.Editor }, startWithPaper = libraryStartsWithPaper)
             }
+            AppRoute.CameraLink -> com.spektralab.android.feature.cameralink.CameraLinkScreen(
+                vm = vm,
+                onBack = { route = AppRoute.Home },
+                onOpenEditor = { route = AppRoute.Editor },
+            )
             AppRoute.ExportTasks -> ExportTasksScreen(vm, onBack = { route = AppRoute.Home }, modifier = Modifier.fillMaxSize())
             AppRoute.Settings -> SettingsScreen(settingsController, onBack = { route = AppRoute.Home },
                 workspace = com.spektralab.android.data.diagnostics.DiagnosticReport.Workspace(

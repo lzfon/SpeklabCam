@@ -1,0 +1,346 @@
+# 尼康联机（相机连接）修改调试台账
+
+> 适用范围：revamp 测试线，包名 `com.spektralabcam.revamp`，基线 r19（HEAD `232e1ee`）。
+> 记录口径：每一轮调整都登记「改了什么 / 调试了什么 / 成功与否 / 遗留隐患与重点关注」；每轮完成后在反馈栏写明真机结果。
+> 真机：华为 P20 兼容机之外，本轮联机实测机为 **Z 50（固件 V2.60）**，手机 PLJ110（Android 17/SDK37）。
+> 回传文件落点：优先写入公共目录 `Pictures/SpeklabNikon`（MediaStore），JPG / NEF 保留原始字节；MediaStore 不可用时回退私有目录 `filesDir/camera-import/`。列表「清空 / 单条 X」只移除本次回传记录，**不删除磁盘原图**，已送入暗房/图库的文件引用不受影响。
+
+## 版本记录
+
+### R21 — NEF（RAW）回传识别修复 — 2026-11-30
+
+**改动内容**
+- `data/tether/nikon/NikonPhotoEvents.kt`：抽出格式码常量 `FORMAT_JPEG=0x3801`、`FORMAT_ASSOCIATION=0x3001`、`RAW_FORMATS={0xB101,0xB102,0xB103,0x3802}`；新增 `formatCode` / `hexHead` / `isRawFormat`，下载后按字节头（JPEG `FF D8…FF D9`、TIFF `II*` / `MM*`）兜底判型。
+- `data/tether/nikon/NikonPtpClient.kt`：自动回传不再在元数据阶段按格式码白名单提前拦截；改为元数据只取名、关联对象（0x3001）显式跳过，下载完成后按字节头分流（RAW 开关关则跳过；非 JPEG 非 TIFF 头记诊断跳过；否则保存）；手动拉取路径码表与自动路径统一；跳过分支补充 format/大小/头字节诊断。
+- 根因：旧逻辑两处 RAW 码表不一致且 0x3001 自相矛盾；提前按元数据码拦截，字节头校验轮不到，导致 NEF 被报「既不是 JPG 也不是 NEF，已跳过」。
+
+**调试内容**
+- 真机连 Z 50，RAW+JPG 同出；自动回传抓取新片。
+
+**成功与否**
+- ✅ 通过。用户真机反馈：RAW（NEF 21.9–24.1MB）与 JPG 均顺利导入 SpeklabCam，类型识别正确；列表计数 10→14→15。字节头兜底方案生效。
+
+**遗留隐患 / 重点关注**
+- ⚠️ NEF「送入暗房」后的 RawDecoder 解码是否正常，尚未在真机确认（截图只到回传列表）。
+- ⚠️ Release 包不可 debuggable，`run-as` 拉不到私有目录 trace；`exportDiagnostics` 导出入口尚未接 UI。
+- ⚠️ 联机代码在 revamp 工作区仍挂起未提交 Git；`_nikonpatch/` 为打包辅助目录，提交时排除。
+
+### R22 — 回传文案 / 记录清理 / 连接方式横滚 — 2026-11-30（编译通过，待真机回归）
+
+**改动内容**
+- 回传状态文案：`NikonPtpClient.kt` 自动回传提示由硬编码「发现新照片，正在读取 JPG…」改为中性「发现新照片，正在读取…」；实际类型以下载完成后的 JPG / RAW 回执为准，避免相机设 NEF 或 JPG+NEF 时仍误显示 JPG。
+- 回传记录清理：`CameraLinkScreen.kt` 回传列表标题行右侧新增「清空」按钮，复用 `CameraImportStore.clearAll(context)` 清私有目录与内存列表；单条 X 删除既有保留。
+- 连接方式横向裁切：`CameraLinkScreen.kt` chips 行改为 `horizontalScroll` 横向可滚动，「USB 有线」档不再被挤出屏幕右侧。
+- 背景核查结论：截图最右侧细长竖线是页面垂直滚动条，不是隐藏选项；USB 档此前确实在屏外（chips 行不可横滚、第四档被裁），本轮已修。
+
+**调试内容**
+- `:app:compileReleaseKotlin` 单编 BUILD SUCCESSFUL；仅剩既有 `allNetworks` deprecated 与 ArrowBack deprecated 警告，无新增错误。
+
+**成功与否**
+- ✅ 编译通过；r22 包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r22.apk`（53,086,928B，SHA16 D8FA9AACD936FBE3）已 Success 装机 PLJ110。
+- ⏳ 待用户真机回归：①文案中性显示；②清空按钮可用且不误删暗房成片；③USB 档 chip 可横向滚动点到；④回传识别不回退。
+
+**遗留隐患 / 重点关注**
+- ⚠️ 清空仅作用于 `camera-import/` 暂存目录；若未来要把回传片写进系统相册，需另设计授权与去重，不能复用本入口。
+- ⚠️ 列表当前 `take(12)` 只展示前 12 条，Store 内仍保留全部；超长累积与分页/折叠策略后续按需再定。
+
+### R23 — 清空误删修复 / 公共目录落盘 / 取景按钮与预览位 — 2026-11-30（编译通过，待真机回归）
+
+**改动内容**
+- **清空误删修复（真机回归 #2）**：`CameraImportStore.delete` / `clearAll` 改为只移除内存记录，不再遍历目录删盘文件。根因：回传片原图就是 `camera-import/` 私有文件，暗房/图库持有的是指向它的 FileProvider uri；旧逻辑清记录时连带删盘，工作台与图库引用的原图随即失效、文件丢失。本轮起「清空 / 单条 X」只清本次回传索引，物理删除留给暗房/图库自己的删除链。
+- **公共目录落盘**：`CameraImportStore.save` 优先写 MediaStore `Pictures/SpeklabNikon`（`RELATIVE_PATH` / `DISPLAY_NAME` / `MIME_TYPE`，JPG `image/jpeg`、NEF `image/x-nikon-nef`，`IS_PENDING` 写入后落定）；条目直接持 MediaStore content uri 交暗房/图库；`refresh` 查 MediaStore（`RELATIVE_PATH LIKE` 容错）+ 私有目录兜底；MediaStore 插入失败回退私有 FileProvider。26–28 回退私有目录（未申请 `WRITE_EXTERNAL_STORAGE`）。
+- **取景按钮与预览位**：`CameraLinkScreen.kt` 在「连接」按钮右侧加「取景 / 停止取景」按钮（`Videocam` 图标）；状态卡下新增实时取景预览区，接 `client.liveViewBitmap`；无帧空态写明 Z50 一代无线不开放取景流。`NikonTether` 转发 `liveViewActive` / `liveViewBitmap` / `startLiveView()` / `stopLiveView()`。
+- 编译修复：MediaStore `openOutputStream` 返回 `OutputStream`，无 `fd.sync()`，去掉该调用（私有目录回退分支保留 FileOutputStream 的 fd.sync）。
+
+**调试内容**
+- `:app:compileReleaseKotlin` BUILD SUCCESSFUL；仅既有 ArrowBack / allNetworks deprecated 警告，无新增错误。
+
+**官方核实（Z50 一代联机能力）**
+- 尼康官方支持页：Z50 属 NX Tether「有限联机」，**不在内置 Wi-Fi 无线联机名单**（Z5 / Z30 / Z50 / Zfc 不支持 NX Tether 无线）；NX Tether 本身也不提供 Live View 预览（预览需 Camera Control Pro 2）。
+- Camera Control Pro 2 兼容清单：DX 微单含 Z50，**USB 有线**可远程控制 + 实时取景；无线 LAN 需 WT-7/WT-6 等外置发射器，Z50 内置 Wi-Fi 不在无线控制列。
+- 结论：当前无线 PTP/IP 会话处于照片传输 profile，`0x9201` 取景被 `0x200F AccessDenied` 拒绝，属相机侧 profile 限制，App 层无法绕过；**实时取景预览要等 USB 有线通道打通**（与待办 #3 同一条线）。
+
+**成功与否**
+- ✅ 编译打包通过；r23 包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r23.apk`（53,086,922B，SHA16 4ED319900B150A84）已 Success 装机 PLJ110。
+- ⏳ 待真机回归：①清空/单删不再丢暗房与图库文件；②回传片落到 `Pictures/SpeklabNikon`，系统相册/文件管理器可见；③NEF 进暗房解码不回退；④取景按钮位置与空态提示。
+
+**遗留隐患 / 重点关注**
+- ⚠️ MediaStore 对 `image/x-nikon-nef` 这类非标准 MIME，部分 ROM 可能不生成缩略图或不在相册网格显示；文件字节保留，App 内按 uri 可读。真机确认目录与可见性。
+- ⚠️ 旧包遗留的私有 `camera-import/` 文件在 `refresh` 兜底分支仍会列出；后续可加一次性清理或仅在 MediaStore 为空时兜底。
+- ⚠️ 26–28（API<29）回退私有目录，未写公共 Pictures；兼容机 P20 为 API29，不触发该分支。
+
+### R24 — 纯公共目录 / 自动后台入暗房 / 保活不断连 / 去自动取景 — 2026-11-30（编译通过，待真机回归）
+
+**改动内容**
+- **去掉自动取景与 0x200F 提示**：`NikonPtpClient` 连接成功后不再自动 `startLiveView()`；取景失败只写 trace/日志，主状态卡不再显示「取景失败 0x200F」；`CameraLinkScreen` 删除实时取景说明卡与预览区，取景按钮保留在连接按钮右侧，仅手动启停。
+- **纯公共目录落盘 + 数量缺失修复**：删除私有目录 `camera-import/` 与 FileProvider 回退分支、`share_paths.xml` 的 `camera_import` 条目；回传片只写 MediaStore `Pictures/SpeklabNikon`。`save` 成功后**直接把条目追加进内存列表**，不再立刻 `refresh` 全量扫描——根因是刚写入的条目 MediaStore 索引滞后，`refresh` 查询漏条目，导致 savedTotal 与列表数量对不上；`refresh` 仅在启动/重启后从公共目录重建。列表去掉 `take(12)` 截断。
+- **拍完自动后台送入暗房**：`NikonTether` 新增 `pendingImport` 队列（enqueue/consume）；`TheiaRoot` 用 `LaunchedEffect` 收集，去抖 1.5s 等同次 JPG+NEF 成对落库，等 `busy/isApplyingEdits/isExporting/isBatchExporting` 空闲后 `importPhotos(addToSession=true)`，**不跳编辑页**；图库同时保留。手动「送入暗房」按钮保留兜底。
+- **保活前台服务**：新增 `data/tether/TetherService.kt`，前台服务（`FOREGROUND_SERVICE_TYPE_DATA_SYNC`）+ `PARTIAL_WAKE_LOCK` + 持久通知，`stopWithTask=false`、`START_STICKY`；连接时 `startForegroundService`，断开时 `stopService`。Manifest 注册服务。目标：切后台、锁屏、离开联机页不中断回传。
+- **连接路由统一**：三档统一在 WIFI 网络里找路由匹配相机地址的一条并绑定（去掉 `!isDefaultRoute` 排除，相机网关常是默认路由）；匹配不到回退系统默认路由；`PHONE_HOTSPOT` 不再强制 null 工厂。
+
+**调试内容**
+- `:app:compileReleaseKotlin` BUILD SUCCESSFUL；仅既有 ArrowBack / allNetworks deprecated / 既有 condition 警告，无新增错误。
+
+**成功与否**
+- ✅ 编译打包通过；r24 包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r24.apk`（53,086,914B，SHA16 FB158CA1D82F4AE9）已 Success 装机 PLJ110。
+- ⏳ 待真机回归：①后台/锁屏/离开联机页连接不断、回传不中断；②回传片全部出现在公共目录与回传列表，数量与「已回传 N 个文件」一致；③拍完自动进暗房工作台、不跳编辑页，图库仍在；④清空/单删不丢文件；⑤三档连接与路由表现。
+
+**遗留隐患 / 重点关注**
+- ⚠️ 前台服务提升进程优先级并持 WakeLock，但若系统在后台回收 Wi-Fi 绑定网络，事件通道仍可能 abort；真机观察后台/锁屏链路稳定性，必要时再补网络保活与断线自动重连。
+- ⚠️ 自动入暗房批量去抖 1.5s；连拍/RAW+JPG 成对落库时序若偏长，真机再调等待时长。
+- ⚠️ 手动「取回最新 10 张」为补拉兜底（自动回传漏抓时从机身 SD 卡拉最新 N 张），暂保留；如确认无用下一轮可移除。
+
+### R25 — 联机页四 Tab 重构 / 连拍排队 / 扫描移除 / 断线自动重连 — 2026-12-01（编译通过，待真机回归）
+
+**改动内容**
+- **页面重构为底部四 Tab**：`CameraLinkScreen.kt` 内部按 `LinkTab`（连接方式 / 连接 / 取景 / 设置）切换；底栏复刻编辑页导航视觉（64dp、顶部 Divider、选中绿底圆角胶囊、11sp 标签），不抄参考稿配色字体，沿用本项目主题色与 typography。
+  - 「连接方式」Tab：四种方式单选卡片（相机热点 / 手机热点 / 同一局域网 / USB 有线），选中高亮描边与绿字；USB 档仍显占位说明。
+  - 「连接」Tab：状态卡、IP 输入、连接/断开、取回最新 10 张、导入暗房 N 张、本次回传列表与清空/单删。
+  - 「取景」Tab：大预览区（接 `liveViewBitmap`，空态占位）+ 拍摄参数设置占位栏 + 取景启停按钮 + 连拍排队开关与「回传队列 N 张」按钮。
+  - 「设置」Tab：拍完自动回传、同时取 RAW（NEF）、排队模式开关，以及连接日志（takeLast 20）。
+- **连拍排队架构**：`NikonTether` 新增 `pendingQueue` 与 `queueOnly`；`persist` 在排队模式下只入队列、不进 `pendingImport`；`flushQueue()` 把队列一次性转入待入暗房队列。取景连拍先存队列、不占用回传通道，停止拍摄后手动回传。
+- **扫描发现移除**：删除 `NikonTether.discover` 与联机页「扫描」按钮；`NikonDiscovery.kt` 文件保留但不再接线。结论：Wi-Fi 关联在手机系统层完成，相机热点点对点小网基本不广播 `_ptp._tcp.` mDNS 服务，App 内 NSD 扫描发现不到相机，实际连接仍靠填 IP；扫描按钮起不到作用。
+- **断线自动重连**：非主动断开（`onDisconnected`）后后台退避重连——3s 起步、×1.5、封顶 15s，复用最近一次 context/IP/方式；主动 `disconnect()` 置 `manualStop`，不触发重连。`TetherService` 的 WakeLock 去掉 1h 超时，连接期间一直持有。
+- 手动「导入暗房」按钮只把条目导入工作台 session，不再跳转编辑页（自动链路 R24 已后台入暗房，兜底按钮保持一致口径）。
+
+**调试内容**
+- `:app:compileReleaseKotlin` BUILD SUCCESSFUL；`assembleRelease` BUILD SUCCESSFUL；无新增编译错误，仅剩既有 ArrowBack deprecated 警告。
+
+**成功与否**
+- ✅ 编译打包通过；r25 包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r25.apk`（53,103,291B，SHA16 47B7D38620A5EBB4）已归档 `C:\dev\rel\`。
+- ⏳ 装机待设备上线：打包时 adb `devices` 为空、mDNS 未扫到 PLJ110（手机无线调试休眠/关闭或锁屏），设备重连后再安装。
+- ⏳ 待真机回归：①四 Tab 切换与单选方式卡片；②设置页两开关 + 日志位置；③排队模式入队、回传队列按钮；④断线后是否自动重连、暗房调参界面与弹窗消息场景是否还断；⑤回传数量一致性、自动入暗房、公共目录可见性不回退。
+
+**遗留隐患 / 重点关注**
+- ⚠️ 遥控快门命令（取景下按快门拍摄）尚未实现，排队只做「存队列 + 手动回传」的队列与标志；真实连拍快门下发依赖 USB 通道打通后再补。
+- ⚠️ 自动重连只在 PTP 会话层重试；若系统把绑定的 Wi-Fi 网络回收或相机热点自身掉线，重连仍会失败，需真机观察。
+- ⚠️ 「取回最新 10 张」兜底按钮本轮按参考稿保留在连接 Tab；如确认无用下一轮可移除。
+
+### R26 — 联机参数面板（光圈/快门/ISO/对焦模式）读写链路 — 2026-12-01（编译通过，待真机回归）
+
+**改动内容**
+- **协议层复用既有 PTP 属性通道**：`NikonPtpClient` 已有 `GetDevicePropValue 0x1015` / `SetDevicePropValue 0x1016` / `GetDevicePropDesc 0x1014` 与 `PropDesc`（枚举/范围解析）。本轮补公开入口：`PANEL_PROPERTIES`（光圈 0x5007、快门 0x500D、ISO 0x500F、曝光模式 0x500E、尼康 AF 模式 0xD161）、`readPanelProps()` 批量拉描述、`writePanelProp(code, dataType, raw)`（先 DeviceReady 0x90C8 再写值）。
+- **Tether 层状态桥**：`NikonTether.cameraProps: StateFlow<Map<Int, PanelProp>>`（可写标志、数据类型、当前值、枚举选项、范围 min/max/step）；`onConnected` 后协程拉一轮回填；`writeProp(code, raw)` 下发成功后刷新快照，失败写日志；`disconnect()` 清空。
+- **取景页参数面板**：取景 Tab 把原占位说明卡换成参数行组——光圈、快门、ISO、对焦模式接协议读写；枚举类属性点下拉选项直接写回，范围类先只读展示当前 min–max；测光模式、对焦区域先占位行（标注待机身属性实测后接入）。文案映射：ISO 直显、曝光模式 1=M/2=P/3=A/4=S、AF 模式 1=AF-S/2=AF-C/3=MF。
+
+**调试内容**
+- `:app:compileReleaseKotlin` BUILD SUCCESSFUL；`assembleRelease` BUILD SUCCESSFUL；无新增编译错误，仅剩既有 allNetworks / ArrowBack deprecated 警告。
+
+**成功与否**
+- ✅ 编译打包通过；r26 包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r26.apk`（53,119,670B，SHA16 BAE297C0EF6D9180）已归档 `C:\dev\rel\`。
+- ⏳ 装机待设备上线（同 R25，手机无线调试离线时无法 adb 安装）。
+- ⏳ 待真机回归：①连接后光圈/快门/ISO/对焦模式当前值能否读出；②枚举选项点选能否写回机身；③被拒属性面板是否显 "--" 且不崩、日志记录返回码；④不影响既有回传/入暗房/保活。
+
+**遗留隐患 / 重点关注**
+- ⚠️ **测光模式、对焦区域属性码未确认**：PTP 无标准码，属尼康专有；现有源码与公开资料未核到可靠码值，本轮不硬编。连上机身先读 `DeviceInfo.properties` 列表，逐个 `GetDevicePropDesc` 探测后再补码与枚举映射。
+- ⚠️ **光圈/快门取值编码未校准**：PTP 中光圈/快门常为 rational 或 APEX 编码，当前面板先显示协议原始值；待真机 desc 拿到类型与取值后再做可读换算（如 f/2.8、1/125″）。
+- ⚠️ **无线受限 profile 是否放行属性读写未知**：取景 `0x9201` 已被 0x200F 拒；参数读 `0x1015` / 写 `0x1016` 是否同样被拒需真机看返回码。被拒时面板静默显 "--"、日志记码，不闪退；真正可控参数仍可能要等 USB 有线通道。
+- ⚠️ 范围类属性（光圈/快门/ISO 步进）本轮只展示，未做步进增减编辑；遥控快门拍摄命令仍未实现（同 R25 遗留）。
+
+### R27 — 修「全模式连不上」+ 控制与取景页重构为远程控制式布局 — 2026-12-01（编译打包通过，已发包待真机）
+
+**改动内容（连接稳定性）**
+- **重连线程掐新会话（R26 全模式连不上的根因）**：`NikonTether` 原 `scheduleReconnect()` 每次都会新起一条重连循环，而循环内部调 `startNikonWiWatch` 会先 `stopNikonWatch()`（generation++ 让旧会话失效），导致用户手动发起的新连接尝试被自己刚起的重连线程掐死。改为 `attemptSeq` 序号：`connect()` / `disconnect()` 各自自增，重连线程每次睡眠醒来看序号，若已变化即退出；已有 `reconnectJob` 活跃时不再起第二条循环；每次重试给足 12s 握手窗口（原来 5s 超时太短）。
+- **parameter 读取改为按需**：`onConnected` 不再立刻批量 `refreshProps()`（R26 一握手就连续发 `0x1014` 事务，扰动 PTP/IP 通道）。改为进入「控制与取景」Tab 才读一次，另有「重新读取」按钮手动触发。
+- **属性读取失败即收手**：`readPanelProps()` 每项之间加 80ms 间隔，连续 3 次失败直接中断本轮读取，避免对被拒属性反复撞 `0x200F/0x2019` 把事件通道拖崩。
+- **DeviceReady 容错**：`setPropRawValue()` 的前置 DeviceReady(0x90C8) 失败改 `runCatching` 忽略（用户截图显示第三方应用 DeviceReady 回 `0xA002 CameraResponse`，说明这一步被拒属常见现象，不该中断写值）。
+
+**改动内容（UI 重构，参照用户提供的第三方联机截图）**
+- 底部四 Tab 改名：`连接方式` / `连接导出` / `控制与取景` / `设置`，视觉沿用 `DarkroomChrome`（底栏 0xFF222222、选中底色 0xFF1B3A27）。
+- **IP 输入折叠进连接方式卡**：相机 IP 输入框与说明文案改为只在「当前选中的那张方式卡」内部展开（`AnimatedVisibility`），不再单独占一块；USB 档不显示 IP 框，改为说明占位。
+- **删掉连接按钮改自动连**：进入「连接导出」Tab 即自动发起一次连接（`LaunchedEffect(currentTab, current)`），页面内只留「断开」；换连接方式后回到该 Tab 会按新方式重连。
+- **取景开关移到参数标题行右侧**：「控制与取景」页在「拍摄参数」标题行最右放一个宽随内容自适应的胶囊按钮（Icon + 文字，停止取景/取景两态）。
+- **快门/光圈/ISO 三列大数值卡**：三列大字号数值 + 下拉箭头，点开弹 `DropdownMenu` 选值直接写回机身；三列之间加细分隔线，整卡圆角深色块风格对齐截图。
+- **「对焦与测光」「影像与拍摄」改为折叠卡、默认收起**：`CollapsibleSection` 点击标题行展开；对焦与测光内含对焦模式(AF 模式可写)、对焦区域/测光模式/白平衡三行锁形占位（标注机型未开放/待接入）；影像与拍摄内含照片画质/释放模式/减震/优化校准四行占位。
+- 保留「连拍排队 + 回传队列」卡（排队开关 + 队列张数与手动回传）；主题色仍用本项目 primary，不套用截图配色。
+
+**调试内容**
+- `:app:compileReleaseKotlin` BUILD SUCCESSFUL（仅剩既有 `allNetworks` deprecated 警告）；`assembleRelease` BUILD SUCCESSFUL。
+- 本轮 `CameraLinkScreen.kt` 整体重写**成功落盘**（此前 r27 首次 Write 返回异常、文件未变，本轮重试后确认新内容生效）。
+
+**成功与否**
+- ✅ 编译打包通过；r27 包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r27.apk`（53,119,683B，SHA16 `0A66D070FEE5C531`）已归档 `C:\dev\rel\` 并发给用户自装。
+- ⏳ 待真机回归：①三档无线是否都能连上（重点验 R26 的「全模式连不上」是否已解）；②自动连接时机（切 Tab 即连）是否符合直觉；③IP 折叠进卡片的展开手感；④三列大参数下拉能否读出并写回；⑤两栏折叠默认收起；⑥回传/自动入暗房/保活不回退。
+
+**遗留隐患 / 重点关注**
+- ⚠️ 自动连接只在 `(Tab, 连接方式)` 变化时触发；若连接失败后用户不再动 Tab，不会自动重试，需要切走再切回或换方式（有意为之，避免失败后无限重连风暴）。若真机上这一步体验不好，下一轮补一个「重新连接」小按钮。
+- ⚠️ 参数属性（0x1015/0x1016）在无线传输 profile 下是否放行仍未真机确认，本轮不改协议假设。
+- ⚠️ 测光模式、对焦区域、白平衡、照片画质、释放模式、减震、优化校准均仍是占位行，属性码未探明。
+
+### R28 — 连拍排队真落地 + 遥控快门 + 联机页按用户新要求重排 — 2026-12-01（编译打包通过，待装机）
+
+**改动内容（连拍排队从"假开关"改成真机制）**
+- R25 那版 `queueOnly` 其实只是「下载完之后把 Uri 塞进另一个列表」，照片仍然立刻从机身拉走，所以用户实测"根本没实现"。本轮改成协议层暂存：
+  - `NikonPtpClient`：新增 `holdNewPhotos` 标志 + `Connection.heldHandles`（`ConcurrentLinkedQueue`）。`photoEvent()` 收到 ObjectAdded/Nikon 事件时若 `holdNewPhotos` 为真，只把 handle 记进 `heldHandles` 并回调 `onPhotosHeld(count)`，**完全不发 0x1008/0x1009**，照片留在机身/SDRAM。
+  - `receiveNewPhotos()` 里的下载主体抽成 `downloadHandle(c, handle, listener): Boolean`，自动回传与手动回传统一走这一条，跳转逻辑的 `continue` 改为 `return false`。
+  - 新增 `suspend fun downloadHeld(listener): Int`：把 `heldHandles` 逐个 poll 出来走 `downloadHandle`，返回成功保存个数；`heldCountNow()` 供 UI 显示待回传张数。
+- `NikonTether`：`queueOnly` 更名 `holdMode`（`setQueueOnly()` 保留旧名接线）；`flushQueue()` 改为真正调 `client.downloadHeld()`；新增 `shotsTaken`（每次照片事件 +1，无论是否回传）与 `heldCount`；`connect()` 重置计数、下发 `holdNewPhotos`；`disconnect()` 清零；`persist()` 去掉旧的 queueOnly 分支。
+
+**改动内容（遥控快门）**
+- `NikonPtpClient.captureNow()`：先 `ready()`（DeviceReady 0x90C8，失败忽略）→ `InitiateCapture 0x9207`（参数 `[-1, 0]` 即 storage 0xFFFFFFFF），0x2019 忙则 300ms 后重试，最多 3 次。返回相机响应码。
+- `NikonTether.capture()`：把返回码翻成中文提示（0x2001 快门已触发 / 0x200f 机身拒绝无线快门 / 0x2019 机身正忙），写日志与状态条。
+- 顺带把已有的 `triggerAf / setFocusPoint / toggleMovieRecord` 留在协议层备用，本轮不接 UI。
+
+**改动内容（UI 按用户逐条要求）**
+- **连接方式页改手风琴**：默认全部折叠，点一下展开该卡（同时把该方式设为选中），再点一下收起；IP 输入框只在自己的卡展开时出现，收起时行内显示"已选 192.168.1.1"。
+- **连接导出页**：删掉回传文件列表；改为「本次拍摄 N 张 / 已回传 M 个文件」两格统计 + 参数卡（快门/光圈/ISO 三列大数值 + 曝光补偿 + 「参数」按钮）+ 全宽「拍摄」按钮 + 「回传本组 N 张 / 导入暗房 M 张」。取回最新 10 张移到设置页。
+- **控制与取景页**：删掉「对焦与测光」「影像与拍摄」两栏（机身未开放、留着只是摆设）；保留取景预览、参数卡（同款）、拍摄按钮、连拍排队开关与「回传本组」；标题行右侧胶囊按钮文案由"取景"改为**"开始取景"/"停止取景"**，宽度随图标+四字自适应。
+- **曝光补偿（0x5010）**：加入 `PANEL_PROPERTIES`；UI 显示成 `+0.3 EV` 这类；有枚举用枚举，没有就按 range/step 生成档位下拉直接写回。
+- 新增「参数」弹窗：列出本会话读到的属性码、当前值、可写与否，带「重新读取」——用来对机身核实哪些真能读写。
+
+**调试内容**
+- `compileReleaseKotlin` / `assembleRelease` BUILD SUCCESSFUL（中途修过一次 Row 参数重复传入）。
+- 注：`CameraLinkScreen.kt` 的整文件 Write 多次被工具拒绝，改为分三段写入临时文件后由 PowerShell 合并覆盖，落盘 856 行。
+
+**成功与否**
+- ✅ 编译打包通过；r28 包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r28.apk`（53,136,069B，SHA16 `50A030A38D4FF4C3`）已归档 `C:\dev\rel\`。
+- ⚠️ 装机未完成：无线调试的 `192.168.31.131:39595` 连不上、mDNS 也扫不到设备，改为发 APK 给用户自装。
+- ⏳ 待真机回归：①`0x9207` 在无线传输 profile 下是否放行（第三方应用那张图顶部也报 `DeviceReady 0xA002`，说明这类拒绝很常见）；②排队模式下连按快门后 `回传本组` 能否把整组取回；③光圈/快门/ISO/曝光补偿是否读得出、写得进；④手风琴交互、开始取景按钮宽度是否合眼。
+
+**遗留隐患 / 重点关注**
+- ⚠️ 排队时只记 handle，若机身 SDRAM 句柄被复用（`handle ushr 16 == 0xffff`），同一 handle 可能对应不同照片；`downloadHandle` 目前只对 delivered 集合做去重，队列里重复 handle 会各自下载一次，需真机看是否出现同图重复。
+- ⚠️ `0x5010` 曝光补偿的数值单位按 1/1000 EV 解释（PTP 常见约定），若机身 desc 给的是 1/3 EV 步进则需要改成按步进折算。
+- ⚠️ 光圈/快门仍未做 rational/APEX 换算，显示的是协议原始值（`F5` / `1/80` 只是朴素拼装）；要真实读数得等真机 desc 的 dataType 与枚举确认。
+
+### R29 — 修 EPERM 绑定风场 + 停止空转重连 + 联机页三 Tab 收敛 — 2026-12-01（编译打包通过，已装机）
+
+**改动内容（连接失败根因：EPERM 绑定）**
+- r28 装机截图报错原文：`连接失败：Binding socket to network 243 failed: EPERM (Operation not permitted)`。这是 `Network.socketFactory.createSocket()` 在 Android 13+（用户机为 Android 17/API 37）上的老坑：这条网络不允许按 socket 绑定，跟配对身份、相机状态都无关，所以「切哪个模式都连不上」。
+- `NikonPtpClient` 新增 `openSockets(cm, wifi, trace)` 三级降级：
+  1. 建普通 `Socket()`，再 `network.bindSocket(socket)` 逐条绑（成功走这条）；
+  2. 失败 → `bindProcessToNetwork(network)` 整进程绑（权限路径更宽），同时把 manager/network 记进 `boundManager/boundNetwork`；
+  3. 两条都失败 → 回退系统默认路由（此时相机热点没默认路由会是超时，而不是秒失败）。
+- 新增 `releaseBoundNetwork()`：`stopNikonWatch()` 结束时 `bindProcessToNetwork(null)` 解绑，避免相机热点的死路由把 App 其它网络也押死。
+
+**改动内容（不再空转重连）**
+- `NikonTether` 新增 `everConnected`：`connect()` 置 false、`onConnected()` 置 true；`scheduleReconnect()` 开头 `if (!everConnected) return`。即"从没连上过"（相机热点没开/密码不对/IP 不对）时不再自动重试，只在曾经连上后的掉线才退避重连——用户反映的"打开页面手机不停尝试连接、连接设置一直刷新"就是这个循环。
+
+**改动内容（UI 按用户逐条收敛）**
+- **去掉「连接方式」一级 Tab**：底部只剩 `连接导出 / 控制与取景 / 设置`；四种连接方式（手风琴折叠、默认全收）整块搬到设置页最上面，标题"连接方式"。
+- **取消进入页面自动连接**：删掉 r27/r28 的 `LaunchedEffect` 自动连；改为底部动作条里的「连接 / 连接中 / 断开」按钮显式开关（默认关闭），点「连接中」可取消。
+- **连接导出页**：删掉「回传本组」「导入暗房」两个按钮；保留状态卡、本次拍摄/已回传两格统计、参数卡；底部动作条 = [连接] + [拍摄]（拍摄占 2/3 宽）。
+- **控制与取景页**：删掉"拍摄参数"标题文字、删掉连拍排队开关（设置里已有）；布局改为 取景预览 → 参数卡 → 小字「本次拍摄 N 张 · 已回传 M 个文件」；底部动作条 = [开始取景] + [拍摄] 同一排，两页拍摄按钮统一落在页面最下方方便拇指。
+- 设置页新增「连拍排队」区，`heldCount > 0` 时出现「回传本组 N 张」按钮（回传入口从连接页移到这里）。
+
+**调试内容**
+- `compileReleaseKotlin` / `assembleRelease` BUILD SUCCESSFUL（`CameraLinkScreen.kt` 整文件 Write 仍被工具拒绝，继续用分段落盘 + PowerShell 合并，本次 806 行）。
+- 无线调试重新上线：`adb connect 192.168.31.131:43595` → `install -r` Success，`dumpsys` 确认 versionCode 1003、lastUpdateTime 2026-12-01 20:34:04。
+
+**成功与否**
+- ✅ 编译打包通过；r29 包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r29.apk`（53,119,678B，SHA16 `29BDD554559C7428`）已归档 `C:\dev\rel\`。
+- ✅ 已通过无线调试直接装到手机（PLJ110）。
+- ⏳ 待真机回归：①三档无线是否都能进入"正在连接…→握手→会话已建立"（重点验 EPERM 是否消失）；②未连相机热点时打开页面应保持"离线"且不再自动重试；③底部「连接/断开」开关与拍摄按钮手感；④设置页连接方式手风琴；⑤参数、拍摄、连拍排队不回退。
+
+**遗留隐患 / 重点关注**
+- ⚠️ `bindProcessToNetwork` 是整进程绑定：连相机期间 App 内其它网络请求也会走相机热点（相机热点通常无外网）。断开时已解绑，但如果连接中途被杀进程，系统会随进程回收一起清掉，不会长期污染。
+- ⚠️ 若某机型连 `bindSocket` 与 `bindProcessToNetwork` 都拒，只能靠默认路由；此时相机热点若被系统判为"无互联网"而不作为默认路由，仍会连不上，需看 trace 里 `SOCKET_BIND` 三行走哪条。
+- ⚠️ 无线 profile 下 `0x9207` 快门、`0x1015/0x1016` 属性读写是否放行仍未真机确认。
+
+## R30（2026-12-01）参数口径全面重做 + 相机图库页
+
+**改动内容**
+- **拍摄张数多算一张**：`photoEvent` 对同一次曝光会收到两条报告（事件通道 `0x4002` ObjectAdded 与 `0x90c7` 轮询里的尼康专有 `0xc101`），旧逻辑两条都调了一次 `onPhotoSeen`。改为 `Connection.seenPhotos` 按 handle 做 30 秒窗口去重，同 handle 只计一张；回传侧本来就靠 `pendingPhotos` / `deliveredPhotos` 去重，所以只有计数虚高、文件数是准的。
+- **快门档位与数值**：机身 `0x500D` 的 raw 是"1/10000 秒"定点（1/2000 → 5，1s → 10000）。`shutterLabel()` 按 `t = raw/10000` 解码后再按对数距离吸附到尼康菜单 52 档（避免露出 1/3333 这类非机身档位）；下拉选项按 raw 升序 = 由快到慢（1/4000 … 30s）；机身无值时手动档默认显示 1/200。
+- **光圈 F180/F200/F280**：`0x5007` 的 raw 是 f 数 ×100。新增 `apertureLabel()` 除以 100 显示 F1.8 / F2 / F2.8，机身无值时默认取 desc 的 min（最大光圈）。
+- **ISO / 曝光补偿**：ISO 默认 100；`0x5010` 曝光补偿改成 -3.0…+3.0 EV、每 1/3 EV 一档共 19 档（raw 按 1/1000 EV），默认显示 +0.0 EV。
+- **UI 清理**：删掉曝光补偿旁的「参数」按钮（连参数详情弹窗一起）；删掉连接状态卡里的红/绿圆点；参数行只在有值时可点。
+- **连拍排队只在取景打开时生效**：`photoEvent` 的 hold 分支加 `_isLiveViewActive` 条件，取景没开时照常自动回传；「回传本组 N 张」按钮只在 `hold && liveActive && held>0` 时出现在「控制与取景」页。
+- **新增相机图库页**：`LinkTab` 变四个（连接导出 / 控制与取景 / 相机图库 / 设置，图库在设置左边）。`NikonTether` 新增 `cameraFiles` / `loadingFiles` / `loadCameraFiles()` / `downloadCameraFiles(list)`，复用 `fetchCameraPhotos(prepareTransfer=true)` + `downloadCameraPhoto(handle)` + `persist()`，勾选后可批量取回并落公共目录、自动入暗房。设置页删除「取回机身最新 10 张」（`pullLatest()` 保留在代码里但不再有入口）。
+
+**调试内容**
+- `compileReleaseKotlin` 首轮报 `PanelProp` 未解析（`PanelProp` 是 `NikonTether` 的嵌套类，不属 `NikonPtpClient`）与 `onWriteProp` 的 `Long?` 签名不合，改成 `NikonTether.PanelProp` + `(Int, Long) -> Unit` 后 BUILD SUCCESSFUL；`assembleRelease` 通过。
+- 装机：一开始 `adb devices` 为空、旧端口 43595 已"积极拒绝"、`192.168.31.131` 全端口扫描无开放端口（手机端无线调试当时没在广播）。等 mDNS 重新广播后 `adb mdns services` 出现 `adb-3B161K00ZXU00000-x3ABUd  192.168.31.131:46375`，用该序列号 `install -r` Success，`dumpsys` 确认 versionCode 1003、lastUpdateTime 2026-12-01 21:47:15，并已 `am start` 启动。
+
+**成功与否**
+- ✅ 编译打包通过，包归档 `C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r30.apk`（53,136,057B，SHA16 `2CA9FCF61D7A0007`）。
+- ✅ 已通过 mDNS 无线（192.168.31.131:46375）装到手机并启动；注意无线调试端口每次重开都会变，必须用 `adb mdns services` 拿当前序列号/端口。
+- ⏳ 待真机回归：①拍 1 张应只显示 1 张；②快门下拉顺序由快到慢、当前值与机身一致；③光圈显示 F1.8/F2/F3.5 而非 F180；④曝光补偿 ±3EV 1/3 档可写；⑤取景关闭时"连拍排队"不生效、回传正常；⑥相机图库能枚举、勾选取回。
+
+**遗留隐患 / 重点关注**
+- ⚠️ 快门"1/10000 秒"与曝光补偿"1/1000 EV"是按尼康属性常见编码推的，若真机显示对不上（例如出现 1/5000 这类明显不可能的档），只需改 `shutterLabel()` / `biasLabel()` 的单位常数，UI 与写入链路不用动。
+- ⚠️ 相机图库 `fetchCameraPhotos` 会先停取景再枚举，取回期间如果用户在机身继续拍，新对象靠事件通道仍能进队列。
+- ⚠️ 每轮读参数会在日志里打一行 `参数 raw：...`（快门/光圈/ISO/补偿的原始值与快门档位数），下一轮据此校准编码常数。
+- ⚠️ 图库取回走的是同步逐个下载，120 个文件的列表只显示文件名+大小（无缩略图），大批量取回时以日志文案进度为准。
+## R31（2026-12-01）相机图库掉线定性修复 + 联机页按截图改版 + USB 通道接线
+
+**改动内容**
+- **相机图库读不到、且相机把 Wi-Fi 关了 —— 根因是 `0x9010`**：旧 `fetchCameraPhotos(prepareTransfer=true)` 会发尼康的 AdvancedTransfer`0x9010`，Z 50 收到后切到"电脑传输"态并主动关闭机身 Wi-Fi，所以一点读取连接就掉、相机 Wi-Fi 灯灭。R31 彻底删掉这次调用，改为标准枚举：`GetStorageIDs(0x1004)` → 每个存储 `GetObjectHandles(0x1007, storageId, 0, 0xFFFFFFFF)` → 逐个 `GetObjectInfo(0x1008)`。旧代码还把 parent 写成了 `0`，只列根目录，现在用 `0xFFFFFFFF` 列全部，按句柄尾部取最新再倒序。
+- **四参数一张卡横排**：快门 / 光圈 / ISO / 曝光补偿 放在同一张卡的四个等宽格子里，格间细分隔线；标签在上、数值在下，可写的格子带下拉箭头；不再有「参数」按钮。
+- **底栏统一**：连接页与控制页都用同一套底栏——左边窄「连接/连接中/断开」，右边宽「拍摄」（约 1:2）。
+- **取景框**：未开始取景时框内不显示任何文字，只留右下角一个取景开关图标；有画面才铺图。
+- **右上角**：离线/在线前恢复红/绿圆点（绿=在线、红=离线）。
+- **设置页连接方式**：恢复竖向折叠——「连接方式」一行带展开箭头，展开后竖向列四个选项（相机热点/手机热点/同一局域网/USB 有线），选中项下面显示说明与 IP 输入框，整个区块随连接状态禁用。
+- **USB 有线通道真正接上**：`NikonTether.connectUsb()` 找 `vendorId=0x04B0` 或 StillImage 接口的设备 → 没有权限时走系统 `requestPermission`（带广播接收，授权后自动连）→ `UsbPtpClient.connectDevice()`；USB 下取景走 `UsbPtpClient` 的 LiveView、快门走 `triggerCapture()`，状态通过 `NikonPtpClient.publishStage/publishConnected/publishCameraLabel/publishLiveView` 复用同一套 UI。USB 模式下参数卡与图库会明确提示"暂不支持"，不摆假菜单。
+
+**调试内容**
+- 首次编译失败：`PanelProp` 归属、`onWriteProp` 签名、`companion object` 不能写在 `object` 里、`USB_PERMISSION_ACTION` 作用域、缺 `collectAsState` 导入——逐条修正后 `compileReleaseKotlin` 与 `assembleRelease` 均通过。
+- **事故与恢复**：给 `NikonPtpClient.kt` 做函数级替换时行号切片算错，把文件前 990 行切掉并拼接错位（文件一度出现两个 package、一个裸 `}`）。该文件未进 git（revamp 分支未提交），只能就地修复：定位残留的原始正文（从 `import android.graphics.Bitmap` 起才是原文件内容），重建文件头后重新做一次精确替换，文件恢复为 1116 行、单个 `fetchCameraPhotos`。教训：后续对未提交的大文件禁止用行号切片，只允许锚点字符串替换并先打印长度为证。
+- 装机：`adb devices` 出现 `192.168.31.131:5555`，`install -r` Success，`dumpsys` 确认 lastUpdateTime 2026-12-01 22:28:02，已 `am start`。
+
+**成功与否**
+- ✅ 编译打包通过，包归档 `C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r31.apk`（53,136,073B，SHA16 `2D682EE26BAEA703`）。
+- ✅ 已无线装机并启动。
+- ⏳ 待真机回归：①图库点读取不再掉线、能列出文件并勾选取回；②四参数横排与下拉顺序/数值正确；③底栏比例与取景框空态无字；④设置里连接方式竖向折叠；⑤USB 插线授权后能连上并出取景（参数与图库按提示不支持）。
+
+**遗留隐患 / 重点关注**
+- ⚠️ USB 通道只接了「连接 + 取景 + 快门」：参数读写、读卡、自动回传仍只走无线；USB 下点图库会提示"USB 通道暂不支持读卡"。
+- ⚠️ USB 权限用应用内广播接收（`RECEIVER_NOT_EXPORTED`），若某些 ROM 不允许动态注册同包广播，会表现为"授权后不自动连"，此时点第二次「连接」即可（权限已持久化）。
+- ⚠️ 若相机端 Wi-Fi 已经被关，重连前需要在机身上重新开启 Wi-Fi/重新进入"连接至智能设备"。
+- ⚠️ 图库目前仍只列文件名/大小，没有缩略图。
+## 长期隐患与待办（跨轮跟踪）
+
+1. **实时取景 0x200F（AccessDenied）— 已定性为无线 profile 限制**
+   - 现象：连接成功后反复出现「已连接，取景失败：相机返回 0x200f」。
+   - 结论：0x200F 是 PTP/MTP 标准响应码 **AccessDenied（访问被拒绝）**；取景命令 `0x9201`（开始取景）/ `0x9203`（取取景帧）被相机拒绝。**只影响实时取景预览，不影响拍完回传**——实测回传 10/14/15 个文件均正常。
+   - 官方核实（R23）：Z50 一代内置 Wi-Fi 仅做照片传输，不开放远程控制/取景流；无线 PTP/IP 会话处于传输 profile，命令层拒绝取景。要实时取景必须走 USB 有线（CCP2 兼容 Z50 USB），与待办 #3 同线。App 协议层 `startLiveView/runLiveView/stopLiveView` 与预览 StateFlow 已就绪，UI 按钮/预览位 R23 已接，待 USB 通道打通后生效。
+2. **事件通道中断与后台/锁屏断连**：断开日志「事件通道中断：Software caused connection abort」；重连 `192.168.1.1:15740` after 5000ms 超时。R24 加前台服务 `TetherService`（dataSync + PARTIAL WakeLock + 持久通知）保活；R25 补非主动断开后的后台退避自动重连（3s 起步、×1.5 封顶 15s，手动断开不重连），WakeLock 去超时。真机仍需复测：暗房调参界面、收到其他应用弹窗消息时是否还断；Wi-Fi 绑定网络被系统回收时重连仍可能失败。
+3. **USB 有线档占位未实现**：`LinkMode.Usb` 仅显示占位文案；GetObjectHandles / GetObject 仍只走 Wi-Fi 通道，USB Bulk 端点通道留待后续轮次。
+4. **诊断导出未接 UI**：`NikonPtpClient.exportDiagnostics` 已存在但联机页无入口；Release 不可调试，内部 trace 目前只能靠日志卡可见片段。
+5. **连接模式实测备注**：手机实际接入的是相机机身 WiFi 热点（Z50 默认 192.168.1.1）；三个无线档位差异主要在目标 IP 与路由提示。R25 已移除 App 内 mDNS 扫描发现按钮（系统层 Wi-Fi 关联后扫描发现不到相机，靠填 IP 直连）；三档实际连通表现仍待真机实测。
+6. **未决回归**：#9 图库双指缩放真机手感确认。NEF 送入暗房解码已由用户真机反馈通过（R22 回归）。
+7. **联机参数面板（R26 起步）**：光圈 0x5007 / 快门 0x500D / ISO 0x500F / 对焦模式 0xD161 已接 0x1015 读、0x1016 写链路；待真机确认无线会话是否放行属性读写。测光模式、对焦区域为尼康专有码，需读 `DeviceInfo.properties` 探测 desc 后补；光圈/快门 rational/APEX 取值换算待 desc 校准；范围类步进编辑与遥控快门拍摄已由 R28 补上；R30 已按真机反馈重做快门/光圈/ISO/曝光补偿的口径与档位，仍待真机确认编码常数。
+## R32（2026-12-01 22:54 装机）
+
+改动内容：
+- Tab 文案：连接导出 → 连拍导出；控制与取景 → 取景拍摄。
+- 参数档位改为「点参数格 → 该卡下方出现横向滚动胶囊档位条」，点击即写回并收起；不再从右侧竖排弹出。
+- 设置里 USB 有线选项的说明文字删除（hint 置空，选中项仅在 hint 非空时渲染说明）。
+- 相机图库枚举加诊断：记录 0x1004 返回的存储数量与 ID、每个存储 GetObjectHandles 的句柄数、兜底 GetObjectHandles(storage=-1) 的响应码；进入「相机图库」时若列表为空且已连接，自动触发一次读取；读取为空时把 storageStatus 原文显示在页面（而不是只写日志）。
+
+调试内容：r31 已删掉会让 Z50 自己关 Wi-Fi 的 AdvancedTransfer 0x9010，改用 0x1004 → 0x1007 → 0x1008；本轮继续在原链路上补日志，并给 0x1007 增加 storage=-1 兜底（部分固件只认 -1）。
+
+成功与否：编译通过（BUILD SUCCESSFUL），已 adb 无线装到 192.168.31.131:5555（lastUpdateTime 2026-12-01 22:54:05），包 C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r32.apk（53,136,064B，SHA16 EFC707A0ACE56256）。图库能否读到卡待真机日志确认。
+
+遗留隐患：
+- 图库失败点仍未定位，需真机日志中的「0x1004 返回 N 个存储…」「存储 x 有 N 个对象」「枚举为空，兜底…返回 0x…」三行。
+- 触摸对焦：无线会话无 Live View（0x9201 被 0x200F 拒），0x9206 无法使用；仅 USB 有线取景可行，UsbPtpClient.setFocusPoint 已就绪但未接 UI 点击。
+- 全部改动仍未 commit，NikonPtpClient.kt / NikonTether.kt / CameraLinkScreen.kt 依旧 untracked。
+## R33（2026-12-01 23:12 装机）
+
+改动内容：
+- 图库根因定位：真机日志显示 `0x1004 返回 1 个存储：65537`、该存储根目录只有 1 个对象 → 根目录对象其实是 DCIM 目录（格式码 0x3001 关联对象），旧逻辑把关联对象直接跳过，所以永远 0 个文件。改为逐层下钻：根(parent=0)枚举 → 遇到目录对象（0x3001 或 size<=0 且名字无扩展名）就把该 handle 当 parent 再发一次 0x1007，最多展开 400 次；图像对象收集后按句柄倒序取最新 count 张。
+- 触摸对焦：确认无线 PTP/IP 会话的实时取景是可用的（0x9201 + 0x9203 取帧，实测 Z50 在机身热点下出图），此前"无线无取景"的结论作废。取景框加点击手势：坐标按 ContentScale.Fit 换算成归一化点，调 NikonTether.focusAt → NikonPtpClient.focusAt 依次尝试 0x9206 三种参数编码（像素坐标 / 千分比 / 像素坐标+storage），成功后再发 0x90c1 驱动 AF；点击处画 1.4 秒绿色方框作为落点反馈。USB 通道走 UsbPtpClient.setFocusPoint（千分比）。
+
+调试内容：日志证据 `存储 65537 有 1 个对象` + `机身共 1 个对象` 说明枚举链路本身是通的，只是没递归；对焦编码无官方文档，用"三种参数依次试 + 打日志"的方式让真机告诉你哪一个被接受。
+
+成功与否：编译通过，已 adb 无线装机（lastUpdateTime 2026-12-01 23:12:07），包 C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r33.apk（53,136,063B，SHA16 0D3A0ACA7C65B8F5）。图库与点对焦效果待真机验证。
+
+遗留隐患：
+- 下钻能否拿到真正的照片句柄待验证；若下钻后 0x1007 对 DCIM handle 返回 0x2009/0x200f，则需换 parent=0xFFFFFFFF。
+- 0x9206 三种编码若全部被拒（0x2005/0x200f），点对焦需改用镜头属性域或放弃。
+- 仍全部未 commit。
+## R34（2026-12-01 23:23 USB 装机）
+
+改动内容：
+- 图库：真机日志显示根目录拿到 DCIM（handle 285229056 = 0x11000000），下钻时 `0x1007(storage,285229056,-1)` 返回 **0x2014 SpecificationByFormatUnsupported**，不是"没有照片"。改为对每个目录依次尝试三种参数组合：`(storage,parent,-1)` / `(storage,parent,0)` / `(storage,parent)`，全部失败才放弃；整轮结束后若仍无文件，再走 MTP 全量兜底 `(storage,-1,-1)`（parent=0xFFFFFFFF 表示跨 parent 全量），每个句柄都用 0x1008 判定是目录还是文件。
+- 新增 GetDeviceInfo(0x1002) 诊断：解析机型 / 固件 / 支持操作数，并明确输出 `0x9206=有/无 0x90c1=有/无 0x1007=有/无 0x9207=有/无`，再把所有 ≥0x9000 的尼康私有操作码每 9 个一行打出来。连上相机后自动打一次。
+- 触摸对焦：0x9206 增加第 4 种参数（y 轴翻转，部分固件是左下原点）；0x90c1 改为三种参数依次试（无参 / 0 / -1），每种都打响应码。
+
+调试内容：用户反馈"点屏幕出绿框但镜头不对焦"，说明 UI 坐标链路正常、问题在协议层：要么 0x9206 压根不在支持列表，要么参数口径不对，要么 AF 驱动没被真正触发。本轮把这三层全部改成"逐个试 + 打码"，下一次截图即可定性。
+
+成功与否：编译通过，USB 装机成功（lastUpdateTime 2026-12-01 23:23:01；无线 5555 端口掉线，改用 USB serial 3B161K00ZXU00000）。包 C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r34.apk（53,136,063B，SHA16 A1A0A40B51923ED6）。
+
+遗留隐患：
+- 0x2014 的真正触发条件仍未知（可能是 parent 必须是"存储根 + 索引"而非对象句柄）；若三种组合与全量兜底都失败，需要改用 0x1007 的 storage 参数为具体卡槽号或走 MTP GetObjectPropList。
+- 对焦若 0x9206 不在支持列表，只能退化为"AF 驱动 + 中央对焦点"，无法点哪儿对哪儿。
+- 全部改动仍未 commit。
