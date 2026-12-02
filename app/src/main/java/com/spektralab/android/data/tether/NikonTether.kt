@@ -547,40 +547,38 @@ object NikonTether {
         }
     }
 
-    /** 对焦档的四把码，用来在机身公布的属性里认出"哪一位其实是对焦模式"。 */
-    private val FOCUS_CODES = setOf(1L, 32784L, 32785L, 32786L)
-
-    /**
-     * 机身如果把 0x500A 报成只读，就改用它在别的属性位上公布的同一张对焦档表——
-     * 判定条件写死：可写 + 取值表里至少三档与对焦码重合，避免误抓到白平衡之类的位。
-     */
-    private fun focusAltCode(): Int? = _cameraProps.value.values.firstOrNull { p ->
-        p.code != 0x500A && p.writable && p.options.count { it in FOCUS_CODES } >= 3
-    }?.code
+    /** 对焦模式能不能在手机上设：机身说 0x500A 可写，或者它公布了装着同一张对焦档表的可写位。 */
+    fun focusWritable(): Boolean =
+        _cameraProps.value[0x500A]?.writable == true || client.focusWritable()
 
     /** 写回单个面板属性；机身回了什么码、写进去什么值，全部落到日志，失败再回滚显示。 */
     fun writeProp(code: Int, raw: Long) {
         val prop = _cameraProps.value[code] ?: return
         val hex = "0x" + code.toString(16)
-        // 机身在描述里明说只读、或上一轮已经回过 0x200f 的属性，不再白发这一位。
-        var target = code
-        var targetProp = prop
-        if (!prop.writable || code in deniedWrites) {
-            val alt = if (code == 0x500A) focusAltCode() else null
-            if (alt == null) {
-                note("参数只读：$hex 机身没开放远程修改（描述 getSet=${prop.writable}），请在机身上设置")
-                return
+        if (code == 0x500A) {
+            _cameraProps.value = _cameraProps.value + (code to prop.copy(current = raw))
+            scope.launch {
+                val ok = runCatching { client.writeFocusMode(raw) { note(it) } }.getOrDefault(false)
+                if (!ok) _cameraProps.value = _cameraProps.value + (code to prop)
+                // 以机身自己的回读为准，写到位了界面就会跟着机身显示。
+                runCatching {
+                    val back = client.getPropRawValue(0x500A.toShort(), prop.dataType)
+                    if (back != null && back != raw) {
+                        note("对焦模式：机身回读 $back，界面按机身值显示")
+                        _cameraProps.value = _cameraProps.value + (code to prop.copy(current = back))
+                    }
+                }
             }
-            target = alt
-            targetProp = _cameraProps.value[alt] ?: prop
-            note("对焦模式：0x500a 只读，改走机身公布的另一可写位 0x" + alt.toString(16))
+            return
         }
-        val writeCode = target
-        val writeProp0 = targetProp
+        if (!prop.writable || code in deniedWrites) {
+            note("参数只读：$hex 机身没开放远程修改（描述 getSet=${prop.writable}），请在机身上设置")
+            return
+        }
         // 乐观更新：立刻把界面上的值换掉，避免"设成功了但显示还是旧值"
         _cameraProps.value = _cameraProps.value + (code to prop.copy(current = raw))
         scope.launch {
-            val result = runCatching { client.writePanelProp(writeCode.toShort(), writeProp0.dataType, raw) }
+            val result = runCatching { client.writePanelProp(code.toShort(), prop.dataType, raw) }
                 .getOrNull()
             if (result == null) {
                 note("参数写入异常：$hex = $raw")
@@ -598,10 +596,10 @@ object NikonTether {
                 }
                 val rolled = if (result.responseCode == 0x200f) {
                     // 一次 AccessDenied 就够定性：这一位标成只读，界面跟着变成只读显示。
-                    deniedWrites.add(writeCode)
-                    if (writeCode == code) prop.copy(writable = false) else prop
+                    deniedWrites.add(code)
+                    prop.copy(writable = false)
                 } else prop
-                note("参数写入被拒：0x" + writeCode.toString(16) + " = $raw（${result.width}字节，$why）")
+                note("参数写入被拒：$hex = $raw（${result.width}字节，$why）")
                 _cameraProps.value = _cameraProps.value + (code to rolled)
                 return@launch
             }
@@ -611,16 +609,6 @@ object NikonTether {
                 return@launch
             }
             if (back == raw) {
-                // 走的是替身位：再读一眼面板那一位，机身跟着变了就把显示换成机身真值。
-                if (writeCode != code) {
-                    val shown = runCatching { client.getPropRawValue(code.toShort(), prop.dataType) }.getOrNull()
-                    if (shown != null) {
-                        note("参数已写入并确认：0x" + writeCode.toString(16) + " = $raw，面板 0x" +
-                                code.toString(16) + " 回读 $shown")
-                        _cameraProps.value = _cameraProps.value + (code to prop.copy(current = shown))
-                        return@launch
-                    }
-                }
                 note("参数已写入并确认：$hex = $raw（${result.width}字节）")
                 return@launch
             }

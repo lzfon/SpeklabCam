@@ -665,9 +665,14 @@ private val FOCUS_CELLS = listOf(
 /** 曝光模式按用户要求只读展示（机身转盘的回报），放在「释放」后面。 */
 private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_DRIVE to "释放", PROP_EXPOSURE_MODE to "曝光模式")
 
-/** 只读格：机身没开放修改的属性（曝光模式、被判定只读的对焦模式）只出数值，不弹菜单。 */
-private fun readOnlyCell(code: Int, prop: NikonTether.PanelProp?): Boolean =
-    prop == null || code == PROP_EXPOSURE_MODE || !prop.writable
+/**
+ * 只读格：机身没开放修改的属性只出数值、不弹菜单。
+ * 对焦模式例外——0x500A 自己不能写，但机身可能另给了一个装着同一张档表的私有位
+ * （能不能写由 NikonTether.focusWritable 判），此时仍然要能点开选档。
+ */
+private fun readOnlyCell(code: Int, prop: NikonTether.PanelProp?, focusWritable: Boolean): Boolean =
+    prop == null || code == PROP_EXPOSURE_MODE ||
+        (!prop.writable && !(code == PROP_FOCUS_MODE && focusWritable))
 
 /** 枚举类属性的显示文案：以本机实测（4=JPEG精细、7=NEF）与 MTP 规范次序为准，参考实现只当旁证。 */
 private fun enumLabel(code: Int, raw: Long): String? = when (code) {
@@ -689,29 +694,33 @@ private fun enumLabel(code: Int, raw: Long): String? = when (code) {
         0L -> "关"; 1L -> "2s"; 2L -> "5s"; 3L -> "10s"; 4L -> "20s"; else -> null
     }
     PROP_EXPOSURE_MODE -> when (raw) {
-        1L -> "M"; 2L -> "P"; 3L -> "A"; 4L -> "S"; 0x8010L -> "AUTO"
-        0x8050L -> "U1"; 0x8051L -> "U2"; 0x8052L -> "U3"; else -> null
+        // Z50 实测（机身转盘挨个试过）：自动 AUTO=0x8010、P=0x8011、S=0x8012、M=0x8052。
+        // 参考实现给的 M=1/P=2/A=3/S=4 是另一套写法，一并认，避免换机型时又显示成数字。
+        1L -> "M"; 2L -> "P"; 3L -> "A"; 4L -> "S"
+        0x8010L -> "AUTO"; 0x8011L -> "P"; 0x8012L -> "S"; 0x8052L -> "M"
+        0x8050L -> "U1"; 0x8051L -> "U2"; else -> null
     }
     PROP_QUALITY -> qualityName(raw)
     else -> null
 }
 
 /**
- * 机身「图像品质」菜单的 7 个分类，顺序就是 Z50 菜单自上而下的顺序（用户实拍截图）。
- * 画质码 → 分类的对应里，4 = JPEG精细、7 = NEF(RAW) 是机身实测确认过的；
- * RAW+JPEG 三档没有实测依据，按 Z 系「同组内质量越高码值越大」的规律排成 8/9/10，
- * 机身枚举能读到时一律以枚举为准（qualityChoices 里按位置对位，锚点不符就退回码值表）。
+ * Z50 画质码 → 机身实际效果（本轮在机身上逐档试出来的对照，不是推的）：
+ * JPEG 一档加 2（0 基本、2 标准、4 精细），NEF 是 7，NEF+JPEG 同样加 2（8 基本、10 标准、12 精细）。
+ * 1/3/5/6/9/11 这些码在机身菜单里对不上已知档位，先不命名，界面上显示「档位 N」。
  */
-private val QUALITY_MENU = listOf(
-    "NEF(RAW)+JPEG精细", "NEF(RAW)+JPEG标准", "NEF(RAW)+JPEG基本",
-    "NEF(RAW)", "JPEG精细", "JPEG标准", "JPEG基本",
+private val QUALITY_CODES = mapOf(
+    0L to "JPEG基本",
+    2L to "JPEG标准",
+    4L to "JPEG精细",
+    7L to "NEF(RAW)",
+    8L to "NEF(RAW)+JPEG基本",
+    10L to "NEF(RAW)+JPEG标准",
+    12L to "NEF(RAW)+JPEG精细",
 )
 
-private val QUALITY_CODES = mapOf(
-    4L to "JPEG精细", 3L to "JPEG标准", 2L to "JPEG基本",
-    7L to "NEF(RAW)",
-    10L to "NEF(RAW)+JPEG精细", 9L to "NEF(RAW)+JPEG标准", 8L to "NEF(RAW)+JPEG基本",
-)
+/** 下拉顺序 = Z50 菜单自上而下的顺序（精细在最上）。 */
+private val QUALITY_MENU = listOf(12L, 10L, 8L, 7L, 4L, 2L, 0L)
 
 private fun qualityName(raw: Long): String? = QUALITY_CODES[raw]
 
@@ -724,24 +733,24 @@ private fun enumOptions(code: Int): List<Long> = when (code) {
     PROP_SELFTIMER -> listOf(0L, 1L, 2L, 3L, 4L)
     PROP_EXPOSURE_MODE -> listOf(1L, 2L, 3L, 4L, 0x8010L, 0x8050L, 0x8051L, 0x8052L)
     // 兜底顺序 = Z50 菜单自上而下的顺序，机身没报枚举时下拉里看着跟菜单一致。
-    PROP_QUALITY -> QUALITY_MENU.mapNotNull { name -> QUALITY_CODES.entries.firstOrNull { it.value == name }?.key }
+    PROP_QUALITY -> QUALITY_MENU
     else -> emptyList()
 }
 
 /**
- * 画质档位：机身报了 7 个枚举值就按 Z50 菜单顺序一一对位（菜单就是这 7 项），
- * 对位结果与两个实测锚点（4=JPEG精细、7=NEF(RAW)）冲突时不采信位置，退回按码值命名；
- * 机身报了别的条数、或压根没报，都按 QUALITY_CODES 码值表给全 7 档。
+ * 画质档位：本轮在机身上逐档试出了 7 个码的实际效果（QUALITY_CODES），
+ * 下拉就只给这 7 档、顺序照机身菜单。机身枚举里出现别的码值时不再猜测，
+ * 只在枚举完全不包含已知码时（换了机型）才原样给出枚举，认不出的标「档位 N」。
  */
 private fun qualityChoices(prop: NikonTether.PanelProp): List<Pair<Long, String>> {
     val fromCamera = prop.options.distinct()
-    if (fromCamera.size == QUALITY_MENU.size) {
-        val zipped = fromCamera.mapIndexed { i, v -> v to QUALITY_MENU[i] }
-        val anchored = zipped.all { (v, name) -> QUALITY_CODES[v] == null || QUALITY_CODES[v] == name }
-        if (anchored) return zipped
+    val known = QUALITY_MENU.filter { it in fromCamera }
+    val values = when {
+        known.size >= 4 -> known                      // 对照表命中，按菜单顺序给
+        fromCamera.isNotEmpty() -> fromCamera.sorted() // 别的机型：原样列机身给的档位
+        else -> QUALITY_MENU                           // 枚举没读到，用实测的 7 档
     }
-    val values = if (fromCamera.isNotEmpty()) fromCamera else enumOptions(PROP_QUALITY)
-    return values.distinct().map { it to (qualityName(it) ?: "档位 $it") }
+    return values.map { it to (qualityName(it) ?: "档位 $it") }
 }
 
 /** 某格点开后要给的档位列表（值 + 文案）。 */
@@ -757,9 +766,10 @@ private fun qualityLabel(prop: NikonTether.PanelProp, raw: Long): String =
 private fun paramDisplay(code: Int, prop: NikonTether.PanelProp): String = when (code) {
     PROP_SHUTTER -> shutterLabel(prop.current)
     PROP_APERTURE -> apertureLabel(prop.current)
-    PROP_ISO -> if (prop.current == 0xFFFFFFFFL) "AUTO" else "${isoRealOf(prop.current, isoIsEncoded(prop))}"
+    PROP_ISO -> if (prop.current == 0xFFFFFFFFL) "AUTO" else "${prop.current}"
     PROP_BIAS -> biasLabel(prop.current)
     PROP_QUALITY -> qualityLabel(prop, prop.current)
+    // 对焦模式：这一位即使机身报只读，也可能有可写的镜像位，能不能点交给 readOnlyCell 判。
     else -> enumLabel(code, prop.current) ?: "${prop.current}"
 }
 
@@ -807,70 +817,36 @@ private fun biasLabel(raw: Long): String {
 
 private fun shutterOptions(): List<Long> = SHUTTER_LADDER.map { shutterRawOf(it.first) }.distinct().sorted()
 
-/** 曝光补偿一格 = 1/3 EV；档位表与参考实现同口径（毫EV 取整，2/3 档是 666 而不是 667）。 */
+/** 曝光补偿一格 = 1/3 EV；机身要求的单位是毫EV，取整口径与参考实现一致（2/3 档写 666 不是 667）。 */
 private fun biasOptions(prop: NikonTether.PanelProp): List<Long> {
-    if (prop.options.isNotEmpty()) return prop.options.sorted()   // 机身自己报的格点最准
-    val out = ArrayList<Long>()
-    for (i in -15..15) {
-        val milli = i * 1000 / 3
-        if (prop.min != prop.max && (milli < prop.min || milli > prop.max)) continue
-        out.add(milli.toLong())
-    }
+    // 机身 0x5010 的枚举是单边的（只有正档），照抄会排出一串没有负值的档位；
+    // 这里直接给 ±3 EV 的 1/3 档，机身实际支持 ±5，正负 3 档全部合法。
+    val out = ArrayList<Long>(19)
+    for (i in -9..9) out.add((i * 1000 / 3).toLong())
     return out
 }
 
-/** 机身 ISO 阶梯（1/3 档），机身不报枚举时用它换算。 */
+/** ISO 阶梯（1/3 档）。Z50 的 0x500F 实测报的是真实 ISO（100/200/400…12800），不做对数换算。 */
 private val ISO_LADDER = listOf(
     50L, 64L, 80L, 100L, 125L, 160L, 200L, 250L, 320L, 400L, 500L, 640L, 800L,
     1000L, 1250L, 1600L, 2000L, 2500L, 3200L, 4000L, 5000L, 6400L, 8000L,
     10000L, 12800L, 16000L, 20000L, 25600L, 32000L, 40000L, 51200L,
 )
 
-/**
- * 机身对 0x500F 有两种报法：直接报 ISO 数值，或者报 100×log2(ISO/3.125)（这种报法 800 代表 ISO 12800）。
- * 用取值域判定：整段都落在 100~1200 之间才算对数编码。
- */
-private fun isoIsEncoded(prop: NikonTether.PanelProp): Boolean {
-    val pool = prop.options.filter { it > 0L }
-    // 机身报了三个以上档位：整段都不超过 1200 才算对数编码（字面 ISO 一定能冲到 51200）。
-    if (pool.size >= 3) return (pool.maxOrNull() ?: 0L) <= 1200L && (pool.minOrNull() ?: 0L) >= 100L
-    // 只有范围域时按 min/max 判；信息不够就按字面 ISO 处理，绝不乱换算。
-    if (prop.max > prop.min && prop.min >= 100L) return prop.max <= 1200L
-    return false
-}
-
-/** 原始值 → 机身档位上写的 ISO 数字。 */
-private fun isoRealOf(raw: Long, encoded: Boolean): Long {
-    if (raw <= 0L) return raw
-    if (!encoded) return raw
-    val iso = Math.pow(2.0, raw / 100.0) * 3.125
-    return ISO_LADDER.minByOrNull { Math.abs(it - iso) }?.toLong() ?: Math.round(iso)
-}
-
-/** ISO 原始值 ← 真实 ISO，对数编码时按 100×log2(ISO/3.125) 换算。 */
-private fun isoRawOf(iso: Long, encoded: Boolean): Long =
-    if (!encoded) iso
-    else Math.round(100.0 * (Math.log(iso / 3.125) / Math.log(2.0)))
-
 private fun isoOptions(prop: NikonTether.PanelProp): List<Long> {
-    if (prop.options.isNotEmpty()) return prop.options.sorted()
-    val encoded = isoIsEncoded(prop)
-    val lo = prop.min
-    val hi = prop.max
-    if (hi > lo && lo > 0) {
+    if (prop.options.isNotEmpty()) return prop.options.sorted()          // 机身枚举的格点最准
+    if (prop.max > prop.min && prop.min > 0) {
         val step = if (prop.step > 0) prop.step else 0L
         if (step > 0) {
             val out = ArrayList<Long>()
-            var v = lo
-            while (v <= hi && out.size < 120) { out.add(v); v += step }
+            var v = prop.min
+            while (v <= prop.max && out.size < 120) { out.add(v); v += step }
             if (out.isNotEmpty()) return out
         }
-        return ISO_LADDER.map { isoRawOf(it, encoded) }
-            .filter { it in lo..hi }
-            .distinct()
-            .sorted()
+        val ladder = ISO_LADDER.filter { it in prop.min..prop.max }
+        if (ladder.isNotEmpty()) return ladder
     }
-    return ISO_LADDER.map { isoRawOf(it, encoded) }.distinct().sorted()
+    return ISO_LADDER
 }
 
 private fun rangeOptions(prop: NikonTether.PanelProp): List<Long> {
@@ -889,7 +865,8 @@ private fun rangeOptions(prop: NikonTether.PanelProp): List<Long> {
 /** 对焦模式只给有确定文案的四档：机身枚举里认不出的码（例如 Z50 多报的 32787）不进下拉。 */
 private fun focusOptions(prop: NikonTether.PanelProp): List<Long> {
     val known = prop.options.filter { enumLabel(PROP_FOCUS_MODE, it) != null }.distinct()
-    return if (known.isNotEmpty()) known else enumOptions(PROP_FOCUS_MODE)
+    // 机身只报到一两档、或者只读位压根没给枚举时，用 MF/AF-S/AF-C/AF-A 这四档标准码补齐。
+    return if (known.size >= 4) known else enumOptions(PROP_FOCUS_MODE)
 }
 
 private fun optionsOf(code: Int, prop: NikonTether.PanelProp): List<Long> = when (code) {
@@ -903,7 +880,7 @@ private fun optionsOf(code: Int, prop: NikonTether.PanelProp): List<Long> = when
 private fun valueLabel(code: Int, raw: Long, prop: NikonTether.PanelProp): String = enumLabel(code, raw) ?: when (code) {
     PROP_APERTURE -> apertureLabel(raw)
     PROP_SHUTTER -> shutterLabel(raw)
-    PROP_ISO -> if (raw == 0xFFFFFFFFL) "AUTO" else "${isoRealOf(raw, isoIsEncoded(prop))}"
+    PROP_ISO -> if (raw == 0xFFFFFFFFL) "AUTO" else "$raw"
     PROP_BIAS -> biasLabel(raw)
     else -> "$raw"
 }
@@ -989,7 +966,7 @@ private fun ParamCell(
     var open by remember(code) { mutableStateOf(false) }
     val current = prop?.current
     // 只读格不弹菜单：机身没开放修改的属性，点开也只能拿到一条"被拒"，不如直接显示机身值。
-    val readOnly = readOnlyCell(code, prop)
+    val readOnly = readOnlyCell(code, prop, NikonTether.focusWritable())
     val choices = remember(code, current, prop?.options, prop?.min, prop?.max) {
         if (readOnly) emptyList() else prop?.let { choicesOf(code, it) } ?: emptyList()
     }

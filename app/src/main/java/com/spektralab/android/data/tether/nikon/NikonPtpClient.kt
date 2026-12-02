@@ -890,6 +890,12 @@ class NikonPtpClient {
     // 尼康专用属性码
     private val PROP_NIKON_AF_MODE: Short = 0xD161.toShort()  // AF-S / AF-C / MF
 
+    /** 对焦四档的标准码（MF=1、AF-S/AF-C/AF-A=0x8010/11/12），用来在机身公布的属性里认对焦档表。 */
+    private val AF_MODE_CODES = setOf(1L, 32784L, 32785L, 32786L)
+
+    /** 本轮会话里已经试通的对焦写法（属性码），记住就不再逐项撞一遍。 */
+    @Volatile private var rememberedFocusTarget: Int? = null
+
 
     /** 联机参数面板可读的属性：曝光四项 + 曝光模式 + 对焦/测光/白平衡 + 画质/尺寸/释放/定时。 */
     val PANEL_PROPERTIES: List<Short> = listOf(
@@ -1144,11 +1150,11 @@ class NikonPtpClient {
                 if (bytes != null && bytes.size >= 4) {
                     val value = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(0)
                     result[prop] = value
-                    activeListener?.onLog("📖 读取灞炴€?0x${"%04X".format(prop.toInt() and 0xFFFF)} = $value")
+                    activeListener?.onLog("📖 读取属性 0x${"%04X".format(prop.toInt() and 0xFFFF)} = $value")
                 } else if (bytes != null && bytes.size >= 2) {
                     val value = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getShort(0).toInt() and 0xFFFF
                     result[prop] = value
-                    activeListener?.onLog("📖 读取灞炴€?0x${"%04X".format(prop.toInt() and 0xFFFF)} = $value")
+                    activeListener?.onLog("📖 读取属性 0x${"%04X".format(prop.toInt() and 0xFFFF)} = $value")
                 }
             } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
@@ -1162,13 +1168,14 @@ class NikonPtpClient {
      * 对焦模式 0x500A、画质 0x5004 在 Z 系机身上把描述类型码报成 0xFFFF，通用解析会整条丢掉。
      * 走到这里说明机身连描述都没给全：档位只能兜底，但**可写位必须问机身要**——描述正文前面
      * 固定是 code(2)+type(2)+getSet(1)，getSet=1 才是"可读可写"，0 就是"只读"。
-     * Z50 的 0x500A 四个对焦值全部回 0x200f（PTP AccessDenied），就是按这里判定只读。
+     * Z50 的 0x500A 四个对焦值全部回 0x200f（拒绝访问），就是按这里判定只读。
+     * 画质的兜底表用的是本轮在机身上逐档试出来的 7 个码（0/2/4/7/8/10/12）。
      */
     private suspend fun fallbackProp(code: Short): PropDesc? {
         // 类型码填 0xFFFE：日志里一眼能看出这组档位是兜底表，不是机身报的。
         val meta = when (code.toInt() and 0xffff) {
             0x500A -> Pair(0xFFFE, longArrayOf(1L, 32784L, 32785L, 32786L))
-            0x5004 -> Pair(0xFFFE, longArrayOf(2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L))
+            0x5004 -> Pair(0xFFFE, longArrayOf(0L, 2L, 4L, 7L, 8L, 10L, 12L))
             else -> return null
         }
         val desc = runCatching { getDevicePropDesc(code) }.getOrNull()
@@ -1219,17 +1226,17 @@ class NikonPtpClient {
         }
     }
 
-    /**
-     * 属性体检：按机身自己在 GetDeviceInfo 里公布的属性清单逐条读描述，
-     * 一行一项打出「可写位 / 类型码 / 枚举表 / 当前值」。对焦、画质到底能不能写、
-     * 机身认为有哪几档，看这一段就够了，不用再靠猜。
-     */
+    /** 体检缓存：机身自己公布的每一项描述，用来找"同一张档位表挂在别的位上"的情况。 */
+    private val auditCache = java.util.concurrent.ConcurrentHashMap<Int, PropDesc>()
+
+    /** 属性体检：按机身公布的清单逐条读描述，一行一项打出可写位、类型码、取值域与当前值。 */
     suspend fun dumpPropertyAudit() {
         val codes = declaredProperties.sorted()
         if (codes.isEmpty()) {
             activeListener?.onLog("属性体检：机身没有公布属性清单")
             return
         }
+        auditCache.clear()
         activeListener?.onLog("属性体检开始：机身公布 ${codes.size} 项")
         for (code in codes) {
             if (!_isConnected.value) break
@@ -1239,6 +1246,7 @@ class NikonPtpClient {
             if (d == null) {
                 activeListener?.onLog("体检 0x%04X 机身没给描述".format(code))
             } else {
+                auditCache[code] = d
                 val pool = if (d.isEnum) d.enumValues.take(12).joinToString(",") { "${it.toUInt()}" }
                 else "范围${d.rangeMin.toUInt()}~${d.rangeMax.toUInt()}/${d.rangeStep}"
                 activeListener?.onLog(
@@ -1250,6 +1258,63 @@ class NikonPtpClient {
             }
             delay(35)
         }
+    }
+
+    /**
+     * 机身里"取值表和对焦四档重合"的可写属性码——对焦模式在 Z 系机身上常挂在私有位上，
+     * 0x500A 被拒的时候按这份表找替身位，而不是继续猜 0xD161。
+     */
+    fun focusMirrorCodes(): List<Int> = auditCache
+        .filter { (code, d) -> code != 0x500A && d.writable && d.enumValues.count { it in AF_MODE_CODES } >= 3 }
+        .keys.sorted()
+
+    /** 对焦模式这一位到底能不能写：机身说 0x500A 可写，或者存在替身位，就算能写。 */
+    fun focusWritable(): Boolean =
+        auditCache[0x500A]?.writable == true || focusMirrorCodes().isNotEmpty()
+
+    /**
+     * 对焦模式专用写入：先写 0x500A，机身拒绝（Z50 回 0x200f）就换机身自己公布的替身位，
+     * 替身位再按描述位宽、2 字节、4 字节各试一次；成功一次就把这条路线记下来，本会话不再撞墙。
+     * 每次尝试的码、宽度、响应码都写日志，一眼能看出是哪一位把门打开了。
+     */
+    suspend fun writeFocusMode(raw: Long, note: (String) -> Unit): Boolean {
+        rememberedFocusTarget?.let { if (tryFocusTarget(it, raw, note)) return true }
+        for (target in buildList {
+                add(0x500A)
+                addAll(focusMirrorCodes())
+            }.distinct()) {
+            if (tryFocusTarget(target, raw, note)) {
+                rememberedFocusTarget = target
+                return true
+            }
+        }
+        note("对焦模式：0x500a 与机身公布的替身位都写不进，这一位只能机身自己设")
+        return false
+    }
+
+    private suspend fun tryFocusTarget(target: Int, raw: Long, note: (String) -> Unit): Boolean {
+        val hex = "0x" + target.toString(16)
+        val declared = auditCache[target]?.dataType ?: -1
+        val widths = listOf(if (declared > 0) ptpTypeSize(declared) else 0, 2, 4).filter { it > 0 }.distinct()
+        for (width in widths) {
+            if (!_isConnected.value) return false
+            val code = runCatching { setPropRawValue(target.toShort(), declared, raw, width) }.getOrDefault(-1)
+            if (code == 0x2001) {
+                val type = if (declared > 0) declared else 0x0004
+                val back = runCatching { getPropRawValue(target.toShort(), type) }.getOrNull()
+                if (back == null || back == raw || back == (raw and 0xFFFF)) {
+                    note("对焦模式：写 $hex（${width}字节）机身已接受" +
+                            if (back == null) "（回读失败）" else "，回读 $back")
+                    return true
+                }
+                note("对焦模式：$hex（${width}字节）收下了但机身没挪值（回读 $back），换下一种写法")
+                return false
+            }
+            note("对焦模式：$hex（${width}字节）被拒 PTP 0x" + Integer.toHexString(code))
+            // 机身说不支持这一位就换位；拒绝访问、取值非法这类还值得换个宽度再试一次。
+            if (code == 0x2005) return false
+        }
+        return false
     }
 
     /**
