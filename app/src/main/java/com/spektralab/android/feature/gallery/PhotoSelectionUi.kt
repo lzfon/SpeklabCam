@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.SelectAll
@@ -30,7 +31,6 @@ import com.spektralab.android.core.model.PhotoLibraryFilter
 import com.spektralab.android.core.model.PhotoAlbum
 import com.spektralab.android.core.model.TableProjectSummary
 import com.spektralab.android.ui.components.DarkroomChrome
-import com.spektralab.android.ui.theme.TheiaShapes
 
 @Composable
 private fun SelectionBarItem(
@@ -85,6 +85,11 @@ internal fun PhotoSelectionBar(selection: PhotoSelectionController, filter: Phot
                 SelectionBarItem(Modifier.weight(1f), stringResource(R.string.photos_remove_count),
                     Icons.Rounded.DeleteOutline, enabled && !selection.pending && selection.selected.isNotEmpty(),
                     onClick = selection::requestRemoval)
+                // 真删手机相册原图，和上一格「移除」（只在本应用隐藏）是两回事，所以挨着放、用实心垃圾桶区分。
+                SelectionBarItem(Modifier.weight(1f), stringResource(R.string.photos_delete_count),
+                    Icons.Rounded.Delete,
+                    enabled && !selection.pending && selection.selected.isNotEmpty() && GalleryDelete.supported,
+                    onClick = selection::requestGalleryDelete)
                 SelectionBarItem(Modifier.weight(1f), stringResource(R.string.photos_add_album),
                     Icons.Rounded.LibraryAdd, enabled && !selection.pending && selection.selected.isNotEmpty()) {
                     showAlbums = true
@@ -136,6 +141,48 @@ internal fun PhotoRemovalDialog(selection: PhotoSelectionController, enabled: Bo
             Text(stringResource(if (selection.pending) R.string.photos_removing else R.string.photos_remove))
         } },
         dismissButton = { TextButton(onClick = selection::dismissRemoval, enabled = !selection.pending) {
+            Text(stringResource(R.string.library_cancel))
+        } })
+}
+
+/** 真删前的 App 侧确认框：写清「从手机相册内删除」，并给「不再提醒」勾选。 */
+@Composable
+internal fun PhotoDeleteDialog(
+    selection: PhotoSelectionController,
+    enabled: Boolean,
+    onOpenSettings: () -> Unit = {},
+) {
+    if (!selection.confirmingDelete) return
+    var neverAsk by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = selection::dismissGalleryDelete,
+        title = { Text(stringResource(R.string.photos_delete_title, selection.selected.size)) },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(stringResource(R.string.photos_delete_hint))
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { neverAsk = !neverAsk }
+                    .padding(top = 6.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = neverAsk, onCheckedChange = { neverAsk = it },
+                    modifier = Modifier.size(30.dp))
+                Text(stringResource(R.string.photos_delete_no_remind), fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface)
+            }
+            // 系统权限框被拒过一次就不会再弹，这里给一条明路。
+            TextButton(onClick = onOpenSettings, modifier = Modifier.padding(top = 2.dp)) {
+                Text("删不掉？先去系统设置里允许本应用访问照片", fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+        } },
+        confirmButton = { TextButton(
+            onClick = { selection.confirmGalleryDelete(neverAsk) },
+            enabled = enabled && !selection.pending) {
+            Text(stringResource(R.string.photos_delete_confirm),
+                color = MaterialTheme.colorScheme.error)
+        } },
+        dismissButton = { TextButton(onClick = selection::dismissGalleryDelete, enabled = !selection.pending) {
             Text(stringResource(R.string.library_cancel))
         } })
 }

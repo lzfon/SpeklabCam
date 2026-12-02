@@ -117,7 +117,8 @@ internal fun PerspectiveCropContent(vm: EditorViewModel) {
         }
     }
     SliderRow("旋转/拉直", vm.params.rotationDeg, -45f..45f, "%+.1f°") { vm.params.rotationDeg = it; vm.scheduleRender() }
-    OutlinedButton(onClick = vm::beginCrop, enabled = vm.hasPhoto && !vm.busy && (!vm.params.overscanActive || vm.params.filmOff),
+    // 和工具箱「裁剪」是同一颗入口（都走 vm.beginCrop）；片边开着时也可用，成片在框内按门径取用。
+    OutlinedButton(onClick = vm::beginCrop, enabled = vm.hasPhoto && !vm.busy,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
         Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))

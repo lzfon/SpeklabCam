@@ -24,11 +24,17 @@ import kotlinx.coroutines.sync.withPermit
 
 /** 列表缩略图的长边：与 EffectThumbnailStore.MAX_EDGE 保持一致。 */
 private const val THUMB_EDGE = 512
-internal class SavedPhotosController(private val context: Context, private val scope: CoroutineScope) {
+internal class SavedPhotosController(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    /** 相册真删成功后的收尾：把这些 uri 从工作台摘掉（由编辑器注入，图库不直接改编辑器状态）。 */
+    onGalleryDeleted: (List<Uri>) -> Unit = {},
+) {
     val organization = PhotoOrganizationController(context, scope, ::refresh)
     val versions = EditVersionsController(context, scope)
     val selection = PhotoSelectionController(context, scope,
         { !loading && !organization.pending && sourceJob?.isActive != true && !opening }, ::refresh)
+        .also { it.onGalleryDeleted = onGalleryDeleted }
     var filter by mutableStateOf(PhotoLibraryFilter())
         private set
     var matchingCount by mutableStateOf(0L)
@@ -297,6 +303,11 @@ internal class SavedPhotosController(private val context: Context, private val s
         load = request
         request.start()
     }
+
+    /** 关闭列表加载失败弹窗：清掉错误态，空态判断随之恢复。 */
+    fun dismissError() { error = null }
+    /** 关闭工作台会话读取失败弹窗。 */
+    fun dismissSessionError() { sessionError = null }
 
     private fun sourceOperation(photo: SavedPhoto, action: suspend () -> Unit) {
         if (loading) return

@@ -51,6 +51,29 @@ object MediaSourceUri {
         return result
     }
 
+    /** 代理地址路径尾号：真机实测就是相册条目编号；取不到返回 null。 */
+    fun pickerMediaId(uri: Uri): Long? =
+        uri.pathSegments.lastOrNull { segment ->
+            segment.isNotEmpty() && segment.all { ch -> ch.isDigit() }
+        }?.toLongOrNull()
+
+    /**
+     * 选择器代理地址背后的那条相册记录还在不在。
+     * 系统照片选择器会留下「空位」：索引里还挂着条目，原图其实早就没了。
+     * 判据是代理地址路径尾号（真机实测就是相册编号）对应的行能否查到；
+     * 尾号取不到、查询抛异常、拿不到游标一律当作有效——绝不因为判据不可靠而拦下正常导入。
+     */
+    fun pickerSlotIsLive(context: Context, uri: Uri): Boolean {
+        if (!isPicker(uri)) return true
+        val id = pickerMediaId(uri) ?: return true
+        val row = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+        return runCatching {
+            val cursor = context.contentResolver.query(
+                row, arrayOf(MediaStore.MediaColumns._ID), null, null, null) ?: return@runCatching true
+            cursor.use { it.moveToFirst() }
+        }.getOrDefault(true)
+    }
+
     /** 用选择器副本自带 EXIF 的拍摄时间与像素尺寸，在相册里找回那一条（要求唯一）。 */
     private fun findMediaUri(context: Context, pickerUri: Uri): Uri? {
         val exif = runCatching {

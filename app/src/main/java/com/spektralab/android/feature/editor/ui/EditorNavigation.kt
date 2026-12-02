@@ -101,7 +101,7 @@ internal fun EditorNavigationRail(
         NavigationRailItem(
             selected = false,
             onClick = onCapture,
-            icon = { Icon(painterResource(R.drawable.ic_spk_tab_capture), contentDescription = null) },
+            icon = { Icon(painterResource(R.drawable.ic_spk_capture), contentDescription = null) },
             label = { Text("拍摄") },
             alwaysShowLabel = true,
             colors = NavigationRailItemDefaults.colors(

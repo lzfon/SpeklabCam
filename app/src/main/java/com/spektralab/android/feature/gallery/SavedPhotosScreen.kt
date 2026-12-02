@@ -1,6 +1,7 @@
 package com.spektralab.android.feature.gallery
 
 import android.net.Uri
+import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -76,6 +77,23 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
         }
     }
     val owner = LocalLifecycleOwner.current
+    // 相册真删的系统授权框：控制器给一个 IntentSenderRequest，这里拉起并把结果原样交回去。
+    val galleryDeleteLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            selection.onGalleryConsent(result.resultCode == Activity.RESULT_OK)
+        }
+    LaunchedEffect(selection.deleteConsent) {
+        selection.deleteConsent?.let { galleryDeleteLauncher.launch(it) }
+    }
+    // 没有「照片」权限就向系统要一次：选择器只给了单张读授权，删不了原图。
+    val galleryDeletePermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            selection.onGalleryPermission(granted)
+        }
+    LaunchedEffect(selection.deletePermissionRequested) {
+        if (selection.deletePermissionRequested)
+            galleryDeletePermissionLauncher.launch(GalleryDelete.accessPermission)
+    }
     DisposableEffect(owner, controller) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) controller.refresh() }
         owner.lifecycle.addObserver(observer)
@@ -149,26 +167,6 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                             modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.photos_check_stop)) }
                     }
                 }
-                controller.sourceMessage?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                } }
-                selection.message?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                } }
-                selection.error?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                } }
-                controller.sessionError?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                } }
-                controller.error?.let { message -> item {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = controller::refresh) { Text(stringResource(R.string.photos_retry)) }
-                } }
-                if (controller.organization.target == null && !controller.organization.albumManager) controller.organization.error?.let { message -> item {
-                    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = controller.organization::dismissError) { Text(stringResource(R.string.library_cancel)) }
-                } }
                 if (controller.photos.isEmpty() && !controller.loading && controller.error == null) item {
                     Column(Modifier.fillMaxWidth().padding(vertical = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.Image, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
@@ -262,6 +260,12 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
         }
     }
     PhotoRemovalDialog(selection, canAct)
+    PhotoDeleteDialog(selection, canAct, onOpenSettings = {
+        // 跳到本应用的系统设置页：权限被永久拒绝后只能在这儿开。
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.parse("package:" + context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    })
     PhotoOrganizationSheets(controller.organization)
     EditVersionsSheet(controller.versions, enabled && !controller.loading, onOpen = { photo, version ->
         controller.open(photo) { _ -> controller.versions.close(); onVersionOpen(version.editUri) }
@@ -277,5 +281,23 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                 Text(stringResource(R.string.photos_check_begin))
             } },
             dismissButton = { TextButton(onClick = { checkTarget = null }) { Text(stringResource(R.string.photos_check_cancel)) } })
+    }
+    controller.error?.let { message ->
+        AlertDialog(onDismissRequest = { controller.dismissError() },
+            title = { Text("出错了") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { controller.dismissError() }) { Text("确定") } })
+    }
+    controller.sessionError?.let { message ->
+        AlertDialog(onDismissRequest = { controller.dismissSessionError() },
+            title = { Text("出错了") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { controller.dismissSessionError() }) { Text("确定") } })
+    }
+    if (controller.organization.target == null && !controller.organization.albumManager) controller.organization.error?.let { message ->
+        AlertDialog(onDismissRequest = { controller.organization.dismissError() },
+            title = { Text("出错了") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { controller.organization.dismissError() }) { Text("确定") } })
     }
 }

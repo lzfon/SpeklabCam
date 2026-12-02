@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -42,11 +41,13 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.spektralab.android.R
@@ -118,6 +120,7 @@ internal fun HomeScreen(
     onImportPhotos: () -> Unit,
     onAddPhotos: () -> Unit,
     onOpenCamera: () -> Unit,
+    onOpenCameraLink: () -> Unit,
     onOpenEditor: () -> Unit,
     onOpenViewingStand: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -127,6 +130,7 @@ internal fun HomeScreen(
     activePanel: String? = null,
 ) {
     var moreExpanded by remember { mutableStateOf(false) }
+    var cameraMenuExpanded by remember { mutableStateOf(false) }
     var smartVisible by rememberSaveable { mutableStateOf(false) }
     var recipesVisible by rememberSaveable { mutableStateOf(false) }
     var helpVisible by rememberSaveable { mutableStateOf(false) }
@@ -147,9 +151,28 @@ internal fun HomeScreen(
                         color = MaterialTheme.colorScheme.primary)
                     // 齿轮菜单与编辑页齿轮同一层级：中断的任务 / 设置 / 关于 / 参数说明。
                     Box(Modifier.align(Alignment.CenterEnd)) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 相机配链接口：左边一个链环图标，点开是品牌列表（目前只有尼康可用）。
+                        Box {
+                            IconButton(onClick = { cameraMenuExpanded = true }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Rounded.Link, "连接相机", modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(expanded = cameraMenuExpanded,
+                                onDismissRequest = { cameraMenuExpanded = false }) {
+                                // 界面一律不出现厂商名（品牌名不写进对外包），只用字母代号区分档位；
+                                // 可用项直接进联机页，其余标「正在开发」且不可点。
+                                DropdownMenuItem(text = { Text("连接 N 相机") },
+                                    onClick = { cameraMenuExpanded = false; onOpenCameraLink() })
+                                CameraBrandItem("连接 C 相机（正在开发）", false)
+                                CameraBrandItem("连接 S 相机（正在开发）", false)
+                                CameraBrandItem("连接 F 相机（正在开发）", false)
+                                CameraBrandItem("连接 P 相机（正在开发）", false)
+                            }
+                        }
                         IconButton(onClick = { moreExpanded = true }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.Settings, "更多操作", modifier = Modifier.size(20.dp))
                         }
+                      }
                         DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
                             DropdownMenuItem(text = { Text("中断的任务") },
                                 onClick = { moreExpanded = false; onOpenTasks() })
@@ -379,6 +402,7 @@ private fun HomeActionBarItem(
  *  2. 下面一行同一水平线：智能配方（带所选配方全名与状态说明）贴屏幕左边，导入 | 拍摄胶囊贴右边。
  * 同一套形态：半透明主题绿底、白色图标文字；按下谁，谁翻成白底 + 主题绿。
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun HomeFloatingCluster(
     vm: EditorViewModel,
@@ -394,8 +418,9 @@ private fun HomeFloatingCluster(
     val recipe = vm.smartRecipe?.name ?: vm.smartStyle.title
     val recipeState = when {
         vm.smartImportRunning -> "准备 ${vm.smartImportCompleted}/${vm.smartImportTotal} 张照片"
-        vm.smartAutoEnabled -> "导入后逐张分析，自动选片与调色"
-        else -> "自动处理已关闭，可手动应用"
+        vm.smartAutoEnabled -> "自动分析配光与调色"
+        // 三个分支都控制在 9 字上下（≈95dp），否则 126dp 文字区放不下要被截断。
+        else -> "已关闭，可手动应用"
     }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -414,24 +439,35 @@ private fun HomeFloatingCluster(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
+            // 两颗胶囊的宽度都是「内容 + 左右各 14dp」算出来的死宽，不随文字变：
+            // 智能配方框 = 14 + 21(调色板) + 8 + 124(文字区) + 14 = 181dp；导入|拍摄簇 = 14+23+14 +1+ 14+23+14 = 103dp。
+            // 上一版把智能配方框锁在 215dp（文字区 158dp），那是照旧小字「导入后逐张分析，自动选片与调色」（15 字 ≈ 155dp）量的；
+            // 小字缩到 9 字（≈94dp）以后，第一行「智能配方 · 电影浓郁」实测只有 117dp，右边空出 41dp，看着很不协调。
+            // 现在文字区 124dp：内置四档（自然耐看 / 电影浓郁 / 轻柔复古 / 我的配方）都能整行显示完，左右留白都是 14dp；
+            // 自定义长名超过 124dp 时才封顶，第一行走跑马灯，右侧导入|拍摄簇照旧不受挤压。
+            Surface(modifier = Modifier.width(RecipeChipWidth),
+                shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
                 contentColor = Color.White, tonalElevation = 0.dp, shadowElevation = 4.dp) {
                 HomeClusterHalf(enabled = enabled, green = green, height = null, onClick = onSmart,
                     description = "智能配方 $recipe") { pressed ->
                     val fg = if (pressed) green else Color.White
                     Icon(Icons.Rounded.Palette, null, Modifier.size(21.dp), tint = fg)
                     Spacer(Modifier.width(8.dp))
-                    Column(Modifier.widthIn(max = 186.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.width(RecipeTextWidth), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        // 配方名全称可能超过框体：超出的部分循环滚动显示（不超出就不动）。
                         Text("智能配方 · $recipe", fontSize = 12.sp, lineHeight = 15.sp,
-                            fontWeight = FontWeight.Medium, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, color = fg)
+                            fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                            overflow = TextOverflow.Clip, color = fg,
+                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE))
                         Text(recipeState, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = if (pressed) green.copy(alpha = .85f) else Color.White.copy(alpha = .85f))
                     }
                 }
             }
-            Surface(shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
+            // requiredWidth：空间不够时也让导入|拍摄簇保持原宽，收缩的是左边那颗。
+            Surface(modifier = Modifier.requiredWidth(QuickActionWidth),
+                shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
                 contentColor = Color.White, tonalElevation = 0.dp, shadowElevation = 4.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     HomeFabHalf(Icons.Rounded.AddPhotoAlternate, "导入照片", enabled, green, onImport)
@@ -442,6 +478,16 @@ private fun HomeFloatingCluster(
         }
     }
 }
+
+/**
+ * 首页悬浮簇的固定宽度（真机 1080×2374、密度 3.0，屏宽 360dp，左右页边距各 14dp 实测得出）。
+ * 智能配方框 181dp = 14 + 21(调色板) + 8 + 124(文字区) + 14；文字区 124dp 是按
+ * 「智能配方 · 电影浓郁」实测 117dp 留 7dp 余量定的，内置四档名字都能整行显示。
+ * 导入|拍摄簇 103dp = 14+23+14 + 1(分隔线) + 14+23+14，两颗都是死宽，配方名再长也挤不到它。
+ */
+private val RecipeChipWidth = 181.dp
+private val RecipeTextWidth = 124.dp
+private val QuickActionWidth = 103.dp
 
 /** 悬浮簇里可按下的一块：按下翻白底，松开回半透明主题绿。 */
 @Composable
@@ -699,4 +745,14 @@ private fun HomeWaterfallTile(photo: SavedPhoto, bitmap: Bitmap?, selected: Bool
             }
         }
     }
+}
+
+/** 相机品牌菜单项：未开发的品牌灰掉、点不动。 */
+@Composable
+private fun CameraBrandItem(label: String, enabled: Boolean) {
+    DropdownMenuItem(
+        text = { Text(label, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)) },
+        onClick = {},
+        enabled = enabled,
+    )
 }

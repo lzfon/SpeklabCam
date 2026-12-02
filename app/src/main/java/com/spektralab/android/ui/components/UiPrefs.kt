@@ -13,6 +13,7 @@ object UiPrefs {
     private const val KEY_WORKBENCH_AUTO_HIDE = "workbench_auto_hide"
     private const val KEY_WORKBENCH_HIDE_SECONDS = "workbench_hide_seconds"
     private const val KEY_HOME_VIEW = "home_view_mode"
+    private const val KEY_SKIP_GALLERY_DELETE_PROMPT = "skip_gallery_delete_prompt"
     private const val HOME_PREVIEW = "preview"
     private const val HOME_GRID = "grid"
     /** 出厂默认改过一次（工作台不再自动收起），用这个号决定要不要把老设备的存档对齐到新一套默认。 */
@@ -36,6 +37,13 @@ object UiPrefs {
     var homeViewMode by mutableStateOf(HOME_PREVIEW)
         private set
 
+    /**
+     * 图库「从手机相册删除」的 App 内二次确认是否跳过。默认不跳。
+     * 只影响我们自己那个框；Android 11+ 系统自己的删除授权框仍然每次会弹。
+     */
+    var skipGalleryDeletePrompt by mutableStateOf(false)
+        private set
+
     /** 首页预览区走的是不是图库宫格。 */
     val homeShowLibraryGrid: Boolean get() = homeViewMode == HOME_GRID
 
@@ -55,6 +63,12 @@ object UiPrefs {
         workbenchAutoHide = p.getBoolean(KEY_WORKBENCH_AUTO_HIDE, false)
         workbenchHideSeconds = p.getInt(KEY_WORKBENCH_HIDE_SECONDS, 3).coerceIn(3, 10)
         homeViewMode = normalizeHomeView(p.getString(KEY_HOME_VIEW, HOME_PREVIEW))
+        skipGalleryDeletePrompt = p.getBoolean(KEY_SKIP_GALLERY_DELETE_PROMPT, false)
+    }
+
+    fun updateSkipGalleryDeletePrompt(value: Boolean) {
+        skipGalleryDeletePrompt = value
+        prefs?.edit()?.putBoolean(KEY_SKIP_GALLERY_DELETE_PROMPT, value)?.apply()
     }
 
     fun updateHistogramVisible(value: Boolean) {

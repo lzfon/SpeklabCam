@@ -28,6 +28,7 @@ import com.spektralab.android.core.model.SavedEditSession
 import com.spektralab.android.R
 import com.spektralab.android.core.model.ExportOptions
 import com.spektralab.android.core.model.EditorParams
+import com.spektralab.android.core.model.MediaSourceUri
 import com.spektralab.android.core.model.ExportRecipe
 import com.spektralab.android.data.cache.EffectThumbnailStore
 import com.spektralab.android.data.cache.ExportRenderCache
@@ -211,7 +212,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val app get() = getApplication<Application>()
 
-    internal val savedPhotos by lazy { com.spektralab.android.feature.gallery.SavedPhotosController(app, viewModelScope) }
+    internal val savedPhotos by lazy {
+        // 图库「相册删除」真删成功后，把这几张从工作台里摘掉，不留指向已删文件的空位。
+        com.spektralab.android.feature.gallery.SavedPhotosController(app, viewModelScope,
+            onGalleryDeleted = ::markSourcesDeleted)
+    }
     internal val lightTableProjects by lazy { com.spektralab.android.feature.lighttable.LightTableProjectsController(app, viewModelScope) }
     internal val tableOutput by lazy { com.spektralab.android.feature.lighttable.TableOutputController(app, viewModelScope) }
     internal fun prepareVersionBoundary() {
@@ -229,8 +234,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     internal fun restoreWorkbench(session: SavedEditSession) {
         if (busy || isExporting || isBatchExporting || isApplyingEdits || session.photos.isEmpty()) return
         saveCurrentSidecar()
-        photos = session.photos.map(Uri::parse)
-        currentIndex = session.photos.indexOf(session.current).coerceAtLeast(0)
+        val restored = session.photos.map(Uri::parse).filterNot { it in deadSources }
+        if (restored.isEmpty()) {
+            // 整条工作台的原图都不在了：状态必须彻底复位，不能留着旧的 currentIndex / hasPhoto。
+            photos = emptyList(); currentIndex = 0; clearPhotoState(); persistWorkbench(); return
+        }
+        photos = restored
+        val wanted = session.current?.let(Uri::parse)
+        currentIndex = restored.indexOf(wanted).coerceAtLeast(0)
         batchExportSelection = session.selected.mapTo(linkedSetOf(), Uri::parse)
         retainThumbnailRequests(photos.toSet())
         thumbnails = thumbnails.filterKeys { it in photos }
@@ -296,45 +307,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     var hasPhoto by mutableStateOf(false)
         private set
     var isCropping by mutableStateOf(false)
-    // 成片裁切：在显影/调色/片边都完成后的成片上再裁一道，独立于源图裁剪。
-    var croppingFinished by mutableStateOf(false)
-        private set
     var cropWorkspaceBitmap by mutableStateOf<Bitmap?>(null)
         private set
-    private var finishedCropStart = com.spektralab.android.core.geometry.FinishedCrop.FULL
-    val cropSelection: FloatArray get() = if (croppingFinished) params.finishedCrop.let {
-        floatArrayOf(it.x, it.y, it.width, it.height)
-    } else floatArrayOf(params.cropX, params.cropY, params.cropW, params.cropH)
+    // 「成片裁切」入口已并入源图裁剪（见 EditorParams.baseJson 与 beginCrop）：
+    // params.finishedCrop 只作为历史兼容字段保留——旧存档带着它时照旧生效，界面不再写它。
+    val cropSelection: FloatArray get() = floatArrayOf(params.cropX, params.cropY, params.cropW, params.cropH)
 
     fun updateCropSelection(x: Float, y: Float, w: Float, h: Float) {
-        if (croppingFinished) params.finishedCrop = com.spektralab.android.core.geometry.FinishedCrop(x, y, w, h)
-        else { params.cropX = x; params.cropY = y; params.cropW = w; params.cropH = h }
+        params.cropX = x; params.cropY = y; params.cropW = w; params.cropH = h
         if (cropAspect == "原始") cropAspect = "自定义"
-    }
-
-    // 进入成片裁切：先把当前成片（不含已有成片裁切）转成位图作为裁剪底图。
-    fun beginFinishedCrop() {
-        if (busy || isExporting || isBatchExporting || isCropping || isApplyingEdits) return
-        val result = lastResult ?: return
-        val edit = params.copy().apply { finishedCrop = com.spektralab.android.core.geometry.FinishedCrop.FULL }
-        val photo = photoGeneration
-        val revision = renderGeneration
-        busy = true
-        viewModelScope.launch {
-            var bitmap: Bitmap? = null
-            try {
-                bitmap = withContext(Dispatchers.Default) { convertToBitmap(result, edit, resultColorSpace) }
-                if (photo != photoGeneration || revision != renderGeneration) return@launch
-                cropWorkspaceBitmap = bitmap; bitmap = null
-                finishedCropStart = params.finishedCrop
-                croppingFinished = true; cropAspect = "自定义"; isCropping = true
-            } catch (error: Exception) {
-                fail("成片裁切预览失败：${error.message.orEmpty()}")
-            } finally {
-                bitmap?.recycle()
-                if (photo == photoGeneration) busy = false
-            }
-        }
     }
 
     private fun releaseCropBitmap() {
@@ -619,6 +600,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             msg.contains("RAW open: Unsupported file format or not RAW file") ->
                 "无法打开这张 RAW：文件格式不受支持，或拍摄后文件还没写完。原文件没有改动，稍后在相册里重新导入即可。"
             msg.contains("RAW open:") -> "无法打开这张 RAW（${msg.substringAfter("RAW open:").trim()}）。原文件没有改动。"
+            // 原图不在了（相册里被删 / 被别的应用整理走）：讲清后果，别甩一串异常名。
+            msg.contains("FileNotFoundException") || msg.contains("No item at ") ->
+                "这张原图已经不在手机相册里了，可能被删除或在别处整理过。已保存的调整仍留着；这一格可以从工作台移除，要接着修请重新选一张。"
             else -> msg
         }
         append(msg)
@@ -1007,9 +991,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Enter the dedicated crop workspace and remember the pre-edit frame. */
     fun beginCrop() {
         if (isApplyingEdits) return
-        if (busy || isExporting || isBatchExporting || isCropping || sourceBitmap == null ||
-            (params.overscanActive && !params.filmOff)) return
-        croppingFinished = false
+        if (busy || isExporting || isBatchExporting || isCropping || sourceBitmap == null) return
         // 裁剪底图先按当前透视校正一遍，所见即所得。
         cropWorkspaceBitmap = com.spektralab.android.core.geometry.Perspective.preview(checkNotNull(sourceBitmap),
             params.perspectiveVertical, params.perspectiveHorizontal)
@@ -1019,11 +1001,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Discard the current crop gesture and restore the frame on entry. */
     fun cancelCrop() {
-        if (croppingFinished) {
-            params.finishedCrop = finishedCropStart
-            croppingFinished = false; isCropping = false; releaseCropBitmap()
-            return
-        }
         val start = cropEditStart
         if (start != null && start.size == 4) {
             params.cropX = start[0]; params.cropY = start[1]
@@ -1036,10 +1013,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resetCropSelection() {
-        if (croppingFinished) {
-            params.finishedCrop = com.spektralab.android.core.geometry.FinishedCrop.FULL
-            cropAspect = "自定义"; return
-        }
         params.cropX = 0f; params.cropY = 0f; params.cropW = 1f; params.cropH = 1f
         cropAspect = "原始"
     }
@@ -1047,10 +1020,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Commit the crop overlay as a bounded geometry edit and re-render it. */
     fun finishCrop() {
         if (!isCropping) return
-        if (croppingFinished) {
-            isCropping = false; croppingFinished = false; releaseCropBitmap()
-            scheduleGrade(); return
-        }
         releaseCropBitmap()
         // Match the overlay's 2% minimum; a second 10% clamp changed valid selections.
         params.cropW = params.cropW.coerceIn(0.02f, 1f)
@@ -1058,7 +1027,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         params.cropX = params.cropX.coerceIn(0f, 1f - params.cropW)
         params.cropY = params.cropY.coerceIn(0f, 1f - params.cropH)
         isCropping = false
-        croppingFinished = false
         cropEditStart = null
         scheduleRender()
     }
@@ -1086,11 +1054,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    // 把渲染结果（rgba16）过一遍 Layer 2 调色，转成显示用 Bitmap。
-    private fun convertToBitmap(result: SpkResult, editParams: EditorParams = params, colorSpace: String = "sRGB"): Bitmap {
-        return convertPreview(result, editParams, colorSpace).first
-    }
-
+    // 把渲染结果（rgba16）过一遍 Layer 2 调色，转成显示用 Bitmap / 直方图。
     private fun convertPreview(result: SpkResult, editParams: EditorParams, colorSpace: String, checkCancelled: () -> Unit = {}): Pair<Bitmap, Histogram> {
         return if (editParams.finishedCrop.isFull) ColorPipeline.applyGradeToBitmap(result.rgba16, result.width, result.height,
             grade(editParams), colorSpace, checkCancelled)
@@ -2522,7 +2486,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun clearPhotoState() {
         releaseCropBitmap()
-        croppingFinished = false
         sceneCurveStart = null
         sceneCurveStartUnreadable = null
         paramsUri = null
@@ -2562,6 +2525,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openPhoto(uri: Uri) {
+        // 刚被相册真删掉的原图不再尝试打开：直接把它从工作台上摘掉。
+        if (uri in deadSources) { flushDeadSources(); return }
         if (isApplyingEdits) return
         if (isExporting || isBatchExporting) return
         val photo = invalidatePhotoWork()
@@ -2645,7 +2610,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     busy = false
                 }
             } catch (ex: Exception) {
-                if (photo == photoGeneration) { fail("${ex::class.simpleName}: ${ex.message}"); busy = false }
+                if (photo == photoGeneration) {
+                    // 读不出原图 = 文件已经没了，顺手摘掉这一格，别留个打不开的位置。
+                    if (ex is java.io.FileNotFoundException || ex.cause is java.io.FileNotFoundException) {
+                        deadSources += uri
+                        flushDeadSources()
+                    }
+                    fail("${ex::class.simpleName}: ${ex.message}"); busy = false
+                }
             }
         }
     }
@@ -2764,12 +2736,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (uris.isEmpty() || busy || isApplyingEdits || isExporting || isBatchExporting) return
         viewModelScope.launch {
             try {
+                // 系统选择器里的「空位」（索引还挂着、原图已删）当场拦下，别让它混进图库和工作台。
+                val (usable, dead) = withContext(Dispatchers.IO) { uris.partition { MediaSourceUri.pickerSlotIsLive(app, it) } }
+                if (usable.isEmpty()) {
+                    fail("这 " + dead.size + " 张在手机相册里已经不存在了：那是系统照片选择器留下的空位，原图早已被删，没有可导入的图。")
+                    return@launch
+                }
                 withContext(Dispatchers.IO) {
                     // 刚导入时选择器授权还在，先把原片位置存下来（导出时多半已经读不到了）。
-                    uris.forEach { uri -> captureGeo(uri) }
-                    EditStore.restoreImportedPhotos(app, uris)
+                    usable.forEach { uri -> captureGeo(uri) }
+                    EditStore.restoreImportedPhotos(app, usable)
                 }
-                if (addToSession) addPhotos(uris, openSelected = true) else openPhotos(uris)
+                // 重新导入说明原片又回来了：从「已删」名单里摘掉，否则这张永远打不开。
+                deadSources.removeAll(usable.toSet())
+                if (addToSession) addPhotos(usable, openSelected = true) else openPhotos(usable)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { fail(app.getString(com.spektralab.android.R.string.photos_import_restore_error)) }
         }
@@ -2863,7 +2843,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removeCurrentPhoto() {
-        if (busy || isExporting || isBatchExporting || currentIndex !in photos.indices) return
+        if (isExporting || isBatchExporting || isApplyingEdits || currentIndex !in photos.indices) return
         saveCurrentSidecar()
         invalidatePhotoWork()
         val removed = photos[currentIndex]
@@ -2887,9 +2867,45 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         persistWorkbench()
     }
 
+    /** 已被相册真删掉的原图：工作台上对应格子必须摘掉，也不再尝试打开。 */
+    private val deadSources = mutableSetOf<Uri>()
+
+    /**
+     * 图库「相册删除」真删成功后由 SavedPhotosController 回调。
+     * 原来这里是 forEach { if (it in photos) removePhotoFromSession(it) }，
+     * 而 removePhotoFromSession 一遇 busy 就 return——删除时编辑器多半还在跑，
+     * 格子就留下了：点它报一串 FileNotFoundException，能不能复全看那一刻忙不忙。
+     * 现在就地摘除，只有导出 / 批量应用进行中才延后重试。
+     */
+    internal fun markSourcesDeleted(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        deadSources += uris
+        flushDeadSources()
+        viewModelScope.launch {
+            var waited = 0
+            while (waited < 100 && (isExporting || isBatchExporting || isApplyingEdits)) { delay(100); waited++ }
+            flushDeadSources()
+        }
+    }
+
+    /** 把工作台里指向已删原图的格子逐格摘掉（最多 64 格，防意外死循环）。 */
+    private fun flushDeadSources() {
+        if (deadSources.isEmpty()) return
+        if (isExporting || isBatchExporting || isApplyingEdits) return
+        var guard = 0
+        while (guard < 64) {
+            guard++
+            val dead = photos.indexOfFirst { it in deadSources }
+            if (dead < 0) break
+            removePhotoFromSession(photos[dead])
+        }
+        android.util.Log.i("SpekDelete", "工作台摘完剩 " + photos.size + " 张，死链标记 " + deadSources.size)
+    }
+
     /** Remove a photo from the temporary edit session without touching its source file. */
     fun removePhotoFromSession(uri: Uri) {
-        if (busy || isExporting || isBatchExporting) return
+        // 只挡导出与批量应用：「正在加载」不该成为摘不掉格子的理由（加载任务自己会被作废）。
+        if (isExporting || isBatchExporting || isApplyingEdits) return
         val index = photos.indexOf(uri)
         if (index < 0) return
         if (index == currentIndex) {
@@ -2905,7 +2921,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         batchExportSelection = batchExportSelection - uri
         if (index < currentIndex) currentIndex -= 1
         persistWorkbench()
-        toast("已从当前展厅移除；原始照片未删除")
     }
 
     // 切换前把当前照片的编辑落盘（避免 120ms 去抖未到就切换而丢编辑）。
@@ -3207,7 +3222,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // 软打样：按导出尺寸/色彩空间重渲染并显示，不保存文件。
-    fun softProof() {        val outputCs = if (exportFormat == "TIFF") exportColorSpace else "sRGB"
+    fun softProof() {
+        val outputCs = if (exportFormat == "TIFF") exportColorSpace else "sRGB"
         val previewLongEdge = if (exportRes <= 0) 3400 else exportRes.coerceAtMost(3400)
         runExportAction("软打样", previewLongEdge, outputCs) { e, editParams, photo, revision, _ ->
             val result = withContext(engineDispatcher) { e.render("full") }

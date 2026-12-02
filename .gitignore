@@ -22,3 +22,6 @@ keystore.properties
 *.jks
 *.keystore
 *.p12
+
+# 打包辅助目录（源文件副本与 patch.zip，非发布物）
+_nikonpatch/

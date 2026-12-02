@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.spektralab.android.R
 import com.spektralab.android.ui.theme.TheiaShapes
 import androidx.compose.foundation.layout.*
@@ -40,8 +41,6 @@ internal fun AdjustmentWorkspace(
     canReset: Boolean = false,
     onCrop: () -> Unit = {},
     canCrop: Boolean = false,
-    onFinishedCrop: () -> Unit = {},
-    canFinishedCrop: Boolean = false,
     canUndo: Boolean = false,
     canRedo: Boolean = false,
     onUndo: () -> Unit = {},
@@ -92,30 +91,38 @@ internal fun AdjustmentWorkspace(
                     // 单行控制条：左（工作台 · 工具菜单）居中拖动条 右（撤销 · 重做 · 导出）。
                     // 三组各自相对整行中线对齐，保证图标/文字落在同一条水平线上。
                     Box(Modifier.fillMaxWidth().height(handleHeight).padding(horizontal = 8.dp)) {
-                        Row(Modifier.align(Alignment.CenterStart),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        // 左右两组按钮的层级仍高于中间的拖动把手（把手命中框已收到 52dp，见下）。
+                        // 左组三颗：工作台（胶片图标+箭头 49dp 胶囊）、工具箱 38、拍摄 38，间隔 10dp，合计 145dp；
+                        // 右组：撤销 36、重做 36、导出胶囊≈65dp，间隔 4dp，合计≈145dp。
+                        // 两组同宽 ⇒ 中间空档（153..207）正好以屏幕中线为中心对称，把手横线落在正中。
+                        Row(Modifier.align(Alignment.CenterStart).zIndex(1f),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            // 工作台按钮：文字 + 箭头。收起时是「上箭头」（点它把工作台拉上来），
-                            // 弹出时是「下箭头」（点它收下去）。参数栏整体的隐藏仍由一级菜单负责。
+                            // 工作台按钮：原来「工作台」三个字 + 箭头，占掉 70dp 让左半边显得很挤；
+                            // 现在换成一颗横放胶片条图标（同工具箱、拍摄的 Lucide 线框语言），只留箭头表意弹出/收起。
+                            // 收起时是「上箭头」（点它把工作台拉上来），弹出时是「下箭头」（点它收下去）。
+                            // 参数栏整体的隐藏仍由一级菜单负责。
                             Row(
-                                Modifier.clip(RoundedCornerShape(10.dp))
+                                Modifier.height(38.dp).clip(RoundedCornerShape(percent = 50))
                                     .clickable(role = Role.Button, onClick = onWorkbenchToggle)
                                     .semantics {
                                         contentDescription =
                                             if (workbenchOpen) "收起工作台" else "弹出工作台"
                                     }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    .padding(horizontal = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(1.dp),
                             ) {
-                                Text("工作台", fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1,
-                                    color = MaterialTheme.colorScheme.primary)
+                                Icon(painterResource(R.drawable.ic_spk_workbench), null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.primary)
                                 Icon(if (workbenchOpen) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
                                     null, tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp))
+                                    modifier = Modifier.size(18.dp))
                             }
                             // 工具菜单：重置、裁剪、编辑配方、复制配方收到一个入口里。
                             Box {
-                                IconButton(onClick = { toolMenuOpen = true }, modifier = Modifier.size(34.dp)
+                                IconButton(onClick = { toolMenuOpen = true }, modifier = Modifier.size(38.dp)
                                     .semantics { contentDescription = "打开工具菜单" }) {
                                     Icon(painterResource(R.drawable.ic_spk_toolbox), null,
                                         modifier = Modifier.size(20.dp),
@@ -131,13 +138,6 @@ internal fun AdjustmentWorkspace(
                                         onClick = { toolMenuOpen = false; onCrop() }, enabled = canCrop)
                                     DropdownMenuItem(
                                         text = { Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(painterResource(R.drawable.ic_spk_scissors), null, Modifier.size(18.dp),
-                                                tint = MaterialTheme.colorScheme.onSurface)
-                                            Spacer(Modifier.width(10.dp)); Text("成片裁切")
-                                        } },
-                                        onClick = { toolMenuOpen = false; onFinishedCrop() }, enabled = canFinishedCrop)
-                                    DropdownMenuItem(
-                                        text = { Row(verticalAlignment = Alignment.CenterVertically) {
                                             Icon(painterResource(R.drawable.ic_spk_reset), null, Modifier.size(18.dp),
                                                 tint = MaterialTheme.colorScheme.onSurface)
                                             Spacer(Modifier.width(10.dp)); Text("重置")
@@ -151,13 +151,18 @@ internal fun AdjustmentWorkspace(
                                         onClick = { toolMenuOpen = false; onCopyRecipe() }, enabled = canTransfer)
                                 }
                             }
-                            IconButton(onClick = onCapture, modifier = Modifier.size(34.dp)
+                            // 拍摄：入口与侧栏同一颗线框相机图标；热区 40dp（34dp 时指尖常落在
+                            // 图标外的把手命中框上，这就是「总是点不到」的直接原因）。
+                            IconButton(onClick = onCapture, modifier = Modifier.size(38.dp)
                                 .semantics { contentDescription = "拍摄" }) {
-                                Icon(painterResource(R.drawable.ic_spk_tab_capture), null,
+                                Icon(painterResource(R.drawable.ic_spk_capture), null,
                                     modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
-                        Box(Modifier.align(Alignment.Center).width(92.dp).fillMaxHeight()
+                        // 把手命中框从 68dp 再收到 52dp：可见横线仍是 22dp 宽居中，位置不变。
+                        // 52dp 正好落在左组（到 150dp）与右组（从 206dp 起）之间那段空档里，
+                        // 既不压任何按钮，也让中间空隙对称地分在横线左右。
+                        Box(Modifier.align(Alignment.Center).width(52.dp).fillMaxHeight()
                             .draggable(dragState, Orientation.Vertical)
                             .semantics {
                                 contentDescription = "调整预览大小"
@@ -168,12 +173,12 @@ internal fun AdjustmentWorkspace(
                                     true
                                 }
                             }, contentAlignment = Alignment.Center) {
-                            // 把手横线缩短到原来一半，拖动热区仍是 92dp 宽。
+                            // 可见横线保持 22dp 宽居中，位置与以前一致。
                             Box(Modifier.size(22.dp, 4.dp).background(MaterialTheme.colorScheme.outline,
                                 RoundedCornerShape(2.dp)))
                         }
-                        Row(Modifier.align(Alignment.CenterEnd),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        Row(Modifier.align(Alignment.CenterEnd).zIndex(1f),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             ControlButton("撤销上一步", canUndo, onUndo) { tint ->
                                 Icon(painterResource(R.drawable.ic_darkroom_undo_2), null, Modifier.size(20.dp), tint = tint)
@@ -181,7 +186,10 @@ internal fun AdjustmentWorkspace(
                             ControlButton("重做下一步", canRedo, onRedo) { tint ->
                                 Icon(painterResource(R.drawable.ic_darkroom_redo_2), null, Modifier.size(20.dp), tint = tint)
                             }
-                            Row(Modifier.height(36.dp).clickable(role = Role.Button, onClick = onExport)
+                            // 导出：这颗原来是整条矩形按下阴影（clickable 之前没有 clip，水波纹按组件外框画），
+                            // 和旁边几颗圆/胶囊热区不搭。clip 放在 clickable 之前，按下热区就跟着变成胶囊。
+                            Row(Modifier.height(36.dp).clip(RoundedCornerShape(percent = 50))
+                                .clickable(role = Role.Button, onClick = onExport)
                                 .padding(horizontal = 6.dp)
                                 .semantics { contentDescription = "打开导出菜单" },
                                 verticalAlignment = Alignment.CenterVertically,

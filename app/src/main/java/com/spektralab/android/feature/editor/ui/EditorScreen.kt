@@ -311,8 +311,8 @@ internal fun EditorScreen(
                         onDone = { selectedTab = EditorTab.Adjust; showAllShootControls = false },
                         onExport = { openExportMenu() },
                         onReset = vm::resetAll, canReset = vm.hasPhoto,
-                        onCrop = { vm.beginCrop() }, canCrop = vm.hasPhoto && (!vm.params.overscanActive || vm.params.filmOff),
-                        onFinishedCrop = { vm.beginFinishedCrop() }, canFinishedCrop = vm.hasPhoto,
+                        // 裁剪不再被片边防着：片边开着时裁剪照样可用，成片在框内按门径取用。
+                        onCrop = { vm.beginCrop() }, canCrop = vm.hasPhoto,
                         canUndo = vm.canUndo, canRedo = vm.canRedo,
                         onUndo = vm::undo, onRedo = vm::redo,
                         onEditRecipe = { editToolsMode = "presets" },

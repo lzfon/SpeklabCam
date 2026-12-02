@@ -3,7 +3,7 @@ package com.spektralab.android
 import androidx.annotation.DrawableRes
 
 /** Keep enum class identities stable for existing Compose saved navigation state. */
-internal enum class AppRoute { Home, Editor, FilmStocks, About, ViewingStand, SavedPhotos, ExportTasks, Settings }
+internal enum class AppRoute { Home, Editor, FilmStocks, About, ViewingStand, SavedPhotos, ExportTasks, Settings, CameraLink }
 
 /** 底栏图标全部使用本项目自绘的矢量图形（ic_spk_tab_*），不依赖第三方图标库素材。 */
 internal enum class EditorTab(val label: String, @DrawableRes val icon: Int) {

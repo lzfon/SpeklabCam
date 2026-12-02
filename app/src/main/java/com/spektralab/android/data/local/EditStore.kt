@@ -139,9 +139,19 @@ object EditStore {
     @Synchronized
     internal fun selectablePhotos(context: Context, filter: com.spektralab.android.core.model.PhotoLibraryFilter) =
         checked { repository(context).selectable(filter) }
+    /**
+     * 按源 uri 重新读出当前记录再隐藏。勾选快照里的 revision 会被自动保存顶掉，
+     * 直接拿快照去 hide 会整笔失败——原来删除后的图库同步就是这么被吞掉的。
+     */
     @Synchronized
-    internal fun hidePhotos(context: Context, expected: List<com.spektralab.android.data.library.SavedPhoto>) =
-        checked { repository(context).hide(expected) }
+    internal fun hidePhotosByUri(context: Context, uris: List<String>) = checked {
+        val repo = repository(context)
+        val fresh = uris.mapNotNull { uri -> runCatching { repo.findByUri(Uri.parse(uri)) }.getOrNull() }
+        val visible = repo.visibleForHiding(fresh)
+        if (visible.isNotEmpty()) repo.hide(visible)
+        visible.size
+    }
+
     @Synchronized
     internal fun addPhotosToAlbum(context: Context, assetIds: List<String>, albumId: String) =
         checked { repository(context).organization.addToAlbum(assetIds, albumId) }

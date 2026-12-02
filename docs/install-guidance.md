@@ -17,19 +17,24 @@
 
 ## 二、本项目可以当场验证的硬事实
 
-1. **没有网络权限**，也没有广告 SDK 与统计 SDK：
+1. **网络权限只有一条用途：连相机**。自 1.2.0 起支持相机联机（PTP/IP），因此新增
+   `INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_STATE` / `CHANGE_NETWORK_STATE`
+   与 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`；除此之外仍**不含广告 SDK 与统计 SDK**，也没有任何上传代码。
    ```
-   aapt2 dump badging speklabcam-1.1.0-arm64-release-signed.apk | findstr uses-permission
+   aapt2 dump badging speklabcam-1.2.0-arm64-release-signed.apk | findstr uses-permission
    ```
-   只会看到 `READ_MEDIA_IMAGES`、`READ_EXTERNAL_STORAGE(≤32)`、`ACCESS_MEDIA_LOCATION`、
-   `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `FOREGROUND_SERVICE_MEDIA_PROCESSING`、`WAKE_LOCK`。
-   前两条用于读相册，第三条只在"导出成片带 GPS"时使用，后面几条只是让批量导出在后台不被系统杀掉。
+   完整清单是：`READ_MEDIA_IMAGES`、`READ_EXTERNAL_STORAGE(≤32)`、`ACCESS_MEDIA_LOCATION`、
+   `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `FOREGROUND_SERVICE_MEDIA_PROCESSING`、`WAKE_LOCK`、
+   以及上面那六条联机相关权限。读相册、导出带 GPS、批量导出与联机后台常驻各对应一条，没有多余申请。
+   全仓库唯一的 socket 调用在 `NikonPtpClient.kt`（`command.connect` / `events.connect`），目的地址是
+   相机热点默认 `192.168.1.1`，或同网段手填地址），端口是尼康 PTP/IP 的 15740；
+   源码里没有 HTTP 客户端、没有上传接口、没有任何第三方网络库依赖。
    另外构建工具会自动补一条应用自有的 `com.spektralabcam.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`
    （只在本应用内部收发广播用，不是系统能力，也不增加任何权限面）。
 2. **源码可复现**：仓库 tag 与该 APK 是同一次构建，按 README「从源码构建」自己编译即可得到等价产物。
 3. **签名固定**：所有正式发布版用同一把密钥。
    ```
-   apksigner verify --print-certs speklabcam-1.1.0-arm64-release-signed.apk
+   apksigner verify --print-certs speklabcam-1.2.0-arm64-release-signed.apk
    ```
    证书 SHA-256 应为
    `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`
@@ -37,7 +42,7 @@
 4. **哈希可比对**：每个 Release 都会写该 APK 的 SHA-256。
    - Windows：`certutil -hashfile 文件名.apk SHA256`
    - macOS / Linux：`shasum -a 256 文件名.apk`
-5. **不联网就无从上传**：照片不会离开手机，只有你主动从相册选择时才读取本机媒体。
+5. **没有上传通道**：照片不会离开手机，只有你主动从相册选择时才读取本机媒体；联机时手机与相机之间是局域网内的 PTP/IP 会话，不经过任何服务器，也不走移动数据。
 
 ## 三、发布方（作者）固定要做的六件事
 
@@ -67,7 +72,7 @@
 ## 五、被报毒 / 被拦时怎么申诉
 
 1. **先定位是谁报的**：把 APK 上传 VirusTotal，记下标红的引擎名与报告链接。VirusTotal 只聚合结果，**不能替厂商删除检测**，必须逐家找引擎。
-2. **逐家提交误报**（附 APK、报毒截图、包名 `com.spektralabcam.android`、版本 `1.1.0 / versionCode 1003`、SHA-256、源码地址，以及"无网络权限、无广告 SDK、离线处理"三条事实）：
+2. **逐家提交误报**（附 APK、报毒截图、包名 `com.spektralabcam.android`、版本 `1.2.0 / versionCode 1004`、SHA-256、源码地址，以及"网络权限仅用于相机联机、无广告 SDK、离线处理"三条事实）：
 
    | 引擎 / 安全中心 | 渠道 |
    | --- | --- |
