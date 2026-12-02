@@ -1333,3 +1333,124 @@ multipart 才是可用路径）。
 * 无线点白平衡/点对焦按**当前取景帧像素尺寸**换算，机身若要求传感器坐标会写偏——
   这是没有机身时的保守取法，接上机身必须按自报几何重算。
 * 同步时钟在无线路径固定 `dst=false`，机身若处在夏令时区，写出的时间会差一小时。
+
+## R58（2026-12-02 深夜）佳能线第三轮：C 档界面逐处对齐 N 档，取景几何与图库取数改按上游姿势
+
+### 1. 本轮输入
+
+用户这轮给的是**四张尼康 N 档页面截图**（截图里写「同时回传 RAW（NEF）」，NEF 是尼康 RAW，
+确认参照物是 N 档），并点名：
+
+1. 连拍导出页的**连接、拍摄按钮可以一样设置**；
+2. **取景页取景开关也可以一样**；
+3. **「本次拍摄 / 已经传回」那行字也可以一样**；
+4. **相机图库那个懒加载也可以一样**；
+5. **连拍导出页的「最近几条」框删了**；
+6. 机型口径首次明确：**R6 Mark II / R7 / R8 三台都要能支持**；
+7. **本轮没有佳能机身可测**——所以本轮凡涉协议的说法只到「代码级+装机级」，不写「已验证可用」。
+
+### 2. 界面：同一份像素，不是各抄一份
+
+N 档 `CameraLinkScreen.kt` 里的六个版式件由 `private` 改 `internal`（同包，函数体一字未动）：
+`SectionCard / BottomActionBar / ActionButton / CountLine / HintCard / SwitchRow`。
+C 档直接调它们，两边不会再一改就漂。
+
+`CanonLinkScreen.kt`（1107 → 1481 行）从「外层一个 verticalScroll Column 串所有卡片」
+改成 N 档骨架：**每页自己带滚动内容区 + 页底按钮条**。逐处落点：
+
+| 用户要求 | C 档落点 |
+| --- | --- |
+| 连接/拍摄按钮 | `BottomActionBar` 内 连接 `Modifier.weight(0.5f)` 次要色 + 拍摄 `weight(1f)` 主色，图标 18dp；取景页隐藏连接（与 N 档 `showLink=false` 同一支控件） |
+| 取景开关 | 220dp 画面右下角 42dp 圆角块（`align(BottomEnd).padding(10).size(42).clip(12).background(0x33000000)`，`Videocam`/`VideocamOff` 20dp 白），`enabled = connected && !busy`；**标题行里的开启/关闭按钮撤掉** |
+| 计数行 | 复用 `CountLine(shots, savedTotal, hold=false, held=0)`——13sp 单行、只有数字 `#3ED598` SemiBold，单位与标签保持次要灰 |
+| 图库懒加载 | `LazyColumn`（只组合可见行才会触发按需取图）+ 勾选集按**文件 id** 存（注释写明不能用 remember(files)）+ 新→旧/读取/全选 + 底部整宽「取回选中 N 个」 |
+| 「最近几条」 | 连拍导出页那块卡**删除**；日志只在设置页「联机日志」看 |
+| 四格参数 | 新增 `CellSection`：曝光模式（只读、最前、主题绿）+ 光圈/快门/感光度，档位来自机身自报，没自报的格显示「—」且点不开；断连照样显示这块卡 |
+| 设置页 | 「连接方式」改成 N 档同款可折叠单选（16dp 圆点 + 选中项下方 11sp 说明 + IP/端口输入框）；新增「回传」卡两个 `SwitchRow`（拍完自动回传 / 同时回传 RAW） |
+
+装机后自查发现取景页那排按钮挤掉一个字（「对焦向近/向远」被截成「对焦」），已拆成两行：
+点对焦/点白平衡各占一半，对焦向近/向远单独一行。
+
+另外两处**刻意没跟 N 档抄**：N 档设置页给四个网络入口（相机热点/手机热点/同一局域网/USB），
+C 档只有 USB 与 Wi-Fi 两条真通道（CCAPI 不区分机身热点还是局域网，差别在用户连哪个热点，
+已写进选中项的说明里），凑成四项会变成点了没反应的假选项；N 档空态文案写的是
+「先在「连接导出」把相机连上」，C 档按自己的 tab 实名写成「连拍导出」。
+
+### 3. 协议层：两处是 r57 的真 bug
+
+1. **无线点对焦请求体字段名写错**。重读上游 `CcapiClient.kt` L2071-2097：真机分支用的是
+   `{"positionx","positiony"}`，而 `{"x","y"}` 是**模拟器分支**（L2088-2095，打 `/ccapi/focus/tap`）的字段名。
+   r57 我把模拟器那套写进了真机路径，机身会当无效参数——修掉。
+2. **无线坐标不能按 JPEG 尺寸换算**。上游 `cameraLiveViewPosition`（L4246-4269）取的是
+   `GET flipdetail?kind=both` 回来的**二进制分包**（不是 HTTP multipart）里的 info JSON：
+   每包 7 字节头（`0xFF 0x00` + 1 字节类型 + 4 字节大端长度）+ 数据 + 2 字节 `0xFF 0xFF` 尾，
+   类型 `0x00` 图像 / `0x01` info（解析在 L4183-4241），坐标按 L95-112 的
+   `positionX + floor(n * W)` 并 coerce 进区间。本轮新增 `CcapiFrameGeometry` +
+   `detailedFrameGeometry()` + `cameraPosition()`，`cachedGeometry` 只在开/关取景时清；
+   发指令前先过上游 L2494-2514 的门禁（控制操作 + flipdetail + 取景路子三者齐备），
+   **拿不到几何就明确报缺，不发猜值**。USB 侧本来就按 block `0x0E` 传感器几何（`sensorCoordinates`），未动。
+
+### 4. 图库取数姿势改「按需」
+
+* 缩略图 = 同一条 contents 路径加 `?kind=thumbnail`，上限 8 MiB（`MAX_MEDIA_THUMBNAIL_BYTES`，
+  上游 L1630-1638 / L1799-1846），并且**校验回来的确实是 JPEG（SOI）**，不是就当没取到；
+* 条目大小/时间 = `?kind=info` 的 `filesize` / `lastmodifieddate`（L1774-1796），取失败也写回
+  `exif=「—」`，免得每次滑回来重复发；
+* 排序 = `&order=desc`，机身回 400 就记住 `descendingOrderSupported=false` 并不再重试（L3221-3256）；
+* USB 侧新增 `listHandles(limit, newestFirst)` 只枚举对象号（一次列卡发几百条 0x1008 会拖死连接）、
+  `fileEntry(handle)` 单取信息、`supportsThumbnail()` 按 `0x100A` 自报判定，机身没报就不发注定被拒的命令；
+* 状态层：`FileItem` 加 `thumb`/`exif`，`refreshFiles()` 只列号并带 `loadingFiles` 的 try/finally
+  （先判 connected，否则 guarded 直接 return 会让「读取中…」永不熄灭）、`requestPreview()`、
+  `toggleSort()`、`pullFiles(list)` 批量串行 + 标「已取」、`deleteFile` 本地过滤不重列整轮。
+* 设置页两个开关落到状态：`autoTransfer`（关掉只登记张数、片子留在卡上，拍摄指令照发）、
+  `withRaw`（只约束自动回传那一路，用户在图库点名某一条不拦），都持久化在 `speklab_canon_link`，
+  **不进版本号**（配方与开关不版本化的既定口径）。
+
+### 5. R6 Mark II / R7 / R8 怎么算「支持」
+
+**按机身自报门禁，不写机型 if 表**（机型表是此前已否决的方向）：
+
+* 每个动作发之前先查机身有没有把它报上来——USB 查操作码/事件码属性（含 `0x100A` 缩略图、
+  `0x9157` ClickWB、`0x915B` Touch AF），无线查 discovery 回来的 method+path 清单；
+* 机型能力结论逐行核到上游 `docs/reference-projects.md`：**L62**（ClickWB 证据段）写 libgphoto2 生成的
+  R6、R6 Mark II、R7 三份快照声明 `0x9157`，当前 R6 Mark III 快照没有；**L61**（Touch AF 证据段）写
+  R6 Mark III 快照不声明 `0x915B`，并强调那是实现证据、不等于该机身支持；**L60**（PTP 行为参考段）
+  直接写 R6 Mark III 快照「既不声明 Touch AF，也不声明 Click White Balance」。`docs/android-usb-ptp.md`
+  L53/L54 只给门禁规则
+  （Touch AF 需 `0x915B` + 完整取景与对焦配对，Click WB 需 `0x9157` + 取景在跑 + block `0x0E` 宽高），
+  不含机型结论。R8 在上游没有 pinned 快照，可动面完全靠机身自报；
+* 点对焦另需 `0x915B` + 取景在跑 + block `0x0E` 几何，三者缺一就只报缺、不硬发；
+* 照上游两条规则：只有一个档的可写项不进面板（在提示里说明条数），`0xFFFFFFFF` 哨兵值不作为可写档位。
+
+因此三台的差异不需要在代码里点名：机身报什么就用什么，报不上来的功能在界面上直接不出现。
+
+### 6. 产物与核验
+
+| 项 | 值 |
+| --- | --- |
+| 包名 | `com.spektralabcam.revamp`（测试线） |
+| 版本 | `versionName 1.3.2` / `versionCode 1007` |
+| 产物 | `C:\dev\rel\speklabcam-revamp-1.3.2-arm64-release-signed.apk`，53,435,326 B |
+| SHA-256 | `4E632D121FE56296C813894BC763A5DA4BDAF301AFAAA4DF6DF98FAFF9827493` |
+| 签名证书 | `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`（与 1.3.1 同一把） |
+| ABI / SDK | `arm64-v8a` / min 26 / target 36 |
+| 编译 | `:app:compileDebugKotlin` 首轮报 21 条错，根子是三类：缺 4 个 import（`Offset` / `IntOffset` / `border` / `mutableStateListOf`）、参数设置卡的统计行引用了 `else` 分支里才声明的 `groups`/`single`、以及给已删形参 `savedTotal` 仍在传值；逐条修完后 `BUILD SUCCESSFUL in 55s` |
+| 装机 | `adb connect 192.168.31.131:5555` → `install -r -g` Success；`firstInstallTime=2026-12-02 20:45:54`、`lastUpdateTime=2026-12-02 21:58:47` **两值不等 → 这次是覆盖安装，测试数据保留**（不像 r57 那次是全新安装） |
+| 界面核验 | 冷启动后用 `uiautomator` dump 出的**真实节点中心坐标**点底部页签（不按像素猜），每次点击后核 `mCurrentFocus` 仍是测试包名才继续。终版装机截图覆盖三页：连拍导出=连接状态「未连接」+ 计数行 + 四格 + 左连接右拍摄（「最近几条」已不见）；相机图库=相机存储卡 + 新→旧 / 读取 / 全选 + 空态卡 + 整宽「取回选中」；设置=可折叠「连接方式」单选 + 「回传」两开关 + 参数设置 + 联机日志。取景页的版式（右下角开关、计数行、四格、整宽拍摄）在 1.3.2 前一版构建上已截图确认，最后一版只改了「对焦向近/向远」那一行的排布，**截到一半时手机焦点被别的应用抢走，没有再动设备，这一页的终版截图留到你下次自测时补** |
+
+装机过程中踩到的取图坑值得记一笔：`adb exec-out screencap -p > 本地文件` 在 PowerShell 下会把
+二进制当文本转码，产物不是合法 PNG（头不是 `89 50 4E 47`）；必须 `shell screencap -p /sdcard/x.png`
++ `adb pull` 再校 PNG 头。另外用固定像素点底部 tab 会把点击落到别的前台 App 上（截图变成豆包相机），
+改成先 dump 再按节点 bounds 算中心，并当场核 `mCurrentFocus` 是测试包名才继续。
+
+### 7. 本轮没做、以及必须靠真机身才能验的事
+
+* **本轮无佳能机身**，所以下面这些只到代码级证据：`flipdetail?kind=both` 分包解析能不能在这三台上取到
+  info 包、`&order=desc` 是否被接受、`?kind=thumbnail` 返回的体积与 SOI 校验、discovery 能否命中、
+  `0x100A`/`0x9157`/`0x915B` 三台各自的自报结果。
+* 取景仍只接 multipart + 轮询，**没接 RTP/H.264**（上游实测 R63 回 503，且本机无设备可验）。
+* 相机图库**不做批量删除**：勾选集只服务「取回选中」，删除保留每行单条，避免一次误删整卡。
+* R8 没有上游 pinned 能力快照，其能力面完全依赖机身自报，实测前无法预估它能显示哪几项。
+* C 档与 N 档重叠功能何时折回 main 线出正式 Release 未定（需要一次性 PAT，本机已无 GitHub 写凭据）。
+* 尼康侧遗留不变：正式版 1.2.0 联机未实测、r52 图库懒加载待实机验收、VirusTotal 未复检。
+* 联机页顶部「机身自报名」是否隐掉，这个问题问过四次仍无答复，本轮保持原样。

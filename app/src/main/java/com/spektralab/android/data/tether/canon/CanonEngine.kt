@@ -740,6 +740,28 @@ class CanonEngine(private val onLog: (String) -> Unit) {
         return out
     }
 
+    /**
+     * 只枚举对象号，不逐个取对象信息——图库要像尼康那样滑到哪一行才取哪一行的预览，
+     * 一次列卡就发几百条 0x1008 会把连接拖死。
+     */
+    suspend fun listHandles(limit: Int = FILE_LIMIT, newestFirst: Boolean = true): List<Long> {
+        val s = requireSession()
+        val out = ArrayList<Long>()
+        for (storage in storages()) {
+            val handles = runCatching { s.objectHandles(storage.storageId) }.getOrDefault(emptyList())
+            // 机身给的是按对象号升序的表，新片在尾部；倒序时先取尾部再翻回来
+            out += if (newestFirst) handles.takeLast(limit).reversed() else handles.take(limit)
+        }
+        onLog("卡内对象：枚举 ${out.size} 个")
+        return out
+    }
+
+    /** 单个对象的信息（大小、格式、尺寸），懒加载时按行取。 */
+    suspend fun fileEntry(handle: Long): FileEntry = objectEntry(handle)
+
+    /** 机身是否自报 0x100A 取缩略图；没报就一行预览都不取，界面留空位而不是发一条注定被拒的命令。 */
+    suspend fun supportsThumbnail(): Boolean = requireInfo().supports(PtpOperationCode.GET_THUMB)
+
     private suspend fun objectEntry(handle: Long): FileEntry {
         val info = requireSession().objectInfo(handle)
         return FileEntry(

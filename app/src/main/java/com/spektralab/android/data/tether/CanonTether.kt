@@ -70,7 +70,18 @@ object CanonTether {
         val isText: Boolean,
     )
 
-    data class FileItem(val id: String, val name: String, val sizeText: String, val folder: Boolean)
+    /**
+     * 卡内一条文件。thumb / exif 都是**懒加载**字段：列卡时只拿对象号或路径，
+     * 滑到哪一行才去机身补那一行的预览（与尼康 r52 同一套路子）。
+     */
+    data class FileItem(
+        val id: String,
+        val name: String,
+        val sizeText: String,
+        val folder: Boolean,
+        val thumb: ByteArray? = null,
+        val exif: String? = null,
+    )
 
     data class FeatureItem(val label: String, val present: Boolean)
 
@@ -140,6 +151,17 @@ object CanonTether {
     private val _files = MutableStateFlow<List<FileItem>>(emptyList())
     val files: StateFlow<List<FileItem>> = _files.asStateFlow()
 
+    private val _loadingFiles = MutableStateFlow(false)
+    val loadingFiles: StateFlow<Boolean> = _loadingFiles.asStateFlow()
+
+    /** 排序口径与尼康一致：默认新→旧；机身不认倒序参数时由界面自己倒着列。 */
+    private val _sortNewestFirst = MutableStateFlow(true)
+    val sortNewestFirst: StateFlow<Boolean> = _sortNewestFirst.asStateFlow()
+
+    /** 已经取回过的条目 id，图库行上标「已取」，不重复占带宽。 */
+    private val _downloadedIds = MutableStateFlow(setOf<String>())
+    val downloadedIds: StateFlow<Set<String>> = _downloadedIds.asStateFlow()
+
     private val _bulbActive = MutableStateFlow(false)
     val bulbActive: StateFlow<Boolean> = _bulbActive.asStateFlow()
 
@@ -152,6 +174,28 @@ object CanonTether {
     var lastPort: Int
         get() = prefs()?.getInt("port", CanonCcapi.DEFAULT_PORT) ?: CanonCcapi.DEFAULT_PORT
         set(value) { prefs()?.edit()?.putInt("port", value)?.apply() }
+
+    /**
+     * 拍完是否自动回传。关掉只影响**本机自动保存**这一步：拍摄指令照发、张数照记，
+     * 文件留在卡上，由用户在「相机图库」自己挑着取——与尼康那侧同名开关一个意思。
+     */
+    var autoTransfer: Boolean
+        get() = prefs()?.getBoolean("auto_transfer", true) ?: true
+        set(value) {
+            prefs()?.edit()?.putBoolean("auto_transfer", value)?.apply()
+            note(if (value) "拍完自动回传：开" else "拍完自动回传：关（拍完只记张数，去相机图库手动取）")
+        }
+
+    /**
+     * 自动回传时是否连 RAW 一起取。佳机的 RAW 是 CR3/CR2；关掉后自动路径只留 JPEG，
+     * 但用户在相机图库里显式点某一条时**照原样取**，不替他做删除决定。
+     */
+    var withRaw: Boolean
+        get() = prefs()?.getBoolean("with_raw", true) ?: true
+        set(value) {
+            prefs()?.edit()?.putBoolean("with_raw", value)?.apply()
+            note(if (value) "自动回传含 RAW" else "自动回传只留 JPEG，RAW 仍可在相机图库手动取")
+        }
 
     private fun prefs(): android.content.SharedPreferences? =
         appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -318,6 +362,7 @@ object CanonTether {
                 _connected.value = false
                 _controls.value = emptyList()
                 _files.value = emptyList()
+                _loadingFiles.value = false
                 _features.value = emptyList()
                 _advertised.value = emptyList()
                 _health.value = emptyList()
@@ -438,7 +483,7 @@ object CanonTether {
                     return@guarded
                 }
                 note("已拍：${photo.fileName}（${photo.sizeBytes} 字节，${if (photo.viaHostTransfer) "主机转存" else "卡内对象"}）")
-                persist(photo.fileName, photo.bytes)
+                if (autoTransfer) persist(photo.fileName, photo.bytes, auto = true) else note("按开关没回传：${photo.fileName} 留在卡上，可在相机图库取")
             }
             Channel.WIFI -> {
                 ccapi.capture(af = true)
@@ -472,7 +517,7 @@ object CanonTether {
             Channel.USB -> {
                 val photo = engine.stopBulb()
                 _shotsTaken.value += 1
-                if (photo == null) note("Bulb 已释放，但没等到片子事件") else persist(photo.fileName, photo.bytes)
+                if (photo == null) note("Bulb 已释放，但没等到片子事件") else if (autoTransfer) persist(photo.fileName, photo.bytes, auto = true) else note("按开关没回传 Bulb 片子，可在相机图库取")
             }
             Channel.WIFI -> {
                 ccapi.bulbStop()
@@ -499,14 +544,23 @@ object CanonTether {
         }
     }
 
-    /** 取景画面上点一下：归一化坐标按当前通道换算。 */
+    /**
+     * 取景画面上点一下。两条链路都**不许按 JPEG 尺寸猜**：
+     * USB 用取景数据 block 0x0E 的传感器几何（CanonEngine.sensorCoordinates），
+     * 无线用机身 flipdetail?kind=both 自报的 positionx/y/width/height（上游 L4246-4268）。
+     * 拿不到几何就明确报缺，不发一个可能写偏的坐标。
+     */
     fun tapFocus(nx: Double, ny: Double) = guarded("点对焦") {
         when (_channel.value) {
             Channel.USB -> engine.tapFocus(nx, ny)
             Channel.WIFI -> {
-                val frame = _liveViewBitmap.value
-                    ?: return@guarded note("先开取景，无线点对焦要按取景画面的像素坐标发")
-                ccapi.tapFocus((nx * frame.width).toInt().coerceAtLeast(0), (ny * frame.height).toInt().coerceAtLeast(0))
+                if (!ccapi.supportsCoordinateTap()) {
+                    return@guarded note("机身没同时自报点对焦控制与详细取景（flipdetail），这一项不做")
+                }
+                val (x, y) = ccapi.cameraPosition(nx, ny)
+                    ?: return@guarded note("机身没给出取景帧坐标范围，点对焦需要这个范围，先别发")
+                ccapi.tapFocus(x, y)
+                note("点对焦：取景帧坐标 $x,$y")
             }
         }
     }
@@ -515,12 +569,13 @@ object CanonTether {
         when (_channel.value) {
             Channel.USB -> engine.clickWhiteBalance(nx, ny)
             Channel.WIFI -> {
-                val frame = _liveViewBitmap.value
-                    ?: return@guarded note("先开取景，无线点白平衡要按取景画面的像素坐标发")
-                ccapi.clickWhiteBalance(
-                    (nx * frame.width).toInt().coerceAtLeast(0),
-                    (ny * frame.height).toInt().coerceAtLeast(0),
-                )
+                if (!ccapi.supportsCoordinateClickWb()) {
+                    return@guarded note("机身没同时自报点白平衡控制与详细取景（flipdetail），这一项不做")
+                }
+                val (x, y) = ccapi.cameraPosition(nx, ny)
+                    ?: return@guarded note("机身没给出取景帧坐标范围，点白平衡需要这个范围，先别发")
+                ccapi.clickWhiteBalance(x, y)
+                note("点白平衡：取景帧坐标 $x,$y")
             }
         }
     }
@@ -707,29 +762,105 @@ object CanonTether {
 
     // ---- 卡内文件 ------------------------------------------------------------
 
-    fun refreshFiles() = guarded("列卡内文件") {
-        _files.value = when (_channel.value) {
-            Channel.USB -> engine.listFiles().map {
-                FileItem("u:%d".format(it.handle), it.name, sizeText(it.sizeBytes), false)
-            }
-            Channel.WIFI -> ccapi.listMedia().map {
-                FileItem("c:${it.path}", it.name, if (it.isFolder) "目录" else "", it.isFolder)
+    /**
+     * 列卡：只拿对象号 / 路径，不发对象信息与缩略图请求。
+     * USB 一次列卡要发几百条 0x1008 才会把连接拖死；无线一次几百个 HTTP 同理。
+     */
+    fun refreshFiles() {
+        // 没连上时 guarded 会直接返回，loading 标志就永远留在 true（界面上「读取中…」不熄）。
+        if (!_connected.value) {
+            note("列卡内文件：还没连接相机")
+            return
+        }
+        _loadingFiles.value = true
+        guarded("列卡内文件") {
+            try {
+                _files.value = when (_channel.value) {
+                    Channel.USB -> engine.listHandles(newestFirst = _sortNewestFirst.value).map {
+                        FileItem("u:%d".format(it), "", "", false)
+                    }
+                    Channel.WIFI -> ccapi.listMedia(newestFirst = _sortNewestFirst.value).map {
+                        FileItem("c:${it.path}", it.name, "", it.isFolder)
+                    }
+                }
+                note("卡内条目：${_files.value.size} 项（预览按行懒加载）")
+            } finally {
+                _loadingFiles.value = false
             }
         }
-        note("卡内条目：${_files.value.size} 项")
     }
 
-    fun pullFile(item: FileItem) = guarded("取回文件") {
-        when (_channel.value) {
-            Channel.USB -> {
-                val handle = item.id.removePrefix("u:").toLongOrNull()
-                    ?: return@guarded note("对象号异常：${item.id}")
-                persist(item.name.ifBlank { "IMG_%08X".format(handle) }, engine.download(handle))
+    /**
+     * 补一行预览：USB 取 0x1001 对象信息 + 0x100A 缩略图；无线取 `?kind=info` + `?kind=thumbnail`。
+     * 机身没报 0x100A 就留空位，不发注定被拒的命令。失败也写回条目，避免滑回来反复重取。
+     */
+    fun requestPreview(item: FileItem) {
+        if (item.thumb != null || item.exif != null) return
+        if (!_connected.value) return
+        scope.launch {
+            val filled = lock.withLock {
+                val entry = runCatching {
+                    when (_channel.value) {
+                        Channel.USB -> {
+                            val handle = item.id.removePrefix("u:").toLongOrNull() ?: return@runCatching null
+                            val info = engine.fileEntry(handle)
+                            val thumb = if (engine.supportsThumbnail()) {
+                                runCatching { engine.thumbnail(handle) }.getOrNull()
+                            } else {
+                                null
+                            }
+                            item.copy(
+                                name = info.name,
+                                sizeText = sizeText(info.sizeBytes),
+                                thumb = thumb,
+                                exif = if (info.width > 0 && info.height > 0) {
+                                    "${info.width}×${info.height}"
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                        Channel.WIFI -> {
+                            val media = CcapiMedia(item.id.removePrefix("c:"), item.name, item.folder)
+                            val (size, time) = ccapi.mediaInfo(media)
+                            item.copy(
+                                sizeText = size,
+                                thumb = ccapi.thumbnail(media).takeIf { it.isNotEmpty() },
+                                exif = time.takeIf { it.isNotBlank() },
+                            )
+                        }
+                    }
+                }.getOrNull() ?: item
+                // 标记这一行取过了（哪怕没取到），否则每次滑回来都会再发一遍
+                if (entry === item) entry.copy(exif = item.exif ?: "—") else entry
             }
-            Channel.WIFI -> {
-                val media = CcapiMedia(item.id.removePrefix("c:"), item.name, item.folder)
-                if (media.isFolder) return@guarded note("目录先不取，点里面的文件")
-                persist(media.name.ifBlank { "IMG.jpg" }, ccapi.download(media))
+            _files.value = _files.value.map { if (it.id == item.id) filled else it }
+        }
+    }
+
+    /** 排序切换：与尼康一样只在已经读到列表时才重列，没连上就是空操作。 */
+    fun toggleSort() {
+        _sortNewestFirst.value = !_sortNewestFirst.value
+        if (_files.value.isNotEmpty()) refreshFiles()
+    }
+
+    fun pullFile(item: FileItem) = pullFiles(listOf(item))
+
+    /** 批量取回：一次只发一条链路请求，队列串行，避免机身并发转存报错。 */
+    fun pullFiles(items: List<FileItem>) = guarded("取回 ${items.size} 个文件") {
+        items.forEach { item ->
+            when (_channel.value) {
+                Channel.USB -> {
+                    val handle = item.id.removePrefix("u:").toLongOrNull()
+                        ?: return@forEach note("对象号异常：${item.id}")
+                    val name = item.name.ifBlank { "IMG_%08X".format(handle) }
+                    persist(name, engine.download(handle), item.id)
+                }
+                Channel.WIFI -> {
+                    val media = CcapiMedia(item.id.removePrefix("c:"), item.name, item.folder)
+                    if (media.isFolder) return@forEach note("目录先不取，点里面的文件")
+                    persist(media.name.ifBlank { "IMG.jpg" }, ccapi.download(media), item.id)
+                }
             }
         }
     }
@@ -740,29 +871,37 @@ object CanonTether {
                 val handle = item.id.removePrefix("u:").toLongOrNull()
                     ?: return@guarded note("对象号异常：${item.id}")
                 engine.delete(handle)
+                _files.value = _files.value.filter { it.id != item.id }
             }
-            Channel.WIFI -> ccapi.delete(CcapiMedia(item.id.removePrefix("c:"), item.name, item.folder))
-        }
-        _files.value = when (_channel.value) {
-            Channel.USB -> engine.listFiles().map {
-                FileItem("u:%d".format(it.handle), it.name, sizeText(it.sizeBytes), false)
-            }
-            Channel.WIFI -> ccapi.listMedia().map {
-                FileItem("c:${it.path}", it.name, if (it.isFolder) "目录" else "", it.isFolder)
+            Channel.WIFI -> {
+                ccapi.delete(CcapiMedia(item.id.removePrefix("c:"), item.name, item.folder))
+                _files.value = _files.value.filter { it.id != item.id }
             }
         }
+        note("已从卡内列表移除：${item.name.ifBlank { item.id }}")
     }
 
     // ---- 落盘 ----------------------------------------------------------------
 
-    private suspend fun persist(fileName: String, bytes: ByteArray) {
+    /**
+     * 落盘；itemId 非空时在图库列表上标「已取」。
+     * [auto] 为 true 表示这是拍摄后自动回传的那一路，受「同时回传 RAW」开关约束；
+     * 用户在图库里显式点某一条时 auto=false，开关不拦他。
+     */
+    private suspend fun persist(fileName: String, bytes: ByteArray, itemId: String? = null, auto: Boolean = false) {
         val context = appContext ?: return note("没有可用上下文，$fileName 没保存")
         val name = normalizeName(fileName, bytes)
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (auto && !withRaw && ext in setOf("cr2", "cr3", "crw")) {
+            note("按开关跳过 RAW：$name（需要的话去相机图库手动取那一条）")
+            return
+        }
         val item = withContext(Dispatchers.IO) { CameraImportStore.save(context, name, bytes) }
         if (item == null) {
             note("保存失败：$name")
             return
         }
+        if (itemId != null) _downloadedIds.value = _downloadedIds.value + itemId
         _savedTotal.value += 1
         NikonTether.enqueueImport(item.uri)
         _transfer.value = "已存入：${item.fileName}（${item.sizeText}）"

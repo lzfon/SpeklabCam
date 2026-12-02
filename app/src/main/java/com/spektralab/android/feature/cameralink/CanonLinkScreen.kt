@@ -1,7 +1,9 @@
 package com.spektralab.android.feature.cameralink
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.usb.UsbDevice
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,16 +13,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,11 +39,14 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,11 +59,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -65,6 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import com.spektralab.android.data.tether.CanonTether
 import kotlin.math.roundToInt
@@ -117,8 +129,13 @@ internal fun CanonLinkScreen(
     val frame by CanonTether.liveViewBitmap.collectAsState()
     val fps by CanonTether.frameRate.collectAsState()
     val files by CanonTether.files.collectAsState()
+    val loadingFiles by CanonTether.loadingFiles.collectAsState()
+    val sortNewestFirst by CanonTether.sortNewestFirst.collectAsState()
+    val downloadedIds by CanonTether.downloadedIds.collectAsState()
     val bulbOn by CanonTether.bulbActive.collectAsState()
     val channel by CanonTether.channel.collectAsState()
+    var auto by rememberSaveable { mutableStateOf(CanonTether.autoTransfer) }
+    var withRaw by rememberSaveable { mutableStateOf(CanonTether.withRaw) }
 
     var tab by rememberSaveable { mutableStateOf(CanonTab.Connect.name) }
     var kind by rememberSaveable { mutableStateOf(CanonLinkKind.Usb.name) }
@@ -182,14 +199,7 @@ internal fun CanonLinkScreen(
         },
         bottomBar = { CanonNavigationBar(currentTab) { tab = it.name } },
     ) { insets ->
-        Column(
-            Modifier.fillMaxSize().padding(insets)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-
+        Box(Modifier.fillMaxSize().padding(insets)) {
             when (currentTab) {
                 CanonTab.Connect -> ConnectPane(
                     connected = connected,
@@ -200,9 +210,13 @@ internal fun CanonLinkScreen(
                     shots = shotsTaken,
                     savedTotal = savedTotal,
                     transfer = transfer,
+                    cells = panelCellsOf(controls),
                     candidates = candidates,
                     pickedDevice = pickedDevice,
-                    onPickDevice = { pickedDevice = it },
+                    onPickDevice = { device ->
+                        pickedDevice = device
+                        if (device != null && currentKind == CanonLinkKind.Usb) onLink()
+                    },
                     onRescan = { candidates = CanonTether.scan(context) },
                     onLink = onLink,
                     onCapture = { CanonTether.capture() },
@@ -210,7 +224,7 @@ internal fun CanonLinkScreen(
                     onAutoFocus = { CanonTether.autoFocus() },
                     bulbOn = bulbOn,
                     onBulb = { if (bulbOn) CanonTether.stopBulb() else CanonTether.startBulb() },
-                    log = log,
+                    onPickCell = { control, option -> CanonTether.setOption(control, option) },
                 )
                 CanonTab.Control -> ControlPane(
                     connected = connected,
@@ -220,15 +234,15 @@ internal fun CanonLinkScreen(
                     fps = fps,
                     shots = shotsTaken,
                     savedTotal = savedTotal,
+                    cells = panelCellsOf(controls),
                     onToggleLive = { CanonTether.toggleLiveView() },
                     onCapture = { CanonTether.capture() },
                     onTap = { nx, ny, mode ->
                         if (mode == TapMode.FOCUS) CanonTether.tapFocus(nx, ny) else CanonTether.clickWhiteBalance(nx, ny)
                     },
                     onDrive = { near -> CanonTether.driveLens(near) },
-                    wifiLvZoom = connected && channel == CanonTether.Channel.WIFI &&
-                        controls.any { it.id == "c:lvzoom" },
-                    lvZoomOptions = controls.firstOrNull { it.id == "c:lvzoom" }?.values ?: emptyList(),
+                    onPickCell = { control, option -> CanonTether.setOption(control, option) },
+                    lvZoomControl = controls.firstOrNull { it.id == "c:lvzoom" },
                     onLvZoom = { option ->
                         controls.firstOrNull { it.id == "c:lvzoom" }?.let { CanonTether.setOption(it, option) }
                     },
@@ -236,10 +250,14 @@ internal fun CanonLinkScreen(
                 CanonTab.Gallery -> GalleryPane(
                     connected = connected,
                     busy = busy,
+                    loading = loadingFiles,
                     files = files,
-                    savedTotal = savedTotal,
+                    downloaded = downloadedIds,
+                    sortNewestFirst = sortNewestFirst,
+                    onToggleSort = { CanonTether.toggleSort() },
                     onLoad = { CanonTether.refreshFiles() },
-                    onPull = { CanonTether.pullFile(it) },
+                    onPull = { chosen -> CanonTether.pullFiles(chosen) },
+                    onPreview = { CanonTether.requestPreview(it) },
                     onDelete = { CanonTether.deleteFile(it) },
                 )
                 CanonTab.Settings -> SettingsPane(
@@ -255,6 +273,16 @@ internal fun CanonLinkScreen(
                     port = port,
                     onPort = { port = it },
                     onLink = onLink,
+                    auto = auto,
+                    onAuto = {
+                        auto = it
+                        CanonTether.autoTransfer = it
+                    },
+                    withRaw = withRaw,
+                    onWithRaw = {
+                        withRaw = it
+                        CanonTether.withRaw = it
+                    },
                     features = features,
                     controls = controls,
                     advertised = advertised,
@@ -274,6 +302,22 @@ internal fun CanonLinkScreen(
     }
 }
 
+/**
+ * 面板固定四格（与 N 档同一口径）：曝光模式只读在最前，光圈 / 快门 / 感光度可调。
+ * 佳能的参数面比这宽得多，全量在设置页；这里只留最常用的四项快捷，
+ * 机身没自报的项显示「—」且点不开，绝不硬发。
+ */
+private fun panelCellsOf(controls: List<CanonTether.Control>): List<CanonTether.Control?> {
+    fun byTitle(vararg titles: String): CanonTether.Control? =
+        controls.firstOrNull { it.title in titles }
+    return listOf(
+        byTitle("曝光模式"),
+        byTitle("光圈", "光圈（标准码）"),
+        byTitle("快门速度", "快门（标准码）"),
+        byTitle("感光度", "感光度（标准码）"),
+    )
+}
+
 // ---- 连拍导出：只做连接与遥控拍摄 ------------------------------------------------
 
 @Composable
@@ -286,6 +330,7 @@ private fun ConnectPane(
     shots: Int,
     savedTotal: Int,
     transfer: String,
+    cells: List<CanonTether.Control?>,
     candidates: List<CanonTether.UsbCandidate>,
     pickedDevice: UsbDevice?,
     onPickDevice: (UsbDevice?) -> Unit,
@@ -296,72 +341,194 @@ private fun ConnectPane(
     onAutoFocus: () -> Unit,
     bulbOn: Boolean,
     onBulb: () -> Unit,
-    log: List<String>,
+    onPickCell: (CanonTether.Control, CanonTether.Option) -> Unit,
 ) {
-    val linkEnabled = !busy
-    CanonCard {
-        SectionTitle(if (connected) "已连接" else "连接状态")
-        BodyText(
-            stage,
-            if (connected) CanonGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-            13,
-        )
-        if (connected && cameraLabel.isNotBlank()) {
-            BodyText("机身：$cameraLabel · ${if (channel == CanonTether.Channel.USB) "USB 有线" else "Wi-Fi 无线"}", CanonMuted, 12)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SmallButton(
-                text = if (connected) "断开" else "连接",
-                enabled = linkEnabled,
-                accent = !connected,
-                icon = { Icon(Icons.Rounded.Link, null, Modifier.size(16.dp)) },
-                onClick = onLink,
-            )
-            SmallButton(
-                text = "拍摄",
-                enabled = connected && !busy,
-                accent = true,
-                icon = { Icon(Icons.Rounded.CameraAlt, null, Modifier.size(16.dp)) },
-                onClick = onCapture,
-            )
-        }
-        CountText("本次拍摄", "$shots 张")
-        CountText("已回传", "$savedTotal 张")
-        if (transfer.isNotBlank()) BodyHint(transfer)
-    }
-
-    CanonCard {
-        SectionTitle("遥控")
-        BodyHint("半按只合对焦动作；Bulb 需要机身在 M/B门 档，中途别拔线或断 Wi-Fi。")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton("半按对焦", connected && !busy, onClick = onHalfPress)
-            SmallButton("AF-ON", connected && !busy, onClick = onAutoFocus)
-            SmallButton(if (bulbOn) "B门结束" else "B门开始", connected && !busy, accent = bulbOn, onClick = onBulb)
-        }
-    }
-
-    if (candidates.isNotEmpty()) {
-        CanonCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionTitle("USB 上的设备")
-                Box(Modifier.weight(1f))
-                SmallButton("重新扫描", enabled = !busy, onClick = onRescan)
-            }
-            BodyHint("选中一台后点上面的「连接」；非本档设备连上也不会有联机功能，只用来排查线。")
-            candidates.forEach { candidate ->
-                DeviceRow(
-                    candidate = candidate,
-                    picked = pickedDevice?.deviceId == candidate.device.deviceId,
-                    onSelect = { onPickDevice(candidate.device) },
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Spacer(Modifier.height(4.dp))
+            SectionCard {
+                Text("连接状态", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                // 未连接时只给一句话，具体原因进联机日志看，与 N 档同一口径。
+                Text(
+                    if (!connected) {
+                        if (busy) "正在连接相机…" else "未连接"
+                    } else {
+                        "${cameraLabel.ifBlank { "机身" }} · ${if (channel == CanonTether.Channel.USB) "USB 有线" else "Wi-Fi 无线"}"
+                    },
+                    fontSize = 13.sp,
+                    color = if (connected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (connected && transfer.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(transfer, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            CountLine(shots = shots, savedTotal = savedTotal, hold = false, held = 0)
+
+            CellSection(cells = cells, connected = connected, onPickCell = onPickCell)
+
+            if (!connected && candidates.isNotEmpty()) {
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("USB 上的设备", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onRescan) { Text("重新扫描", fontSize = 13.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "选中一台后点下面「连接」；非本档设备连上也不会有联机功能，只用来排查线。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 15.sp,
+                    )
+                    candidates.forEach { candidate ->
+                        DeviceRow(
+                            candidate = candidate,
+                            picked = pickedDevice?.deviceId == candidate.device.deviceId,
+                            onSelect = { onPickDevice(candidate.device) },
+                        )
+                    }
+                }
+            }
+
+            if (connected) {
+                SectionCard {
+                    Text("遥控", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "半按只合对焦动作；B 门要机身在 M/B 门档，中途别拔线或断 Wi-Fi。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 15.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SmallButton("半按对焦", !busy, onClick = onHalfPress)
+                        SmallButton("AF-ON", !busy, onClick = onAutoFocus)
+                        SmallButton(if (bulbOn) "B门结束" else "B门开始", !busy, accent = bulbOn, onClick = onBulb)
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        CanonBottomBar(
+            connected = connected,
+            busy = busy,
+            showLink = true,
+            onLink = onLink,
+            onCapture = onCapture,
+        )
+    }
+}
+
+/**
+ * 底部按钮条：与 N 档的 LinkBottomBar 同一比例（连接窄 0.5、拍摄宽 1），
+ * 取景页只留拍摄，跟连拍导出页共用一套控件。
+ */
+@Composable
+private fun CanonBottomBar(
+    connected: Boolean,
+    busy: Boolean,
+    showLink: Boolean,
+    onLink: () -> Unit,
+    onCapture: () -> Unit,
+) {
+    BottomActionBar {
+        if (showLink) {
+            ActionButton(
+                text = when {
+                    connected -> "断开"
+                    busy -> "连接中"
+                    else -> "连接"
+                },
+                enabled = !busy,
+                accent = false,
+                onClick = onLink,
+                icon = {
+                    Icon(
+                        if (connected) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                modifier = Modifier.weight(0.5f),
+            )
+        }
+        ActionButton(
+            text = "拍摄",
+            enabled = connected && !busy,
+            accent = true,
+            onClick = onCapture,
+            icon = { Icon(Icons.Rounded.CameraAlt, null, Modifier.size(18.dp)) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/**
+ * 四格快捷面板：曝光模式（只读、最前、主题绿）+ 光圈 / 快门 / 感光度。
+ * 机身没自报的那一格显示「—」且点不开；档位来自机身自报清单，不猜码值。
+ */
+@Composable
+private fun CellSection(
+    cells: List<CanonTether.Control?>,
+    connected: Boolean,
+    onPickCell: (CanonTether.Control, CanonTether.Option) -> Unit,
+) {
+    val titles = listOf("曝光模式", "光圈", "快门", "感光度")
+    var picked by remember { mutableStateOf<CanonTether.Control?>(null) }
+    SectionCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            titles.forEachIndexed { index, title ->
+                if (index > 0) {
+                    Box(
+                        Modifier.width(1.dp).height(34.dp)
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                    )
+                }
+                val control = cells.getOrNull(index)
+                val editable = index > 0 && control != null && control.writable && control.values.isNotEmpty() && connected
+                Column(
+                    Modifier.weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = editable) { control?.let { picked = it } }
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(title, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (control == null || !connected) "—" else control.current.ifBlank { "—" },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 88.dp),
+                        color = when {
+                            control == null || !connected -> MaterialTheme.colorScheme.onSurfaceVariant
+                            index == 0 || !control.writable -> CanonGreen
+                            editable -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
             }
         }
     }
-
-    CanonCard {
-        SectionTitle("最近几条")
-        if (log.isEmpty()) BodyHint("还没有动作记录。")
-        log.takeLast(6).reversed().forEach { BodyText(it, CanonMuted, 11) }
+    picked?.let { control ->
+        OptionDialog(
+            control = control,
+            onDismiss = { picked = null },
+            onPick = { option ->
+                onPickCell(control, option)
+                picked = null
+            },
+        )
     }
 }
 
@@ -376,124 +543,188 @@ private fun ControlPane(
     fps: Double,
     shots: Int,
     savedTotal: Int,
+    cells: List<CanonTether.Control?>,
     onToggleLive: () -> Unit,
     onCapture: () -> Unit,
     onTap: (Double, Double, TapMode) -> Unit,
     onDrive: (Boolean) -> Unit,
-    wifiLvZoom: Boolean,
-    lvZoomOptions: List<CanonTether.Option>,
+    onPickCell: (CanonTether.Control, CanonTether.Option) -> Unit,
+    lvZoomControl: CanonTether.Control?,
     onLvZoom: (CanonTether.Option) -> Unit,
 ) {
     var tapMode by rememberSaveable { mutableStateOf(TapMode.FOCUS.name) }
     var zoomOpen by rememberSaveable { mutableStateOf(false) }
-
-    CanonCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle(if (liveViewOn) "取景中" else "取景画面")
-            Box(Modifier.weight(1f))
-            if (liveViewOn && fps > 0.05) {
-                Text("%.1f 帧/秒".format(fps), fontSize = 12.sp, color = CanonGreen)
-                Box(Modifier.width(10.dp))
-            }
-            SmallButton(
-                text = if (liveViewOn) "关闭" else "开启",
-                enabled = connected && !busy,
-                accent = !liveViewOn,
-                icon = { Icon(Icons.Rounded.Videocam, null, Modifier.size(16.dp)) },
-                onClick = onToggleLive,
-            )
+    var focusMark by remember { mutableStateOf<Offset?>(null) }
+    LaunchedEffect(focusMark) {
+        if (focusMark != null) {
+            kotlinx.coroutines.delay(1400)
+            focusMark = null
         }
-        Box(
-            Modifier.fillMaxWidth()
-                .height(220.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF141414)),
-            contentAlignment = Alignment.Center,
+    }
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val bitmap = frame
-            if (bitmap != null) {
-                val mode = TapMode.valueOf(tapMode)
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "取景画面",
-                    modifier = Modifier.fillMaxSize()
-                        .pointerInput(connected, liveViewOn, mode) {
+            Spacer(Modifier.height(4.dp))
+            // 取景框：与 N 档同一块 220dp 画面，开关做在画面右下角（不在标题行放按钮）。
+            Box(
+                Modifier.fillMaxWidth().height(220.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF101010))
+                    .then(
+                        if (liveViewOn) Modifier.pointerInput(focusMark ?: Unit) {
                             detectTapGestures { offset ->
                                 if (!connected || !liveViewOn) return@detectTapGestures
+                                val boxW = size.width.toFloat()
+                                val boxH = size.height.toFloat()
+                                if (boxW <= 0f || boxH <= 0f) return@detectTapGestures
+                                focusMark = offset
                                 onTap(
-                                    (offset.x / size.width).coerceIn(0f, 1f).toDouble(),
-                                    (offset.y / size.height).coerceIn(0f, 1f).toDouble(),
-                                    mode,
+                                    (offset.x / boxW).coerceIn(0f, 1f).toDouble(),
+                                    (offset.y / boxH).coerceIn(0f, 1f).toDouble(),
+                                    TapMode.valueOf(tapMode),
                                 )
                             }
-                        },
-                    contentScale = ContentScale.Fit,
-                )
-            } else {
-                Text(
-                    if (liveViewOn) "正在等第一帧…" else "开取景后这里显示画面",
-                    fontSize = 12.sp,
-                    color = CanonMuted,
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(TapMode.FOCUS to "点对焦", TapMode.WB to "点白平衡").forEach { (mode, label) ->
-                val picked = tapMode == mode.name
+                        } else Modifier
+                    ),
+            ) {
+                val bitmap = frame
+                if (liveViewOn && bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "取景画面",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else if (liveViewOn) {
+                    Text(
+                        "正在等第一帧…",
+                        Modifier.align(Alignment.Center),
+                        fontSize = 12.sp,
+                        color = CanonMuted,
+                    )
+                } else {
+                    Text(
+                        "开取景后这里显示画面",
+                        Modifier.align(Alignment.Center),
+                        fontSize = 12.sp,
+                        color = CanonMuted,
+                    )
+                }
+                focusMark?.let { mark ->
+                    Box(
+                        Modifier
+                            .offset { IntOffset((mark.x - 22f).roundToInt(), (mark.y - 22f).roundToInt()) }
+                            .size(44.dp)
+                            .border(1.5.dp, Color(0xFF7DFF9E), RoundedCornerShape(4.dp)),
+                    )
+                }
+                if (liveViewOn && fps > 0.05) {
+                    Text(
+                        "%.1f 帧/秒".format(fps),
+                        Modifier.align(Alignment.TopStart).padding(10.dp),
+                        fontSize = 12.sp,
+                        color = CanonGreen,
+                    )
+                }
                 Box(
-                    Modifier.clip(RoundedCornerShape(10.dp))
-                        .background(if (picked) CanonGreen.copy(alpha = .16f) else Color(0xFF1C1C1C))
-                        .clickable { tapMode = mode.name }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                        .size(42.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Color(0x33000000))
+                        .clickable(enabled = connected && !busy, onClick = onToggleLive),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, fontSize = 12.sp, color = if (picked) CanonGreen else CanonMuted)
+                    Icon(
+                        if (liveViewOn) Icons.Rounded.VideocamOff else Icons.Rounded.Videocam,
+                        contentDescription = "取景开关",
+                        modifier = Modifier.size(20.dp),
+                        tint = Color.White,
+                    )
                 }
             }
-            Box(Modifier.weight(1f))
-            SmallButton("对焦向近", connected && !busy, onClick = { onDrive(true) })
-            SmallButton("对焦向远", connected && !busy, onClick = { onDrive(false) })
-        }
-        BodyHint("点画面即按上面的模式发一次指令；机身没自报点对焦/点白平衡时会直接告诉你不支持。")
-        if (wifiLvZoom) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SmallButton(
-                    text = "取景放大倍率",
-                    enabled = connected && !busy,
-                    icon = {
-                        Icon(
-                            if (zoomOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            null, Modifier.size(16.dp),
-                        )
-                    },
-                    onClick = { zoomOpen = !zoomOpen },
-                )
-            }
-            if (zoomOpen) {
-                BodyHint("这一组值来自机身自报，写下去后机身自己决定取景放大倍率。")
-                lvZoomOptions.forEach { option ->
+
+            CountLine(shots = shots, savedTotal = savedTotal, hold = false, held = 0)
+
+            CellSection(cells = cells, connected = connected, onPickCell = onPickCell)
+
+            SectionCard {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf(TapMode.FOCUS to "点对焦", TapMode.WB to "点白平衡").forEach { (mode, label) ->
+                        val picked = tapMode == mode.name
                         Box(
-                            Modifier.fillMaxWidth()
+                            Modifier.weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .clickable { onLvZoom(option) }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .background(if (picked) CanonGreen.copy(alpha = .16f) else Color(0xFF1C1C1C))
+                                .clickable { tapMode = mode.name }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text("${option.label} 倍", fontSize = 13.sp)
+                            Text(label, fontSize = 12.sp, color = if (picked) CanonGreen else CanonMuted)
                         }
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallButton("对焦向近", connected && !busy, onClick = { onDrive(true) })
+                    SmallButton("对焦向远", connected && !busy, onClick = { onDrive(false) })
+                }
+                Text(
+                    "点画面即按上面的模式发一次指令；机身没自报详细取景几何（flipdetail）时会直接告诉你不能点。",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 15.sp,
+                )
+                if (lvZoomControl != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SmallButton(
+                            text = "取景放大倍率",
+                            enabled = connected && !busy,
+                            icon = {
+                                Icon(
+                                    if (zoomOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    null, Modifier.size(16.dp),
+                                )
+                            },
+                            onClick = { zoomOpen = !zoomOpen },
+                        )
+                        Text(
+                            lvZoomControl.current.ifBlank { "—" },
+                            Modifier.padding(start = 8.dp),
+                            fontSize = 12.sp,
+                            color = CanonGreen,
+                        )
+                    }
+                    if (zoomOpen) {
+                        Text(
+                            "这一组值来自机身自报，写下去后机身自己决定取景放大倍率。",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 15.sp,
+                        )
+                        lvZoomControl.values.forEach { option ->
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .clickable { onLvZoom(option) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                            ) {
+                                Text("${option.label} 倍", fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
             }
+            Spacer(Modifier.height(4.dp))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SmallButton(
-                text = "拍一张",
-                enabled = connected && !busy,
-                accent = true,
-                icon = { Icon(Icons.Rounded.CameraAlt, null, Modifier.size(16.dp)) },
-                onClick = onCapture,
-            )
-        }
-        CountText("本次拍摄", "$shots 张")
-        CountText("已回传", "$savedTotal 张")
+        CanonBottomBar(
+            connected = connected,
+            busy = busy,
+            showLink = false,
+            onLink = {},
+            onCapture = onCapture,
+        )
     }
 }
 
@@ -503,32 +734,173 @@ private fun ControlPane(
 private fun GalleryPane(
     connected: Boolean,
     busy: Boolean,
+    loading: Boolean,
     files: List<CanonTether.FileItem>,
-    savedTotal: Int,
+    downloaded: Set<String>,
+    sortNewestFirst: Boolean,
+    onToggleSort: () -> Unit,
     onLoad: () -> Unit,
-    onPull: (CanonTether.FileItem) -> Unit,
+    onPull: (List<CanonTether.FileItem>) -> Unit,
+    onPreview: (CanonTether.FileItem) -> Unit,
     onDelete: (CanonTether.FileItem) -> Unit,
 ) {
-    CanonCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle("机身存储卡")
-            Box(Modifier.weight(1f))
-            SmallButton(
-                text = "读取",
-                enabled = connected && !busy,
-                icon = { Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp)) },
-                onClick = onLoad,
+    // 勾选按文件 id 存，不存下标——排序或删除后下标会串位，选中状态跟着错。
+    val selected = remember { mutableStateListOf<String>() }
+    LaunchedEffect(files) {
+        val alive = files.mapTo(HashSet()) { it.id }
+        selected.retainAll { it in alive }
+    }
+    val selectable = remember(files) { files.filterNot { it.folder }.map { it.id } }
+    val allOn = selectable.isNotEmpty() && selected.size == selectable.size
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("相机存储卡", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            // 三个动作与 N 档同排：排序/全选没内容时置灰但不藏起来，界面不会因读到没读到而跳版式。
+            TextButton(onClick = onToggleSort, enabled = files.isNotEmpty()) {
+                Text(if (sortNewestFirst) "新→旧" else "旧→新", fontSize = 13.sp)
+            }
+            TextButton(onClick = onLoad, enabled = connected && !busy && !loading) {
+                if (loading) {
+                    Text("读取中…", fontSize = 13.sp)
+                } else {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("读取", fontSize = 13.sp)
+                }
+            }
+            TextButton(
+                onClick = {
+                    if (allOn) selected.clear()
+                    else {
+                        selected.clear()
+                        selected.addAll(selectable)
+                    }
+                },
+                enabled = selectable.isNotEmpty(),
+            ) {
+                Text(if (allOn) "取消全选" else "全选", fontSize = 13.sp)
+            }
+        }
+        // LazyColumn：一次列卡可能上千条，只组合屏幕里那几行，缩略图也才会按需取。
+        LazyColumn(
+            Modifier.weight(1f).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (files.isEmpty()) {
+                item {
+                    HintCard(
+                        when {
+                            loading -> "正在读卡…"
+                            connected -> "卡上没读到文件；无线通道要机身自报 /contents，没报就是这条路不通。"
+                            else -> "先在「连拍导出」把相机连上，再来读机身图库"
+                        },
+                    )
+                }
+            }
+            items(files, key = { it.id }) { file ->
+                GalleryFileRow(
+                    file = file,
+                    checked = file.id in selected,
+                    downloaded = file.id in downloaded,
+                    enabled = connected && !busy,
+                    onCheck = { if (file.id in selected) selected.remove(file.id) else selected.add(file.id) },
+                    onPreview = { onPreview(file) },
+                    onPull = { onPull(listOf(file)) },
+                    onDelete = { onDelete(file) },
+                )
+            }
+            item { Spacer(Modifier.height(4.dp)) }
+        }
+        BottomActionBar {
+            ActionButton(
+                text = if (selected.isEmpty()) "取回选中" else "取回选中 ${selected.size} 个",
+                enabled = connected && !busy && selected.isNotEmpty(),
+                accent = true,
+                onClick = { onPull(files.filter { it.id in selected }) },
+                icon = { Icon(Icons.Rounded.Download, null, Modifier.size(18.dp)) },
+                modifier = Modifier.weight(1f),
             )
         }
-        CountText("卡内条目", "${files.count { !it.folder }} 个文件")
-        CountText("已存入本机", "$savedTotal 张")
-        if (!connected) {
-            BodyHint("先在「连拍导出」把机身连上，再来读卡。")
-        } else if (files.isEmpty()) {
-            BodyHint("还没读到文件。无线通道要机身自报 /contents，没报就是这条路不通。")
-        } else {
-            files.forEach { item ->
-                FileRow(item = item, enabled = !busy && !item.folder, onPull = { onPull(item) }, onDelete = { onDelete(item) })
+    }
+}
+
+/** 图库一行：缩略图与大小/时间都是滑到屏幕上才去取，两个字段都空才发一次，取过不重发。 */
+@Composable
+private fun GalleryFileRow(
+    file: CanonTether.FileItem,
+    checked: Boolean,
+    downloaded: Boolean,
+    enabled: Boolean,
+    onCheck: () -> Unit,
+    onPreview: () -> Unit,
+    onPull: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val raw = listOf("cr2", "cr3", "crw").contains(file.name.substringAfterLast('.', "").lowercase())
+    LaunchedEffect(file.id, file.thumb, file.exif) {
+        if (!file.folder && file.thumb == null && file.exif == null) onPreview()
+    }
+    val bitmap = file.thumb?.let { bytes -> remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } }
+    SectionCard(compact = true) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (file.folder) {
+                Box(Modifier.size(24.dp))
+            } else {
+                Checkbox(checked = checked, onCheckedChange = { onCheck() })
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surface),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = file.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        if (file.folder) "目录" else if (raw) "RAW" else "JPG",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(file.name.ifBlank { file.id }, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!file.folder) {
+                    Text(
+                        (if (raw) "RAW · " else "JPG · ") + if (file.sizeText.isNotBlank()) file.sizeText else "大小待取",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                file.exif?.let {
+                    Text(it, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+            }
+            if (downloaded) {
+                Text("已取", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!file.folder) {
+                // 取回走下面的「取回选中」（与 N 档一致）；卡上删文件是危险动作，留一条单条的路。
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .clickable(enabled = enabled) { onDelete() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Delete, "删除这一条", Modifier.size(16.dp), tint = Color(0xFFE07A7A))
+                }
             }
         }
     }
@@ -547,6 +919,10 @@ private fun SettingsPane(
     port: String,
     onPort: (String) -> Unit,
     onLink: () -> Unit,
+    auto: Boolean,
+    onAuto: (Boolean) -> Unit,
+    withRaw: Boolean,
+    onWithRaw: (Boolean) -> Unit,
     features: List<CanonTether.FeatureItem>,
     controls: List<CanonTether.Control>,
     advertised: List<String>,
@@ -561,74 +937,113 @@ private fun SettingsPane(
     onToggleMovie: () -> Unit,
     log: List<String>,
 ) {
-    var hostOpen by rememberSaveable { mutableStateOf(false) }
+    var modesOpen by rememberSaveable { mutableStateOf(false) }
     var featuresOpen by rememberSaveable { mutableStateOf(true) }
     var advOpen by rememberSaveable { mutableStateOf(false) }
     var healthOpen by rememberSaveable { mutableStateOf(false) }
     var openGroup by rememberSaveable { mutableStateOf("") }
     var picked by remember { mutableStateOf<CanonTether.Control?>(null) }
 
-    CanonCard {
-        SectionTitle("连接方式")
-        listOf(CanonLinkKind.Usb, CanonLinkKind.Wifi).forEach { option ->
-            val selected = option == kind
-            Row(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selected) CanonGreen.copy(alpha = .12f) else Color.Transparent)
-                    .clickable(enabled = !connected) { onKind(option) }
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(option.label, fontSize = 14.sp)
-                    Text(option.hint, fontSize = 11.sp, color = CanonMuted, lineHeight = 15.sp)
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+    Spacer(Modifier.height(4.dp))
+    SectionCard {
+        Row(
+            Modifier.fillMaxWidth().clickable(enabled = !connected) { modesOpen = !modesOpen },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("连接方式", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(8.dp))
+            Text(kind.label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.weight(1f))
+            Icon(
+                if (modesOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (modesOpen) {
+            Spacer(Modifier.height(6.dp))
+            listOf(CanonLinkKind.Usb, CanonLinkKind.Wifi).forEach { option ->
+                val selected = option == kind
+                Column {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !connected) { onKind(option) }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(16.dp).clip(CircleShape)
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surface
+                                ),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            option.label,
+                            fontSize = 13.sp,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (selected) {
+                        Text(
+                            option.hint,
+                            Modifier.padding(start = 30.dp, bottom = 6.dp),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (option == CanonLinkKind.Wifi) {
+                            OutlinedTextField(
+                                value = host,
+                                onValueChange = onHost,
+                                label = { Text("相机 IP", fontSize = 12.sp) },
+                                singleLine = true,
+                                enabled = !connected,
+                                modifier = Modifier.fillMaxWidth().padding(start = 30.dp),
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                            )
+                            OutlinedTextField(
+                                value = port,
+                                onValueChange = onPort,
+                                label = { Text("端口", fontSize = 12.sp) },
+                                singleLine = true,
+                                enabled = !connected,
+                                modifier = Modifier.fillMaxWidth().padding(start = 30.dp, top = 6.dp),
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "机身开的是「相机热点」时 IP 一般是 192.168.1.1；手机连机身发出的热点后再连。端口默认 8080。",
+                                Modifier.padding(start = 30.dp, top = 6.dp, bottom = 6.dp),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 15.sp,
+                            )
+                        }
+                    }
                 }
-                if (selected) Text("已选", fontSize = 11.sp, color = CanonGreen)
             }
-        }
-        if (kind == CanonLinkKind.Wifi) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable { hostOpen = !hostOpen }
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("相机地址", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                Text("$host:$port", fontSize = 12.sp, color = CanonGreen)
-                Icon(
-                    if (hostOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    null, Modifier.size(16.dp), tint = CanonMuted,
+            if (connected) {
+                Text(
+                    "已连上的时候不能换通道，先断开再改。",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (hostOpen) {
-                OutlinedTextField(
-                    value = host,
-                    onValueChange = onHost,
-                    label = { Text("相机 IP", fontSize = 12.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = onPort,
-                    label = { Text("端口", fontSize = 12.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                BodyHint("无线联机走的是相机自己的 HTTP 接口，默认端口 8080；地址错了只会连不上，不会改机身设置。")
-            }
         }
-        SmallButton(
-            text = if (connected) "断开连接" else "连接相机",
-            enabled = !busy,
-            accent = !connected,
-            onClick = onLink,
-        )
-        if (connected) {
-            BodyHint("已连上的时候不能换通道，先断开再改。")
-        }
+    }
+
+    SectionCard {
+        Text("回传", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        SwitchRow("拍完自动回传", "关闭后只登记张数，等你在相机图库手动取回", auto, onAuto)
+        SwitchRow("同时回传 RAW", "CR3 体积大，关掉只回 JPG；在图库里点名要某一条不受这条限制", withRaw, onWithRaw)
     }
 
     if (features.isNotEmpty()) {
@@ -661,13 +1076,24 @@ private fun SettingsPane(
             Box(Modifier.weight(1f))
             SmallButton("读取", enabled = connected && !busy, onClick = onRefreshControls)
         }
-        CountText("自报项", "${controls.count { it.writable }} 可写 / ${controls.size} 项")
+        Text(
+            "机身自报 ${controls.size} 项，其中 ${controls.count { it.writable }} 项可写",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp,
+        )
         if (!connected) {
             BodyHint("连上机身才能读参数。")
         } else if (controls.isEmpty()) {
             BodyHint("机身一项都没自报。这时不猜码值、不硬发，具体原因看下面的联机日志。")
         } else {
-            val groups = controls.groupBy { it.group }
+            // 上游口径：机身只报出一个档的可写项，列进面板没有任何可选动作，
+            // 这里不收（条数在下面提示里说明），只在「自报清单」和联机日志里看得到。
+            val single = controls.filter { it.writable && !it.isText && it.values.size < 2 }
+            val groups = controls.filterNot { it in single }.groupBy { it.group }
+            Text(
+                "面板收 ${groups.values.sumOf { it.size }} 项；另有 ${single.size} 项机身只报一个档，" +
+                    "没有可选项就不列出来，要看去「自报清单」或联机日志。",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 15.sp,
+            )
             groups.forEach { (group, items) ->
                 val opened = openGroup == group
                 Row(
@@ -773,6 +1199,8 @@ private fun SettingsPane(
 
     BodyHint("无线联机与取景的操作定义取自开源项目 open-eos-control（Apache-2.0），已在「关于」页与仓库 NOTICE 中标注。")
 
+    Spacer(Modifier.height(8.dp))
+    }
     picked?.let { control ->
         if (control.isText) {
             TextDialog(control = control, onDismiss = { picked = null }, onSubmit = { text ->
@@ -968,15 +1396,6 @@ private fun BodyHint(text: String) {
 }
 
 @Composable
-private fun CountText(label: String, value: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box(Modifier.width(4.dp))
-        Text(value, fontSize = 13.sp, color = CanonGreen, fontWeight = FontWeight.Medium)
-    }
-}
-
-@Composable
 private fun Chip(label: String, supported: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
@@ -1059,49 +1478,4 @@ private fun DeviceRow(
             fontSize = 11.sp, color = CanonMuted,
         )
     }
-}
-
-@Composable
-private fun FileRow(
-    item: CanonTether.FileItem,
-    enabled: Boolean,
-    onPull: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(item.name.ifBlank { item.id }, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (item.sizeText.isNotBlank()) Text(item.sizeText, fontSize = 10.sp, color = CanonMuted)
-        }
-        if (item.folder) {
-            Text("目录", fontSize = 11.sp, color = CanonMuted)
-            return@Row
-        }
-        Box(
-            Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .clickable(enabled = enabled) { onPull() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.Download, "取回", Modifier.size(16.dp))
-        }
-        Box(Modifier.width(6.dp))
-        Box(
-            Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .clickable(enabled = enabled) { onDelete() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.Delete, "删除", Modifier.size(16.dp), tint = Color(0xFFE07A7A))
-        }
-    }
-}
-
-private fun sizeText(bytes: Long): String = when {
-    bytes >= 1024L * 1024L -> "%.1fMB".format(bytes / (1024.0 * 1024.0))
-    bytes >= 1024L -> "%dKB".format((bytes / 1024.0).roundToInt())
-    else -> "${bytes}B"
 }

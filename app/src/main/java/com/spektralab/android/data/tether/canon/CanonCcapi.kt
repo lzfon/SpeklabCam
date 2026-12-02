@@ -32,6 +32,23 @@ data class CcapiControl(
 data class CcapiMedia(val path: String, val name: String, val isFolder: Boolean)
 
 /**
+ * 取景帧坐标几何（机身在 flipdetail 的 info 包里自报）。
+ * 归一化坐标要落进 [positionX, positionX+width-1] 这个区间，照上游 CcapiClient L101-106 的算法。
+ */
+data class CcapiFrameGeometry(
+    val positionX: Int,
+    val positionY: Int,
+    val width: Int,
+    val height: Int,
+) {
+    fun cameraPosition(normalizedX: Double, normalizedY: Double): Pair<Int, Int> {
+        val x = positionX + Math.floor(normalizedX * width).toInt()
+        val y = positionY + Math.floor(normalizedY * height).toInt()
+        return x.coerceIn(positionX, positionX + width - 1) to y.coerceIn(positionY, positionY + height - 1)
+    }
+}
+
+/**
  * 佳能 CCAPI 客户端。
  *
  * 一条铁律沿用 USB 侧：机身 discovery 没报出来的操作，一律不发请求、界面上也不出现。
@@ -46,6 +63,12 @@ class CanonCcapi(
     private val operations = LinkedHashSet<CcapiOperation>()
     private var prefix = "/ccapi/ver100"
     private var versions: List<String> = emptyList()
+
+    /** 机身自报的取景帧几何；开/关取景时清掉，避免用过旧区间算坐标。 */
+    private var cachedGeometry: CcapiFrameGeometry? = null
+
+    /** 机身对 contents 的 &order=desc 支持情况：null 未知，false 时不再重复试。 */
+    private var descendingOrderSupported: Boolean? = null
 
     /** 已自报的操作清单，界面直接列出来当取证依据。 */
     fun advertisedOperations(): List<CcapiOperation> = operations.toList()
@@ -344,15 +367,108 @@ class CanonCcapi(
         send(op, JSONObject().put("value", value))
     }
 
-    /** 点对焦与点白平衡要的是取景坐标，不是屏幕坐标；换算交给上层按机身几何做。 */
+    /**
+     * 点对焦：真机分支的请求体是 **positionx / positiony**（上游 CcapiClient L2078-2080），
+     * r57 这里写成了 x / y——那是上游模拟器分支的字段名，机身会当无效参数。
+     */
     fun tapFocus(x: Int, y: Int) {
         val op = require("PUT", "/shooting/liveview/afframeposition")
-        send(op, JSONObject().put("x", x).put("y", y))
+        send(op, JSONObject().put("positionx", x).put("positiony", y))
     }
 
     fun clickWhiteBalance(x: Int, y: Int) {
         val op = require("POST", "/shooting/liveview/clickwb")
         send(op, JSONObject().put("positionx", x).put("positiony", y))
+    }
+
+    /**
+     * 点对焦与点白平衡的可用条件（照上游 supportsCoordinateTapFocus L2503-2511）：
+     * 机身既要报出这条控制操作，也要报出**详细取景**（flipdetail），并且取景本身有可用路子。
+     */
+    fun supportsCoordinateTap(): Boolean =
+        find("PUT", "/shooting/liveview/afframeposition") != null &&
+            find("GET", "/shooting/liveview/flipdetail") != null &&
+            (find("GET", "/shooting/liveview/multipart") != null || find("POST", "/shooting/liveview") != null)
+
+    fun supportsCoordinateClickWb(): Boolean =
+        find("POST", "/shooting/liveview/clickwb") != null &&
+            find("GET", "/shooting/liveview/flipdetail") != null &&
+            (find("GET", "/shooting/liveview/multipart") != null || find("POST", "/shooting/liveview") != null)
+
+    /**
+     * 取景帧的坐标几何：GET flipdetail?kind=both 回来的是佳能的二进制包（不是 HTTP multipart），
+     * 每个包 7 字节头（0xFF 0x00、类型、4 字节大端长度）+ 数据 + 2 字节 0xFF 0xFF 尾；
+     * 类型 0x01 的 info 包里带 image.positionx/positiony/positionwidth/positionheight。
+     * 上游就是用它把归一化坐标换成机身坐标（L4246-4268），所以这里不拿 JPEG 尺寸猜。
+     */
+    fun detailedFrameGeometry(): CcapiFrameGeometry? {
+        val op = find("GET", "/shooting/liveview/flipdetail") ?: return null
+        cachedGeometry?.let { return it }
+        val response = runCatching {
+            http().request("GET", "${op.path}?kind=both", accept = "image/jpeg,image/*,*/*")
+        }.getOrNull() ?: return null
+        if (!response.isSuccessful) return null
+        val geometry = parseDetailedLiveView(response.body)
+        if (geometry != null) cachedGeometry = geometry
+        return geometry
+    }
+
+    /** 归一化坐标（0.0~1.0）→ 机身取景坐标；没有几何就返回 null，由上层明确报缺，不发猜值。 */
+    fun cameraPosition(normalizedX: Double, normalizedY: Double): Pair<Int, Int>? {
+        if (!normalizedX.isFinite() || !normalizedY.isFinite()) return null
+        if (normalizedX !in 0.0..1.0 || normalizedY !in 0.0..1.0) return null
+        val geometry = detailedFrameGeometry() ?: return null
+        return geometry.cameraPosition(normalizedX, normalizedY)
+    }
+
+    private fun parseDetailedLiveView(payload: ByteArray): CcapiFrameGeometry? {
+        var offset = 0
+        var geometry: CcapiFrameGeometry? = null
+        val overhead = DETAIL_HEADER_BYTES + DETAIL_FOOTER_BYTES
+        while (offset + overhead <= payload.size) {
+            if (payload[offset].toInt() and 0xFF != 0xFF || payload[offset + 1].toInt() and 0xFF != 0x00) break
+            val type = payload[offset + 2].toInt() and 0xFF
+            val size = (payload[offset + 3].toInt() and 0xFF) shl 24 or
+                (payload[offset + 4].toInt() and 0xFF) shl 16 or
+                (payload[offset + 5].toInt() and 0xFF) shl 8 or
+                (payload[offset + 6].toInt() and 0xFF)
+            if (size < 0 || size > MAX_DETAIL_SCAN_BYTES) break
+            val dataStart = offset + DETAIL_HEADER_BYTES
+            val dataEnd = dataStart + size
+            if (dataEnd + DETAIL_FOOTER_BYTES > payload.size) break
+            if (payload[dataEnd].toInt() and 0xFF != 0xFF || payload[dataEnd + 1].toInt() and 0xFF != 0xFF) break
+            if (type == DETAIL_TYPE_INFO && size in 1..MAX_DETAIL_INFO_BYTES) {
+                val text = String(payload.copyOfRange(dataStart, dataEnd), StandardCharsets.UTF_8)
+                geometry = runCatching { findGeometry(JSONObject(text)) }.getOrNull() ?: geometry
+            }
+            offset = dataEnd + DETAIL_FOOTER_BYTES
+        }
+        return geometry
+    }
+
+    /** 上游是递归找带这四个键的 image 节点（L4214-4241），层级各机型不一样，不能只查顶层。 */
+    private fun findGeometry(node: JSONObject): CcapiFrameGeometry? {
+        node.optJSONObject("image")?.let { image ->
+            val keys = listOf("positionx", "positiony", "positionwidth", "positionheight")
+            if (keys.all(image::has)) {
+                val width = image.optInt("positionwidth")
+                val height = image.optInt("positionheight")
+                if (width > 0 && height > 0) {
+                    return CcapiFrameGeometry(
+                        positionX = image.optInt("positionx"),
+                        positionY = image.optInt("positiony"),
+                        width = width,
+                        height = height,
+                    )
+                }
+            }
+        }
+        val keys = node.keys()
+        while (keys.hasNext()) {
+            val child = node.optJSONObject(keys.next()) ?: continue
+            findGeometry(child)?.let { return it }
+        }
+        return null
     }
 
     fun syncClock(rfc1123: String, daylight: Boolean) {
@@ -408,10 +524,12 @@ class CanonCcapi(
         // 上游实测：general POST 的文档载荷是 liveviewsize=off / cameradisplay=on，
         // 这里只在机身报了 flip 轮询时才带尺寸，避免自造参数。
         val payload = JSONObject().put("cameradisplay", "on").put("liveviewsize", "medium")
+        cachedGeometry = null
         send(plan.start, payload)
     }
 
     fun stopLiveView(plan: CanonLiveViewPlan) {
+        cachedGeometry = null
         runCatching {
             if (plan.stop.method == "DELETE") {
                 http().request("DELETE", plan.stop.path)
@@ -452,8 +570,11 @@ class CanonCcapi(
     /**
      * /contents 是一棵目录树：根路径报出来的每一项，要么是文件路径要么是子目录，
      * 上游按 kind=number 分页遍历。这里做有界广度遍历，先把框架跑通再谈翻页。
+     *
+     * [newestFirst] 走机身自己的排序参数（上游 L3237 用 `&order=desc`，机身回 400 就永久退回默认顺序），
+     * 不在本地按文件名猜新旧。
      */
-    fun listMedia(maximumItems: Int = 240): List<CcapiMedia> {
+    fun listMedia(maximumItems: Int = 240, newestFirst: Boolean = true): List<CcapiMedia> {
         val root = pathOf("GET", "/contents")
             ?: throw CanonHttpException(0, "机身没自报 /contents，无线侧读不了卡")
         val pending = ArrayDeque<String>()
@@ -461,12 +582,19 @@ class CanonCcapi(
         val files = linkedMapOf<String, CcapiMedia>()
         pending.add(root)
         var requests = 0
+        var descAccepted: Boolean? = null
         while (pending.isNotEmpty() && files.size < maximumItems && requests < MAX_CONTENT_REQUESTS) {
             val container = pending.removeFirst()
             requests++
+            val wantDesc = newestFirst && descendingOrderSupported != false
             // 分页查询失败时退回整目录读取；两条路都不通就跳过这一层，不中断整轮遍历
-            val json = runCatching { http().request("GET", "$container?kind=number").json() }
-                .getOrElse { runCatching { http().request("GET", container).json() }.getOrNull() }
+            val json = runCatching { http().request("GET", "$container?kind=number&order=desc").json() }
+                .onSuccess { if (wantDesc) descAccepted = true }
+                .getOrElse {
+                    if (wantDesc) descendingOrderSupported = false
+                    runCatching { http().request("GET", "$container?kind=number").json() }
+                        .getOrElse { runCatching { http().request("GET", container).json() }.getOrNull() }
+                }
                 ?: continue
             val array = json.optJSONArray("path") ?: continue
             for (index in 0 until array.length()) {
@@ -488,6 +616,33 @@ class CanonCcapi(
         val response = http().request("GET", item.path, accept = "*/*")
         if (!response.isSuccessful) throw CanonHttpException(response.status, "取回失败：HTTP ${response.status}")
         return response.body
+    }
+
+    /**
+     * 单条目缩略图：上游走的是同一个 contents 操作加 `?kind=thumbnail`（L1630-1638、L1799-1846），
+     * 上限 8 MiB，并且要校验回来的确实是图片——机身有时会对不认识的 query 回一段 JSON 文本。
+     */
+    fun thumbnail(item: CcapiMedia): ByteArray {
+        val response = runCatching {
+            http().request("GET", "${item.path}?kind=thumbnail", accept = "image/*,application/octet-stream;q=0.5")
+        }.getOrNull() ?: return ByteArray(0)
+        if (!response.isSuccessful) return ByteArray(0)
+        val bytes = response.body
+        if (bytes.isEmpty() || bytes.size > MAX_THUMBNAIL_BYTES) return ByteArray(0)
+        // JPEG 才有 SOI；不是图片就当没有，界面留空而不是贴一段乱码
+        if (bytes.size < 4 || bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) return ByteArray(0)
+        return bytes
+    }
+
+    /** 单条目信息（大小与拍摄时间）：上游用 `?kind=info`，字段 filesize / lastmodifieddate。 */
+    fun mediaInfo(item: CcapiMedia): Pair<String, String> {
+        val response = runCatching { http().request("GET", "${item.path}?kind=info") }.getOrNull()
+            ?: return "" to ""
+        if (!response.isSuccessful) return "" to ""
+        val json = runCatching { response.json() }.getOrNull() ?: return "" to ""
+        val size = json.optLong("filesize", 0L).takeIf { it > 0L } ?: 0L
+        val time = json.optString("lastmodifieddate").ifBlank { json.optString("capturetime") }
+        return sizeText(size) to time
     }
 
     fun delete(item: CcapiMedia) {
@@ -515,6 +670,13 @@ class CanonCcapi(
         Regex("/ccapi/(ver\\d+)").find(path)?.groupValues?.get(1)?.let(::versionNumber) ?: 0
 
     private fun versionNumber(version: String): Int = version.filter(Char::isDigit).toIntOrNull() ?: 0
+
+    private fun sizeText(bytes: Long): String = when {
+        bytes <= 0L -> ""
+        bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / 1024.0 / 1024.0)
+        bytes >= 1024L -> "%.0f KB".format(bytes / 1024.0)
+        else -> "$bytes B"
+    }
 
     private fun JSONObject.flatten(separator: String): List<Pair<String, String>> {
         val out = mutableListOf<Pair<String, String>>()
@@ -565,6 +727,17 @@ class CanonCcapi(
         private const val MOVIE_MODE_SUFFIX = "/shooting/control/moviemode"
         private const val AUTOFOCUS_HOLD_MILLIS = 350L
         private const val MAX_CONTENT_REQUESTS = 40
+
+        // 佳能在 flipdetail?kind=both 里的二进制分包：7 字节头（0xFF 0x00 + 类型 + 4 字节大端长度）
+        // + 数据 + 2 字节 0xFF 0xFF 尾；类型 0x00 是图像，0x01 是 info JSON。取自上游同名常量。
+        private const val DETAIL_HEADER_BYTES = 7
+        private const val DETAIL_FOOTER_BYTES = 2
+        private const val DETAIL_TYPE_INFO = 0x01
+        private const val MAX_DETAIL_SCAN_BYTES = 16 * 1024 * 1024
+        private const val MAX_DETAIL_INFO_BYTES = 1024 * 1024
+
+        /** 缩略图上限：机身给的 kind=thumbnail 一般很小，超了就是回错东西，宁可不显示。 */
+        private const val MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024
         private val MEDIA_EXTENSIONS = listOf(".jpg", ".jpeg", ".cr2", ".cr3", ".thm", ".mp4", ".mov", ".wav")
         private val HEALTH_SUFFIXES = listOf(
             "电池" to "/devicestatus/battery",

@@ -311,3 +311,21 @@ EXIF 的日期时间字符串本身不带时区标记，媒体库会按 UTC 记�
 - 状态层合并成单通道模型：`CanonTether` 对外只给 `Control`/`Option`/`FileItem`/`FeatureItem`，
   USB 与无线各自映射进来，控件 id 以 `u:`/`c:` 前缀分流写回。
 - 版本：`versionCode` 1005 → **1006**，`versionName` 1.3.0 → **1.3.1**；签名沿用同一把密钥。
+
+### r58 C 档界面逐处对齐 N 档 + 取景几何与图库取数改按需
+
+- 六个共用版式件（`SectionCard` / `BottomActionBar` / `ActionButton` / `CountLine` / `HintCard` /
+  `SwitchRow`）由 `private` 改 `internal`，C 档直接调用——两档从此是**同一份像素**，不再各抄一份互相漂。
+- C 档四页重排成 N 档骨架（每页自带滚动内容区 + 页底按钮条）：底部连接/拍摄按钮比例与图标一致、
+  取景开关移进画面右下角、计数行复用 `CountLine`、相机图库改 `LazyColumn` 勾选式懒加载 +
+  新→旧/读取/全选 + 整宽「取回选中」；连拍导出页的「最近几条」卡删除。
+- 修掉 r57 两处真 bug：无线点对焦请求体字段名（真机是 `positionx/positiony`，之前照模拟器分支写成了 `x/y`）、
+  无线点击坐标不再按 JPEG 尺寸换算，改取 `flipdetail?kind=both` 二进制分包里的机身自报取景几何，
+  且先过「控制操作 + flipdetail + 取景路子」三重门禁，拿不到就明确报缺、不发猜值。
+- 机身存储卡改按需取数：缩略图 `?kind=thumbnail`（上限 8 MiB、须校验 SOI）、条目大小与时间
+  `?kind=info`、排序 `&order=desc`（机身回 400 就记住不再重试）；USB 侧只枚举对象号、
+  缩略图按 `0x100A` 自报决定发不发。
+- 设置页新增「回传」两开关（拍完自动回传 / 同时回传 RAW），持久化在 `speklab_canon_link`，不升 App 版本。
+- 机型口径 R6 Mark II / R7 / R8 走**机身自报门禁**，不写机型 if 表。本轮无佳能机身可测，
+  协议改动只有代码级与装机级证据。
+- 版本：`versionCode` 1006 → **1007**，`versionName` 1.3.1 → **1.3.2**；签名沿用同一把密钥。

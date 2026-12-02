@@ -589,7 +589,7 @@ private fun SelectableFileRow(
 }
 
 @Composable
-private fun HintCard(text: String) {
+internal fun HintCard(text: String) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -802,7 +802,7 @@ private fun valueLabel(code: Int, raw: Long, prop: NikonTether.PanelProp): Strin
  * 只有数字用主题绿加粗，标签与"张 / 个文件"这些单位保持次要灰，一眼扫到数字又不扎眼。
  */
 @Composable
-private fun CountLine(shots: Int, savedTotal: Int, hold: Boolean, held: Int) {
+internal fun CountLine(shots: Int, savedTotal: Int, hold: Boolean, held: Int) {
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
     val green = Color(0xFF3ED598)
     SectionCard(compact = true) {
@@ -1050,7 +1050,7 @@ private fun SettingsPane(
 }
 
 @Composable
-private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1101,8 +1101,13 @@ private fun LinkNavigationBar(current: LinkTab, onSelect: (LinkTab) -> Unit) {
     }
 }
 
+/**
+ * 下面六个是 N 档与 C 档共用的版式件（SectionCard / BottomActionBar / ActionButton /
+ * CountLine / HintCard / SwitchRow）。原来是 private，C 档只能另抄一份，两边一改就漂；
+ * 现在改成 internal，两档用的是同一份像素。内部逻辑一字未动。
+ */
 @Composable
-private fun SectionCard(
+internal fun SectionCard(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
@@ -1117,7 +1122,7 @@ private fun SectionCard(
 }
 
 @Composable
-private fun BottomActionBar(content: @Composable RowScope.() -> Unit) {
+internal fun BottomActionBar(content: @Composable RowScope.() -> Unit) {
     Surface(color = MaterialTheme.colorScheme.background) {
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding()
@@ -1129,7 +1134,7 @@ private fun BottomActionBar(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
-private fun ActionButton(
+internal fun ActionButton(
     text: String,
     enabled: Boolean,
     accent: Boolean,
