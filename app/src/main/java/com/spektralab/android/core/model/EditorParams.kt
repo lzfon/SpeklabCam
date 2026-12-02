@@ -26,15 +26,6 @@ class EditorParams {
     // 胶片 & 相纸
     var filmId by mutableStateOf("kodak_portra_400")
     var paperId by mutableStateOf("kodak_portra_endura")
-    /**
-     * 相纸栏的「不打印」模式，只影响发给引擎的两个 io 开关，**不改 paperId**：
-     * 引擎没有伪相纸 profile，print_stock 传进去会报 no profile，所以真实相纸始终留着当读取参照。
-     * `stock`＝正常冲印；`digital_inversion`＝数字反转（RFC-028 的 DI，替代相纸：按目标相纸的
-     * 打印密度读负片、逐波长减掉片基橙罩，再在胶片自己的中性曲线上反转，写 Cineon 语义）；
-     * `no_paper_scan`＝不套相纸（io.scan_film，跳过放大机与相纸三段节点，负片直扫会保留负像）。
-     * 「原片直通」不在这里——它复用已有的 filmOff，避免两处状态互相打架。
-     */
-    var paperMode by mutableStateOf("stock")
     var filmOff by mutableStateOf(false)
     var perspectiveVertical by mutableFloatStateOf(0f)
     var perspectiveHorizontal by mutableFloatStateOf(0f)
@@ -207,7 +198,6 @@ class EditorParams {
     fun toJson(): JSONObject = JSONObject()
         .put("film_stock", filmId)
         .put("print_stock", paperId)
-        .put("paper_mode", paperMode)
         .put("smart_develop_style", smartDevelopStyle)
         .put("smart_develop_summary", smartDevelopSummary)
         .put("smart_develop_recipe", smartDevelopRecipe)
@@ -351,7 +341,6 @@ class EditorParams {
     private fun copyAllFrom(p: EditorParams) {
         preservedFields = p.preservedFields
         filmId = p.filmId; paperId = p.paperId; exposureEv = p.exposureEv
-        paperMode = p.paperMode
         filmOff = p.filmOff; perspectiveVertical = p.perspectiveVertical; perspectiveHorizontal = p.perspectiveHorizontal
         finishedCrop = p.finishedCrop
         smartDevelopStyle=p.smartDevelopStyle;smartDevelopSummary=p.smartDevelopSummary;smartDevelopVersion=p.smartDevelopVersion
@@ -462,11 +451,6 @@ class EditorParams {
             }
             p.filmId = json.optString("film_stock", p.filmId)
             p.paperId = json.optString("print_stock", p.paperId)
-        // 旧 sidecar 没有这个键，默认正常冲印；只认三个已知值，脏值回退 stock。
-        p.paperMode = when (json.optString("paper_mode", "stock")) {
-            "digital_inversion", "no_paper_scan" -> json.optString("paper_mode")
-            else -> "stock"
-        }
             p.smartDevelopStyle=json.optString("smart_develop_style", "")
             p.smartDevelopSummary=json.optString("smart_develop_summary", "")
             p.smartDevelopRecipe=json.optString("smart_develop_recipe", "")
@@ -645,11 +629,7 @@ class EditorParams {
             .put("grain_active", grainActive)
             .put("grain_amount", (grainAmount * ownGrain(filmId)).coerceIn(0f, 2f).toDouble())
             .put("grain_sublayers_active", grainActive && grainLayered && !StockCatalog.isMonochrome(filmId))
-            // 正片本来就是直接看的，不套相纸；`no_paper_scan` 让负片也走这条扫描链。
-            .put("scan_film", StockCatalog.isPositive(filmId) || paperMode == "no_paper_scan")
-            // 数字反转（RFC-028 DI）：引擎里它替代相纸，但读负片时仍要一张真实相纸做参照，
-            // 所以 paperId 不动，只发这个开关。正片没有橙罩也没有相纸，DI 对它无意义 → 不发。
-            .put("digital_intermediate", paperMode == "digital_inversion" && !StockCatalog.isPositive(filmId))
+            .put("scan_film", StockCatalog.isPositive(filmId))
             .put("halation_active", halationActive)
             .put("halation_amount", halationAmount.toDouble())
             .put("halation_scatter_amount", halationScatterAmount.toDouble())

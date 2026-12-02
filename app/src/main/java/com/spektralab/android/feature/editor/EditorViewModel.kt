@@ -1800,13 +1800,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // Paper LUTs provide temporary feedback; the scheduled reprint remains authoritative.
     fun selectPaper(stockId: String) {
-        if (busy || isExporting || isBatchExporting) return
-        if (papers.none { it.id == stockId } || !StockCatalog.canPrint(params.filmId, stockId)) return
-        // 已经在正常冲印且纸没变才忽略；从模式格换回真实相纸时纸名可能没变，也必须重印。
-        if (stockId == params.paperId && params.paperMode == "stock" && !params.filmOff) return
+        if (busy || isExporting || isBatchExporting || stockId == params.paperId ||
+            papers.none { it.id == stockId } || !StockCatalog.canPrint(params.filmId, stockId)) return
         params.paperId = stockId
-        params.paperMode = "stock"
-        params.filmOff = false
         val e = engine ?: return
         if (!hasPhoto) return
         dirty = true
@@ -1826,38 +1822,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
-    }
-
-    /**
-     * 相纸栏的三种「不打印」模式。纸名保持不变，只切开关：
-     * `direct`＝原片直通（复用胶片模拟总开关 filmOff，回到纯数字调色）；
-     * `digital_inversion`＝数字反转（io.digital_intermediate，引擎的 RFC-028 DI 替代相纸）；
-     * `no_paper_scan`＝不套相纸（io.scan_film，跳过放大机与相纸，仍走胶片链）。
-     * 这里不走 LUT 预览：`previewStockLut` 是相纸的色彩查找表，模式格恰恰不用相纸，
-     * 拿它预览会印出一张和最终结果无关的图。
-     */
-    fun selectPaperMode(mode: String) {
-        if (busy || isExporting || isBatchExporting) return
-        when (mode) {
-            "direct" -> {
-                if (params.filmOff) return
-                params.filmOff = true
-                params.paperMode = "stock"
-            }
-            "digital_inversion", "no_paper_scan" -> {
-                if (!params.filmOff && params.paperMode == mode) return
-                params.filmOff = false
-                params.paperMode = mode
-            }
-            else -> {
-                if (!params.filmOff && params.paperMode == "stock") return
-                params.filmOff = false
-                params.paperMode = "stock"
-            }
-        }
-        if (!hasPhoto) return
-        dirty = true
-        scheduleRender()
     }
 
     // 一键配光：solve("both") 求曝光 + 放大机中性滤色包。

@@ -33,16 +33,6 @@ import kotlin.math.roundToInt
 /** 二级「放大机」：打印曝光与 Y / M 滤色。 */
 @Composable
 internal fun EnlargerContent(vm: EditorViewModel) {
-    // 选了三格「不打印」时这三个滑块不参与成像（引擎跳的是整段印相链），
-    // 不说清楚就会变成「拖了没反应」的疑案，和帮助里 EDR 那条同类。
-    if (vm.params.paperMode != "stock") {
-        Text(
-            if (vm.params.paperMode == "no_paper_scan") "当前不套相纸：放大机与相纸整段跳过，下面三项不参与成像。"
-            else "当前数字反转：DI 替代相纸，打印曝光与 Y/M 滤色不参与成像；要恢复先回相纸栏选一张纸。",
-            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 6.dp)
-        )
-    }
     SliderRow("打印曝光", vm.params.printExposure, 0.25f..4f, "%.2f", resetValue = 1f,
         hint = "左滑更暗 · 右滑更亮（数值越小越亮）", reverse = true) {
         vm.params.printExposure = it; vm.scheduleRender()
