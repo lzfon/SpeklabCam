@@ -1119,8 +1119,12 @@ tag：`baseline-20261202-r51-r52` 指向 `94490a1`。
 
 未做（诚实记录）：正式版包上只验证了覆盖安装与启动，**联机功能（连 Z50 取景 / 回传 / 相机图库懒加载）未在正式版包上实测过**，目前只在测试线包上验过；VirusTotal 复检也未做（发布说明里写的是「本版尚未上传」）。
 
-### 七、发布状态
+### 七、发布结果（2026-12-02 17:14，已完成）
 
-本地 main 已提交并打 tag `v1.2.0`。远端推送与 Release 创建**尚未执行**：这台机器上没有任何 GitHub 写凭据（无 `.gitconfig`、凭据管理器无 github 条目、`.ssh` 只有 known_hosts、无 `gh` CLI、无 token 环境变量），而 GitHub 连接器只暴露读工具（`list_releases` / `get_release_by_tag` / `list_tags` 等，无创建 Release 与上传资产能力）。`git ls-remote` 能通是公开仓库的匿名读，推不动写。
-
-需要一次性提供细粒度 PAT（只给 `lzfon/SpeklabCam` 的 Contents: write + Releases: write），拿到后按顺序做：`git push origin main` + `git push origin v1.2.0` → REST 建 Release（tag `v1.2.0`，标题「SpekLab相机 1.2.0（SpeklabCam）」，`prerelease=false`，正文取发布说明）→ 传三个资产 → `get_release_by_tag` 回读确认。用完即撤销。
+- **推送**：main 快进 `ceca089..40b3a17`；tag `v1.2.0` 新建（tag 对象 `00c5714`，peel 到 `40b3a17`）。推后用 `ls-remote` 复核，两条 ref 均到位。
+- **Release**：id **466054787**，标题「SpekLab相机 1.2.0（SpeklabCam）」，`prerelease=false`、`draft=false`，`published_at 2026-12-02T09:14:22Z`（北京 17:14:22）。地址 <https://github.com/lzfon/SpeklabCam/releases/tag/v1.2.0>
+- **三个资产**：APK（id 821478831，53,152,124 B）、`speklabcam-recipes.json`（id 821478236，31,580 B）、`speklabcam-recipes-guide-zh.md`（id 821478300，19,323 B）；APK 上传耗时 6.7s。
+- **端到端字节校验**：GitHub 回给 APK 的 `digest` 为 `sha256:4ddd31374844bd4719936052c09250274e7fa1a5fcd2c3ba470a8cb23bfa0779`，与本地 `Get-FileHash` 一致；随后**不带任何凭据**把三个资产重新下载回来逐个算哈希，三份全部与 `C:\dev\rel\` 下源文件逐字节相同——传输与存储环节没有变化。
+- **凭据说明**：本机原本没有任何 GitHub 写凭据（GitHub 连接器只暴露读工具，没有创建 Release 与上传资产的能力），本轮由用户临时提供细粒度 PAT 完成推送与发布。token 只进内存，未写入 `.gitconfig`、仓库 remote、任何项目文件或命令输出；用完应由用户撤销。
+- **遗留（如实）**：VirusTotal 复检未做，发布说明里写的是「本版尚未上传」，补做后更新那一行；正式版包只验证了覆盖安装与启动，**连 Z50 的取景 / 回传 / 相机图库懒加载尚未在正式包上实测**（此前只在测试线验过），r52 懒加载仍待实机验收。
+- 测试线 `com.spektralabcam.revamp`（装机并存）与 revamp 分支保留未动；后续若继续演进，需另定它与 main 的关系。
