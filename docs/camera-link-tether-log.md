@@ -918,3 +918,54 @@ r48 那次提交里，计数行、状态文案、释放档名表都改到了，*
 2. 相机图库枚举要不要给缩略图与 EXIF 加数量上限（纯性能，可见行为会变）。
 3. 联机页顶部机身自报名（`Nikon Z 50 · 固件号`）是否也隐掉。
 
+
+## R52（2026-12-02）：相机图库预览改懒加载——枚举只取前 36 张，其余滑到才补
+
+### 一、先回答「超过 36 张以外的是不是滑到那里才出现」
+
+改之前**不是**：`fetchCameraPhotos` 枚举完就把整页 120 张的缩略图（`0x100A`）和 EXIF（`0x101B` 读头 32KB）一次性全取完，`_cameraFiles` 只在最后赋值一次，所以体验是「转圈很久 → 整屏一起蹦出来」。如果只把上限砍到 36 而不做别的，第 37 张开始会**永远是灰块**（滑过去也不会出现），因为一次枚举之后就再没有第二次取预览的机会。
+
+本轮把它做成真正的视口懒加载，所以答案是：**是的，第 36 张以后，滑到那一行才去机身取那一行的缩略图和参数摘要**。文件名/大小/勾选框在枚举时就有了（枚举本身很快，卡是慢在预览上），滑过去约 0.3–1 秒补出预览图与 F·快门·ISO 那行小字。
+
+### 二、协议层（`NikonPtpClient.kt`）
+
+- `fetchCameraPhotos(...)` 新增 `previewLimit: Int = 36`：只对页内前 36 个发 `0x100A` + `0x101B`，之后的原样进列表（`thumb`/`exif` 为 null）。往返数从最多约 240 次降到约 72 次（36×2，RAW 只 1 次）。
+- 新增 `fetchPreview(handle, isRaw): Pair<ByteArray?, String?>`：单张补齐，命令与枚举时那段完全同款（RAW 只取缩略图，不读 `0x101B`——NEF 头 32KB 不是 ExifInterface 想读的 JPEG 结构）。失败返回 `(null, null)`。
+- 命令串行化没动：`operation()` 里 `c.mutex.withLock`，补取请求自然排在取景帧与参数轮询后面，不会并发踩 socket。
+
+### 三、数据层（`NikonTether.kt`）
+
+- `loadCameraFiles(count = 120, previewLimit = 36)`；读完成功文案改成「相机图库：N 个文件（前 36 张已取预览）」，能一眼看出懒加载生效。
+- 新增 `requestPreview(file)`，四道闸：`usingUsb` / 未连接 / 正在枚举或正在下载 → 直接跳过；**取景中跳过**（`client.isLiveViewActive`，别和 `0x9203` 抢通道）。
+- `previewTried` 句柄集：一张只试一次。机身不给缩略图的（部分 NEF、被拒的 `0x100A`）不会每次组合都重发；`previewPending` 防同一张并发重入。`loadCameraFiles` 重新枚举时两个集合都清空。
+- 补到结果按 `handle` 原地 `copy` 回列表，不动顺序、不动勾选。
+
+### 四、界面层（`CameraLinkScreen.kt`，图库页）
+
+三个坑，都是必须改才能成立：
+
+1. 原来图库列表是 `Column + verticalScroll`，**整列一次性组合**——在这种结构里加「行内触发」等于给全部 120 行同时发请求，等于没做懒加载。已改成 `LazyColumn` + `items(files, key = { it.handle })`，只有进入可视区的行才组合。标题行（相机存储卡 / 新→旧 / 读取 / 全选）和状态文案移到列表外吸顶，底部「取回选中」栏不变。
+2. `SelectableFileRow` 里 `remember(file.handle) { decode(file.thumb) }`——键只有句柄，补到缩略图后**不会重新解码**，图照样不显示。已改成 `remember(file.handle, file.thumb)`。
+3. 勾选状态原来是 `remember(files) { ... }`，而懒加载每补一张就替换整个 `files` 列表 → 勾一次选中的图，滑两下勾选全被清空。已改成 `remember { mutableStateOf(setOf<Int>()) }`（按句柄存，重新枚举后 `chosen` 用 `files.filter` 过滤，残留句柄不会带进下载）。
+
+触发点：行内 `LaunchedEffect(file.handle, file.thumb) { if (thumb == null && exif == null) onPreview(file) }`，`onPreview = { NikonTether.requestPreview(it) }`。
+
+### 五、有意没做
+
+- 没做「滑过去立刻取消离开的行」：请求量已经很小，取消反而要多维护协程表。
+- 没把 `count` 从 120 砍小：枚举本身不是瓶颈，砍了会让卡上文件显示不全。
+- 没给补取加进度条/占位动画：保持灰底 +「RAW/JPG」文字占位，与 r51 一致。
+
+### 六、验证与装机状态
+
+- `BUILD SUCCESSFUL in 53s`；包 `C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r52.apk`，50.69 MB，SHA16 `A9463D7F648585CA`；`versionCode 1003` / `versionName 1.1.0` 未动（未发布仓库前不升号）。
+- 提交 `70dd3d1`（分支 `revamp`），tag `checkpoint-20261202-r52`，已推本地镜像 `C:\dev\speklabcam`；仍未推 GitHub。
+- **已装机**：15:48:06 `install -r` 成功，`dumpsys package` 复核 `versionCode=1003 / versionName=1.1.0 / lastUpdateTime=2026-12-02 15:48:06`，首页已拉起（进程在）。走的是 `adb connect 192.168.31.131:5555`（`adb mdns services` 仍无广播，mdns 那条名字这次没用上）。
+
+### 七、装机后要重点看
+
+1. 打开图库是否明显变快（前 36 张先出，整页不再等 240 次往返）。
+2. 滑到第 37 张及以后，缩略图与 F·快门·ISO 是否在滑到后 1 秒内补齐；有没有一直空白的行（若有，看是不是机身 `0x100A` 被拒）。
+3. 勾选若干张后继续滑动、再补预览，勾选是否还在（`remember(files)` 改动的验证点）。
+4. 取景页开着时进图库滑动画，确认没有把取景帧拖卡（`isLiveViewActive` 闸门）。
+
