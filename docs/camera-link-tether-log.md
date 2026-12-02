@@ -506,3 +506,39 @@
 遗留隐患：
 - RAW+精细 用的 10 是按枚举递推（8/9/10 = RAW+基本/标准/精细），需真机点一次确认；若仍被拒就改 9/8 逐个试。
 - 0x500A 写入依赖机身接受 UINT16 SetDevicePropValue；若机身在这个 profile 下彻底不放行，只能显示不可改。
+
+## R44（2026-12-02）：把参考实现（youdangshi/NikonCameraControl「妮妮」）整份拉下来逐条比对
+
+调试内容（用户实测 r43）：对焦模式、画质仍有错；ISO 调到 0.7 / 1.7 / 2.7 这类档位设不进去，机身自己落到临近档。说明 r43 的「固定枚举 + 强制 2 字节」没有命中真正差异，本轮不再猜，按仓库 HEAD（main 分支）原文逐条核。
+
+拉到的原文（`C:\dev\tmp\nini_head\`，走 raw.githubusercontent.com）：`api.js`(50710B)、`ptpip.js`(32375B)、`nikonProperties.js`(10514B)、`cameraControlCatalog.js`(4737B)、`ptpPropertyDesc.js`(2703B)、`CameraControlPanel.jsx`(29250B)、`nikonModels.js`(4362B)。本地旧副本（`C:\dev\tmp\nini\`）里的 api.js/ptpip.js 是过期版本，且缺 cameraControlCatalog.js / ptpPropertyDesc.js / CameraControlPanel.jsx / nikonModels.js 四个关键文件——之前几轮正是缺这几个文件才在猜。
+
+逐条差异（左边妮妮，右边我方 r43 之前的做法）：
+1. 写属性前：她 `encodePropValue → SetDevicePropValue(0x1016)` 一步到位，全程不发 Nikon 私有命令；0x90C8 DeviceReady 只在 StartLiveView 之后用来等传感器就绪。我方每次写属性前都先发一发 0x90C8（机身回 0xA002），白丢 60ms 还把事务顺序搞乱。**已去掉。**
+2. 下发宽度：她的优先级是「0x5010→2、0x500D→4 → 其余先按 desc 声明的 dataType(0x0001..0x0006) → 声明无效(0xFFFF/0/0x0007/0x0008) 才查 UINT8_PROPS→1 / UINT16_PROPS→2 / 否则 4」。`UINT16_PROPS` 里明确包含 ExposureIndex(ISO 0x500F)、FocusMode、CompressionSetting、WhiteBalance、ImageSize、FNumber、Metering、FlashMode、ExposureProgramMode、StillCaptureMode、BurstNumber、0xD063、0xD0F5。我方 `ptpTypeSize` 把 0xFFFF 当成 **1 字节**，而 ISO 又不在强制宽度表里 → 机身没声明类型码时 ISO 被截成 1 字节（mod 256），机身只能吸附到最近合法档 → **正是「调到某档变成临近档」的形状**。**已改成她的优先级。**
+3. 写后校验：她写完立刻 `GetDevicePropValue(0x1015)` 回读，比对目标值，不一致提示「目标 X，读回 Y」，并把响应码/耗时/原始 hex 记进 propertyDiagnostics。我方原来把整个面板 15 项重读一遍（30 多个包，慢且容易把会话带偏），而且只写「参数写入被拒绝」不带响应码——0x2014(格式/宽度错)、0x2015(取值不在枚举里)、0x2019(机身忙) 三种完全不同的病因混成一句话。**已改成只回读被写那一项 + 打印 PTP 响应码、下发宽度、回读值。**
+4. 档位来源：她的 ISO/快门/光圈目录全部来自 `GetDevicePropDesc`（enumeration 直接用 values；range 用 min+i*step），只有拿不到枚举才退回通用表并按 min/max 裁切。我方 0x5004 的「RAW+精细=10」是 r43 自己递推的码，机身枚举里到底有没有 10 从没确认过 → 写进去被拒。**已改成机身枚举优先，认不出的码不进下拉。**
+5. 曝光补偿：她的 EV 表是 `…0.333 / 0.666 / 1 / 1.333 / 1.666…`，写的是 `round(ev*1000)` → **⅔ 档是 666**；我方 `round(i/3.0*1000)` 出来是 **667**，而 0x5010 的格点通常是 333 的整数倍递推，⅓ 档（333）两边一致、**只有 ⅔ 档差 1** → 机身吸附临近档，症状就是「0.7、1.7、2.7 设不进」。**已改成：机身枚举优先，其次整数除法表（333/666/1000/1333/1666…）。**
+6. 对焦模式码：她只有 MF=1、AF-S=32784、AF-C=32785、AF-A=32786；**32787(0x8013) 在她的表里属于白平衡「预设」，不是对焦档**——我方 r43 标的「AF-F」是猜的，已删，机身多报的认不出码不再进下拉（避免又冒出一个 32787）。
+7. 0xD161 补发：她全仓库没有这个属性码（尼康私有位只有 0xD10B 记录介质、0xD1A6 取景选择器、0xD1AC 取景尺寸、0xD1F0 应用模式、0xD063 自拍、0xD0F5 自拍照数），对焦模式她只写标准位 0x500A。**已去掉 0xD161 补发**，改为遇 0x2019（机身忙）同宽度补发一次。
+8. ISO 语义：她把 0x500F 原值直接当 ISO 数字显示，`0xFFFFFFFF` 显示成 AUTO。我方原来直接打印原始值——若机身用 `100×log2(ISO/3.125)` 编码，界面上就会出现 500/567/667 这种看不懂的数。**已加判定：整段取值域 ≤1200 才算对数编码，统一显示成真实 ISO，判不准一律按字面值，不瞎换算。**
+9. 曝光模式：她是直接写 0x500E（M=1 / P=2 / A=3 / S=4 / AUTO=32784 / U1-3=32848-50），我方原来 0x500E 只读。**「基本曝光」标题右侧的 M/A/S/P 现在可以点开直接切。**
+10. 她那边的机型表里 **Z50 标的是 `experimental`（只有 Z30 是 verified）**，备注写着「参数范围和取景格式需要真机确认」。所以她的常量表只能当协议口径参考，不能当 Z50 的真值表——本轮同时加了 desc 原文日志，让 Z50 自己把话说清楚。
+
+改动内容：
+- `NikonPtpClient`：新增 `fallbackWidth()` / `writeWidthFor()`（照抄她的 encodePropValue 优先级）；`ptpTypeSize()` 不再把 0xFFFF 当 1 字节，改返回 0=未知；`setPropRawValue()` 去掉写前 DeviceReady、返回 PTP 响应码、支持强制宽度；新增 `describeProp()` / `dumpPanelDiag()`；`writePanelProp()` 返回 `PropWriteResult(accepted, responseCode, width, readback)` 并做写后单项回读（0x5010 还原 int16 符号）；删掉 `forcedSize()` / `typeOfSize()`；`fallbackProp()` 的类型码改成 0xFFFE，日志里能一眼看出这组档位是兜底表而不是机身报的。
+- `NikonTether`：抽 `applyDescs()`；`refreshProps()` 增打「ISO域 / 对焦域 / 画质域」的类型码、可写位、档位数与取值（对数编码时显示换算后的真实 ISO），首轮再打 4 条 desc 原始 hex；`writeProp()` 改为单项回读，日志区分「已写入并确认 / 机身改了值：发 X → 实际 Y / 被拒（宽度N，PTP 0x…）」。
+- `CameraLinkScreen`：`biasOptions(prop)` 机身枚举优先 + 整数除法 1/3 档表；新增 `ISO_LADDER` / `isoIsEncoded()` / `isoRealOf()` / `isoRawOf()` / `isoOptions(prop)`，ISO 格显示真实 ISO；画质 `qualityChoices()` 改为机身枚举优先（去掉与 `qualityOptions()` 互相矛盾的两套档位表，删掉 `qualityOptions()`）；对焦模式按 `focusOptions()` 只保留有确定文案的四档；「基本曝光」标题右侧的曝光模式改成可点开的 M/P/A/S 下拉；删掉 `0x8013 → AF-F`。
+
+成功与否：编译通过（BUILD SUCCESSFUL 1m16s）+ 装机成功。包 C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r44.apk（SHA16 0FEEFB3C903B659A），lastUpdateTime 2026-12-02 09:00:24。
+
+**本轮要用户回报的三条日志（这是下一轮定位的全部依据）**
+1. 连接后进「控制与取景」，日志里 `ISO域 …` / `对焦域 …` / `画质域 …` 三行 + 四条 `desc 0x… type=… getSet=… form=… hex=…`。
+2. 点一个设不进去的 ISO 档（比如原来 0.7 那档），把「参数已写入并确认 / 机身改了值：发 X → 实际 Y / 参数写入被拒（N字节，PTP 0x…）」那一行截出来。
+3. 对焦模式点 AF-S，同样把那一行截出来（响应码 0x2014=宽度错、0x2015=值不在枚举、0x2019=机身忙、0x2005=不支持，四种病因的修法完全不同）。
+
+遗留隐患：
+- `fallbackProp()` 仍会在描述解析失败时给一组固定档位；类型码已标 0xFFFE，日志能区分，但真机上这组值仍可能不被机身接受。
+- 对焦区域 0xD0F0/0xD0F3/0xD056 在 Z50 上仍读不到，显示横线属预期。
+- 若机身把 0x500F 报成 range 且 step 是整数（例如 min=500/step=33），生成格点仍可能与机身真实格点（33.33 递推）差 1；本轮日志会直接暴露 min/max/step 与回读值，下一轮按真值改。
+

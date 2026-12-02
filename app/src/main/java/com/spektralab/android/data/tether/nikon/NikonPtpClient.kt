@@ -977,13 +977,31 @@ class NikonPtpClient {
         }
     }
 
-    /** PTP 数据类型码与字节宽度 */
+    /** PTP 数据类型码与字节宽度；0xFFFF 一类异常码返回 0，表示机身没声明。 */
     private fun ptpTypeSize(dataType: Int): Int = when (dataType) {
-        0x0001, 0x0002, 0xFFFF -> 1
+        0x0001, 0x0002 -> 1
         0x0003, 0x0004 -> 2
         0x0005, 0x0006 -> 4
         0x0007, 0x0008 -> 8
+        else -> 0
+    }
+
+    /**
+     * 机身没声明类型码时的宽度，口径与参考实现（妮妮 encodePropValue）一致：
+     * Z 系把这些属性都按 UINT16 报，少数私有位是 UINT8，其余按 4 字节。
+     */
+    private fun fallbackWidth(code: Int): Int = when (code and 0xffff) {
+        0xD10B, 0xD1A6, 0xD1F0 -> 1
+        0x5001, 0x5003, 0x5004, 0x5005, 0x5007, 0x5008, 0x500A, 0x500B, 0x500C,
+        0x500E, 0x500F, 0x5013, 0x5018, 0xD063, 0xD0F5, 0xD1AC -> 2
         else -> 4
+    }
+
+    /** 下发值的字节宽度：先按机身声明的类型码，声明无效再按参考实现的宽度表。 */
+    private fun writeWidthFor(code: Int, dataType: Int): Int = when (code and 0xffff) {
+        0x5010 -> 2   // 曝光补偿固定小端 2 字节有符号
+        0x500D -> 4   // 快门按 100µs 单位、4 字节下发
+        else -> ptpTypeSize(dataType).takeIf { it > 0 } ?: fallbackWidth(code)
     }
 
     private fun readLeRaw(bytes: ByteArray, offset: Int, size: Int): Long {
@@ -1012,31 +1030,49 @@ class NikonPtpClient {
     }
 
     /**
-     * 按相机枚举/范围的原生值下发属性（设置前先发尼康 DeviceReady 0x90C0）。     * @param dataType 由 fetchPropDesc 返回的 PTP 数据类型码     */
-    suspend fun setPropRawValue(propCode: Short, dataType: Int, rawValue: Long): Boolean = withContext(Dispatchers.IO) {
-        if (!_isConnected.value) return@withContext false
-        try {
-            // 部分机身（含 Z50 一类）对本会话的 DeviceReady 会回 0xA002；拒绝不影响后面的属性写入，忽略即可。
-            runCatching { sendOperation(OP_NIKON_DEVICE_READY) }
-            delay(60)
-            val size = ptpTypeSize(dataType)
-            val bytes = ByteArray(size)
-            var v = rawValue
-            for (i in 0 until size) { bytes[i] = (v and 0xFF).toByte(); v = v shr 8 }
-            return@withContext setDevicePropValue(propCode, bytes)
-        } catch (e: CancellationException) { throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "下发属性原始值失败: 0x${"%04X".format(propCode.toInt() and 0xFFFF)}", e)
-            return@withContext false
+     * 按相机枚举/范围的原生值下发属性 (SetDevicePropValue, 0x1016)。
+     * 与参考实现一致：写入前不再发尼康 DeviceReady——本会话里机身对它会回 0xA002，
+     * 参考实现也从来没有用它给属性写入开道。
+     * @param forceWidth 大于 0 时强制按该宽度下发（被拒后试探宽度用）
+     * @return PTP 响应码，0x2001=成功；-1=未连接或异常
+     */
+    suspend fun setPropRawValue(propCode: Short, dataType: Int, rawValue: Long, forceWidth: Int = 0): Int =
+        withContext(Dispatchers.IO) {
+            if (!_isConnected.value) return@withContext -1
+            try {
+                val size = if (forceWidth > 0) forceWidth else writeWidthFor(propCode.toInt(), dataType)
+                val bytes = ByteArray(size)
+                var v = rawValue
+                for (i in 0 until size) { bytes[i] = (v and 0xFF).toByte(); v = v shr 8 }
+                setDevicePropValue(propCode, bytes)
+                return@withContext lastResponseCode
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "下发属性原始值失败: 0x${"%04X".format(propCode.toInt() and 0xFFFF)}", e)
+                return@withContext -1
+            }
         }
-    }
 
-    /** 读取属性当前原始值（按给定数据类型宽度解析） */
+    /** 读取属性当前原始值（按给定数据类型宽度解析，宽度无效时按参考实现兜底） */
     suspend fun getPropRawValue(propCode: Short, dataType: Int): Long? {
         val bytes = getDevicePropValue(propCode) ?: return null
-        val size = ptpTypeSize(dataType).coerceAtMost(bytes.size)
+        val size = (ptpTypeSize(dataType).takeIf { it > 0 } ?: fallbackWidth(propCode.toInt())).coerceAtMost(bytes.size)
         if (size <= 0) return null
         return readLeRaw(bytes, 0, size)
+    }
+
+    /** 诊断用：把属性描述的头字段与原始字节拼成一行，供联机日志打印。 */
+    suspend fun describeProp(propCode: Short): String = withContext(Dispatchers.IO) {
+        val bytes = runCatching { getDevicePropDesc(propCode) }.getOrNull()
+        if (bytes == null || bytes.size < 5) return@withContext "无描述(${bytes?.size ?: -1}B)"
+        val head = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val code = head.short.toInt() and 0xffff
+        val type = head.short.toInt() and 0xffff
+        val getSet = head.get().toInt() and 0xff
+        val size = ptpTypeSize(type)
+        val form = if (size > 0 && bytes.size >= 6 + size * 2) bytes[5 + size * 2].toInt() and 0xff else -1
+        val hex = bytes.take(28).joinToString("") { "%02x".format(it) }
+        "0x%04X type=0x%04X(%d) getSet=%d form=%d len=%d hex=%s".format(code, type, size, getSet, form, bytes.size, hex)
     }
 
     /** 读取曝光模式码 (0x500E): 1=手动M, 2=程序自动P, 3=光圈优先A, 4=快门优先S；null=读取失败 */
@@ -1074,30 +1110,15 @@ class NikonPtpClient {
     }
 
     /**
-     * 读取面板属性描述（含当前值、枚举/范围），供联机参数面板展示。
-     * 单项失败只跳过；连续失败说明这条通道不放行属性读取，立刻收手，避免把 PTP/IP 会话拖乱。
-     */
-    /**
-     * 只有两个属性必须按固定宽度下发（与参考实现一致）：
-     * 曝光补偿 0x5010 是小端 2 字节有符号，快门 0x500D 是 micros→raw 的 4 字节。
-     * 其余一律跟随 DevicePropDesc 声明的 dataType——之前强行统一宽度反而把 ISO、对焦模式、画质弄坏了。
-     */
-    private fun forcedSize(code: Int): Int? = when (code and 0xffff) {
-        0x5010 -> 2
-        0x500D -> 4
-        0x500A -> 2   // 对焦模式：机身描述类型码 0xFFFF，按 UINT16 下发
-        0x5004 -> 2   // 画质：同上
-        else -> null
-    }
-
-    /**
      * 对焦模式 0x500A、画质 0x5004 在 Z 系机身上把描述类型码报成 0xFFFF，描述解析不了。
-     * 这两个属性的枚举是固定的，当前值用 GetDevicePropValue 直读兜底，写的时候按 UINT16。
+     * 对焦档按参考实现的固定枚举兜底；画质那组值没有参考依据，只作显示兜底，真实取值以下发的
+     * 机身枚举和日志里的 desc 为准。
      */
     private suspend fun fallbackProp(code: Short): PropDesc? {
+        // 类型码填 0xFFFE：日志里一眼能看出这组档位是兜底表，不是机身报的。
         val meta = when (code.toInt() and 0xffff) {
-            0x500A -> Pair(0x0004, longArrayOf(1L, 32784L, 32785L, 32786L))
-            0x5004 -> Pair(0x0004, longArrayOf(2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L))
+            0x500A -> Pair(0xFFFE, longArrayOf(1L, 32784L, 32785L, 32786L))
+            0x5004 -> Pair(0xFFFE, longArrayOf(2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L))
             else -> return null
         }
         val bytes = runCatching { getDevicePropValue(code) }.getOrNull() ?: return null
@@ -1109,9 +1130,13 @@ class NikonPtpClient {
         return PropDesc(meta.first, true, current.toLong(), meta.second, 0L, 0L, 0L)
     }
 
-    /** 把声明类型码换成指定宽度对应的类型码（仅用其宽度，值仍然是小端原始值）。 */
-    private fun typeOfSize(size: Int): Int = if (size <= 1) 0x0002 else if (size == 2) 0x0004 else 0x0006
+    /** 一次面板属性写入的结果：响应码、实际下发宽度、写完回读到的原始值（读不到为 Long.MIN_VALUE）。 */
+    data class PropWriteResult(val accepted: Boolean, val responseCode: Int, val width: Int, val readback: Long)
 
+    /**
+     * 读取面板属性描述（含当前值、枚举/范围），供联机参数面板展示。
+     * 单项失败只跳过；连续失败说明这条通道不放行属性读取，立刻收手，避免把 PTP/IP 会话拖乱。
+     */
     suspend fun readPanelProps(): Map<Short, PropDesc> {
         val out = mutableMapOf<Short, PropDesc>()
         var failures = 0
@@ -1132,15 +1157,33 @@ class NikonPtpClient {
         return out
     }
 
-    /** 写回面板属性（先 DeviceReady 再 SetDevicePropValue），返回是否成功。 */
-    suspend fun writePanelProp(code: Short, dataType: Int, raw: Long): Boolean {
-        val type = forcedSize(code.toInt())?.let { typeOfSize(it) } ?: dataType
-        val ok = setPropRawValue(code, type, raw)
-        // Z50 一类机身把对焦模式放在尼康私有位 0xD161，0x500A 写不进时补一发
-        if (!ok && (code.toInt() and 0xffff) == 0x500A) {
-            return setPropRawValue(0xD161.toShort(), type, raw)
+    /** 面板里三个争议属性的描述原文，一次日志说清楚类型码、可写位、取值域。 */
+    suspend fun dumpPanelDiag() {
+        for (code in listOf(0x500F.toShort(), 0x500A.toShort(), 0x5004.toShort(), 0x5010.toShort())) {
+            val text = runCatching { describeProp(code) }.getOrDefault("描述读取异常")
+            activeListener?.onLog("desc $text")
+            delay(60)
         }
-        return ok
+    }
+
+    /**
+     * 写回面板属性：与参考实现同口径——直接 SetDevicePropValue，写完立刻 GetDevicePropValue 回读比对。
+     * 宽度按机身声明的类型码走，类型码无效（0xFFFF）时按参考实现的 UINT16/UINT8 属性表兜底。
+     */
+    suspend fun writePanelProp(code: Short, dataType: Int, raw: Long): PropWriteResult {
+        val size = writeWidthFor(code.toInt(), dataType)
+        var resp = setPropRawValue(code, dataType, raw)
+        // 0x2019 = 机身正忙（取景中改对焦模式常见），稍等一下补发一次。
+        if (resp == 0x2019) {
+            delay(260)
+            resp = setPropRawValue(code, dataType, raw)
+        }
+        if (resp != 0x2001) return PropWriteResult(false, resp, size, Long.MIN_VALUE)
+        var back = getPropRawValue(code, dataType) ?: Long.MIN_VALUE
+        if (back != Long.MIN_VALUE && (code.toInt() and 0xffff) == 0x5010 && back > 0x7FFF) {
+            back -= 0x10000   // 曝光补偿是 int16，回读要还原符号
+        }
+        return PropWriteResult(true, resp, size, back)
     }
 
     /**

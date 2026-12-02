@@ -132,6 +132,8 @@ object NikonTether {
     @Volatile private var attemptSeq = 0
     /** 参数面板是否已为本轮连接读过了。 */
     @Volatile private var propsLoaded = false
+    /** 每轮连接只打一次属性描述原文，够定位问题又不刷屏。 */
+    @Volatile private var panelDiagDone = false
 
     private var appContext: Context? = null
 
@@ -284,6 +286,7 @@ object NikonTether {
         attemptSeq++
         reconnectJob?.cancel(); reconnectJob = null
         propsLoaded = false
+        panelDiagDone = false
         _cameraProps.value = emptyMap()
         lastContext = context.applicationContext
         lastIp = ip
@@ -425,6 +428,21 @@ object NikonTether {
         }
     }
 
+    private fun applyDescs(desc: Map<Short, NikonPtpClient.PropDesc>) {
+        _cameraProps.value = desc.mapKeys { (code, _) -> code.toInt() }.mapValues { (code, d) ->
+            PanelProp(
+                code = code,
+                writable = d.writable,
+                dataType = d.dataType,
+                current = d.currentRaw,
+                options = d.enumValues.toList(),
+                min = d.rangeMin,
+                max = d.rangeMax,
+                step = d.rangeStep,
+            )
+        }
+    }
+
     fun refreshProps(force: Boolean = false) {
         if (!connected.value) return
         if (propsLoaded && !force) return
@@ -432,55 +450,69 @@ object NikonTether {
         scope.launch {
             runCatching {
                 val desc = client.readPanelProps()
-                _cameraProps.value = desc.mapKeys { (code, _) -> code.toInt() }.mapValues { (code, d) ->
-                    PanelProp(
-                        code = code,
-                        writable = d.writable,
-                        dataType = d.dataType,
-                        current = d.currentRaw,
-                        options = d.enumValues.toList(),
-                        min = d.rangeMin,
-                        max = d.rangeMax,
-                        step = d.rangeStep,
-                    )
-                }
+                applyDescs(desc)
+                val iso = desc[0x500F.toShort()]
+                val focus = desc[0x500A.toShort()]
+                val quality = desc[0x5004.toShort()]
                 note(
                     "参数 raw：快门0x500D=" + (desc[0x500D.toShort()]?.currentRaw ?: -1L) +
                     " 光圈0x5007=" + (desc[0x5007.toShort()]?.currentRaw ?: -1L) +
-                    " ISO0x500F=" + (desc[0x500F.toShort()]?.currentRaw ?: -1L) +
+                    " ISO0x500F=" + (iso?.currentRaw ?: -1L) +
                     " 补偿0x5010=" + (desc[0x5010.toShort()]?.currentRaw ?: -1L) +
                     " 快门档位数=" + (desc[0x500D.toShort()]?.enumValues?.size ?: 0)
                 )
+                // 三个争议属性的机身原话：类型码、可写位、取值域，日志一次看全。
+                note("ISO域 type=0x" + Integer.toHexString(iso?.dataType ?: -1) +
+                        " 可写=" + (iso?.writable == true) +
+                        " 档位数=" + (iso?.enumValues?.size ?: 0) +
+                        " 值=" + (iso?.enumValues?.take(12)?.joinToString(",") ?: "范围${iso?.rangeMin}~${iso?.rangeMax}/${iso?.rangeStep}"))
+                note("对焦域 type=0x" + Integer.toHexString(focus?.dataType ?: -1) +
+                        " 可写=" + (focus?.writable == true) +
+                        " 值=" + (focus?.enumValues?.joinToString(",") ?: "无"))
+                note("画质域 type=0x" + Integer.toHexString(quality?.dataType ?: -1) +
+                        " 可写=" + (quality?.writable == true) +
+                        " 值=" + (quality?.enumValues?.joinToString(",") ?: "无"))
+                if (!panelDiagDone) {
+                    panelDiagDone = true
+                    client.dumpPanelDiag()   // desc 原始字节，定位类型码/宽度争议用
+                }
                 note(if (desc.isEmpty()) "相机没有放行任何拍摄参数（无线 profile 限制）" else "已读取 ${desc.size} 项拍摄参数")
             }.onFailure { note("读取拍摄参数失败：${it.message}") }
         }
     }
 
-    /** 写回单个面板属性；先本地生效再回读校正，失败写日志。 */
+    /** 写回单个面板属性；机身回了什么码、写进去什么值，全部落到日志，失败再回滚显示。 */
     fun writeProp(code: Int, raw: Long) {
         val prop = _cameraProps.value[code] ?: return
         // 乐观更新：立刻把界面上的值换掉，避免"设成功了但显示还是旧值"
         _cameraProps.value = _cameraProps.value + (code to prop.copy(current = raw))
+        val hex = "0x" + code.toString(16)
         scope.launch {
-            val ok = runCatching { client.writePanelProp(code.toShort(), prop.dataType, raw) }.getOrDefault(false)
-            note(if (ok) "参数已写入：0x${code.toString(16)} = $raw" else "参数写入被拒绝：0x${code.toString(16)}")
-            if (!ok) _cameraProps.value = _cameraProps.value + (code to prop)
-            // 无论成败都立刻回读一次真实值，避免机身把值夹到档位上而界面还停在我们填的数
-            runCatching {
-                val desc = client.readPanelProps()
-                _cameraProps.value = desc.mapKeys { (c, _) -> c.toInt() }.mapValues { (c, d) ->
-                    PanelProp(
-                        code = c,
-                        writable = d.writable,
-                        dataType = d.dataType,
-                        current = d.currentRaw,
-                        options = d.enumValues.toList(),
-                        min = d.rangeMin,
-                        max = d.rangeMax,
-                        step = d.rangeStep,
-                    )
-                }
+            val result = runCatching { client.writePanelProp(code.toShort(), prop.dataType, raw) }
+                .getOrNull()
+            if (result == null) {
+                note("参数写入异常：$hex = $raw")
+                _cameraProps.value = _cameraProps.value + (code to prop)
+                return@launch
             }
+            if (!result.accepted) {
+                note("参数写入被拒：$hex = $raw（${result.width}字节，PTP 0x" +
+                        Integer.toHexString(result.responseCode) + "）")
+                _cameraProps.value = _cameraProps.value + (code to prop)
+                return@launch
+            }
+            val back = result.readback
+            if (back == Long.MIN_VALUE) {
+                note("参数已写入：$hex = $raw（${result.width}字节，回读失败）")
+                return@launch
+            }
+            if (back == raw) {
+                note("参数已写入并确认：$hex = $raw（${result.width}字节）")
+                return@launch
+            }
+            // 机身把值挪到了别的档位：界面按机身真值显示，别停在我们发出去的数上。
+            note("机身改了值：$hex 发 $raw → 实际 $back（${result.width}字节，按机身值显示）")
+            _cameraProps.value = _cameraProps.value + (code to prop.copy(current = back))
         }
     }
 

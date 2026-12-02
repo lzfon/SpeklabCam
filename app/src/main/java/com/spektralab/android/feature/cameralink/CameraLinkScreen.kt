@@ -663,7 +663,7 @@ private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_DRIVE to "释放
 /** 枚举类属性的显示文案（取妮妮在 Z30 上验过的口径）。 */
 private fun enumLabel(code: Int, raw: Long): String? = when (code) {
     PROP_FOCUS_MODE -> when (raw) {
-        1L -> "MF"; 0x8010L -> "AF-S"; 0x8011L -> "AF-C"; 0x8012L -> "AF-A"; 0x8013L -> "AF-F"; else -> null
+        1L -> "MF"; 0x8010L -> "AF-S"; 0x8011L -> "AF-C"; 0x8012L -> "AF-A"; else -> null
     }
     PROP_METERING -> when (raw) {
         2L -> "中央重点"; 3L -> "矩阵"; 4L -> "点测光"; 0x8010L -> "亮部重点"; else -> null
@@ -702,28 +702,28 @@ private fun enumOptions(code: Int): List<Long> = when (code) {
     else -> emptyList()
 }
 
-/** 画质三档：机身枚举里 ≤4 的是 JPEG 档位（2=基本、3=标准、4=精细），精细取其中最高一档；
- *  RAW 取 5 以上、0x8000 以下的第一项；RAW+精细取 0x8000 以上最后一项。 */
+/** 画质档位：机身报了枚举就只给枚举里认识的码；没报才用 Z 系实测的 4/7/10 兜底。 */
 private fun qualityChoices(prop: NikonTether.PanelProp): List<Pair<Long, String>> {
     // Z 系实测：4 = 精细，7 = RAW，8/9/10 = RAW+基本/标准/精细（2 基本、3 标准）。
-    // 画质描述在 Z50 上类型码异常，取不到枚举，这里按实测固定档位展示。
-    return listOf(4L to "精细", 7L to "RAW", 10L to "RAW+精细")
+    val fromCamera = prop.options.filter { enumLabel(PROP_QUALITY, it) != null }.distinct().sorted()
+    val values = if (fromCamera.isNotEmpty()) fromCamera else listOf(4L, 7L, 10L)
+    return values.map { it to (enumLabel(PROP_QUALITY, it) ?: "$it") }
 }
 
 /** 某格点开后要给的档位列表（值 + 文案）。 */
 private fun choicesOf(code: Int, prop: NikonTether.PanelProp): List<Pair<Long, String>> =
     if (code == PROP_QUALITY) qualityChoices(prop)
-    else optionsOf(code, prop).map { it to valueLabel(code, it) }
+    else optionsOf(code, prop).map { it to valueLabel(code, it, prop) }
 
 /** 画质按 ordinal 标定，其余仍走枚举文案。 */
 private fun qualityLabel(prop: NikonTether.PanelProp, raw: Long): String =
-    qualityChoices(prop).firstOrNull { it.first == raw }?.second ?: "—"
+    qualityChoices(prop).firstOrNull { it.first == raw }?.second ?: "$raw"
 
 /** 某格显示什么：曝光四项走档位吸附文案，其余走枚举文案，取不到就显示原始数字。 */
 private fun paramDisplay(code: Int, prop: NikonTether.PanelProp): String = when (code) {
     PROP_SHUTTER -> shutterLabel(prop.current)
     PROP_APERTURE -> apertureLabel(prop.current)
-    PROP_ISO -> "${prop.current}"
+    PROP_ISO -> if (prop.current == 0xFFFFFFFFL) "AUTO" else "${isoRealOf(prop.current, isoIsEncoded(prop))}"
     PROP_BIAS -> biasLabel(prop.current)
     PROP_QUALITY -> qualityLabel(prop, prop.current)
     else -> enumLabel(code, prop.current) ?: "${prop.current}"
@@ -773,7 +773,71 @@ private fun biasLabel(raw: Long): String {
 
 private fun shutterOptions(): List<Long> = SHUTTER_LADDER.map { shutterRawOf(it.first) }.distinct().sorted()
 
-private fun biasOptions(): List<Long> = (-9..9).map { Math.round(it / 3.0 * 1000.0) }
+/** 曝光补偿一格 = 1/3 EV；档位表与参考实现同口径（毫EV 取整，2/3 档是 666 而不是 667）。 */
+private fun biasOptions(prop: NikonTether.PanelProp): List<Long> {
+    if (prop.options.isNotEmpty()) return prop.options.sorted()   // 机身自己报的格点最准
+    val out = ArrayList<Long>()
+    for (i in -15..15) {
+        val milli = i * 1000 / 3
+        if (prop.min != prop.max && (milli < prop.min || milli > prop.max)) continue
+        out.add(milli.toLong())
+    }
+    return out
+}
+
+/** 机身 ISO 阶梯（1/3 档），机身不报枚举时用它换算。 */
+private val ISO_LADDER = listOf(
+    50L, 64L, 80L, 100L, 125L, 160L, 200L, 250L, 320L, 400L, 500L, 640L, 800L,
+    1000L, 1250L, 1600L, 2000L, 2500L, 3200L, 4000L, 5000L, 6400L, 8000L,
+    10000L, 12800L, 16000L, 20000L, 25600L, 32000L, 40000L, 51200L,
+)
+
+/**
+ * 机身对 0x500F 有两种报法：直接报 ISO 数值，或者报 100×log2(ISO/3.125)（这种报法 800 代表 ISO 12800）。
+ * 用取值域判定：整段都落在 100~1200 之间才算对数编码。
+ */
+private fun isoIsEncoded(prop: NikonTether.PanelProp): Boolean {
+    val pool = prop.options.filter { it > 0L }
+    // 机身报了三个以上档位：整段都不超过 1200 才算对数编码（字面 ISO 一定能冲到 51200）。
+    if (pool.size >= 3) return (pool.maxOrNull() ?: 0L) <= 1200L && (pool.minOrNull() ?: 0L) >= 100L
+    // 只有范围域时按 min/max 判；信息不够就按字面 ISO 处理，绝不乱换算。
+    if (prop.max > prop.min && prop.min >= 100L) return prop.max <= 1200L
+    return false
+}
+
+/** 原始值 → 机身档位上写的 ISO 数字。 */
+private fun isoRealOf(raw: Long, encoded: Boolean): Long {
+    if (raw <= 0L) return raw
+    if (!encoded) return raw
+    val iso = Math.pow(2.0, raw / 100.0) * 3.125
+    return ISO_LADDER.minByOrNull { Math.abs(it - iso) }?.toLong() ?: Math.round(iso)
+}
+
+/** ISO 原始值 ← 真实 ISO，对数编码时按 100×log2(ISO/3.125) 换算。 */
+private fun isoRawOf(iso: Long, encoded: Boolean): Long =
+    if (!encoded) iso
+    else Math.round(100.0 * (Math.log(iso / 3.125) / Math.log(2.0)))
+
+private fun isoOptions(prop: NikonTether.PanelProp): List<Long> {
+    if (prop.options.isNotEmpty()) return prop.options.sorted()
+    val encoded = isoIsEncoded(prop)
+    val lo = prop.min
+    val hi = prop.max
+    if (hi > lo && lo > 0) {
+        val step = if (prop.step > 0) prop.step else 0L
+        if (step > 0) {
+            val out = ArrayList<Long>()
+            var v = lo
+            while (v <= hi && out.size < 120) { out.add(v); v += step }
+            if (out.isNotEmpty()) return out
+        }
+        return ISO_LADDER.map { isoRawOf(it, encoded) }
+            .filter { it in lo..hi }
+            .distinct()
+            .sorted()
+    }
+    return ISO_LADDER.map { isoRawOf(it, encoded) }.distinct().sorted()
+}
 
 private fun rangeOptions(prop: NikonTether.PanelProp): List<Long> {
     val step = if (prop.step > 0) prop.step else 1L
@@ -788,25 +852,24 @@ private fun rangeOptions(prop: NikonTether.PanelProp): List<Long> {
     return out
 }
 
-/** 画质只保留三档：精细 / RAW / RAW+精细；优先用机身枚举，拿不到按尼康通用值兜底。 */
-private fun qualityOptions(prop: NikonTether.PanelProp): List<Long> {
-    val keep = setOf("精细", "RAW", "RAW+精细")
-    val fromCamera = prop.options.filter { enumLabel(PROP_QUALITY, it) in keep }
-    if (fromCamera.isNotEmpty()) return fromCamera.sorted()
-    return listOf(2L, 4L, 0x8012L)
+/** 对焦模式只给有确定文案的四档：机身枚举里认不出的码（例如 Z50 多报的 32787）不进下拉。 */
+private fun focusOptions(prop: NikonTether.PanelProp): List<Long> {
+    val known = prop.options.filter { enumLabel(PROP_FOCUS_MODE, it) != null }.distinct()
+    return if (known.isNotEmpty()) known else enumOptions(PROP_FOCUS_MODE)
 }
 
 private fun optionsOf(code: Int, prop: NikonTether.PanelProp): List<Long> = when (code) {
-    PROP_BIAS -> biasOptions()
+    PROP_BIAS -> biasOptions(prop)
+    PROP_ISO -> isoOptions(prop)
     PROP_SHUTTER -> if (prop.options.isNotEmpty()) prop.options.sorted() else shutterOptions()
-    PROP_QUALITY -> qualityOptions(prop)
+    PROP_FOCUS_MODE -> focusOptions(prop)
     else -> if (prop.options.isNotEmpty()) prop.options else enumOptions(code).ifEmpty { rangeOptions(prop) }
 }
 
-private fun valueLabel(code: Int, raw: Long): String = enumLabel(code, raw) ?: when (code) {
+private fun valueLabel(code: Int, raw: Long, prop: NikonTether.PanelProp): String = enumLabel(code, raw) ?: when (code) {
     PROP_APERTURE -> apertureLabel(raw)
     PROP_SHUTTER -> shutterLabel(raw)
-    PROP_ISO -> "$raw"
+    PROP_ISO -> if (raw == 0xFFFFFFFFL) "AUTO" else "${isoRealOf(raw, isoIsEncoded(prop))}"
     PROP_BIAS -> biasLabel(raw)
     else -> "$raw"
 }
@@ -839,12 +902,7 @@ private fun ParamSection(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("基本曝光", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            Text(
-                props[PROP_EXPOSURE_MODE]?.let { enumLabel(PROP_EXPOSURE_MODE, it.current) } ?: "—",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = ink,
-            )
+            ExposureModeChip(props[PROP_EXPOSURE_MODE], ink, connected, onWriteProp)
         }
         Spacer(Modifier.height(6.dp))
         ParamRow(BASIC_CELLS, props, ink, connected, onWriteProp)
@@ -852,6 +910,54 @@ private fun ParamSection(
         ParamRow(FOCUS_CELLS, props, ink, connected, onWriteProp)
         Spacer(Modifier.height(10.dp))
         ParamRow(IMAGE_CELLS, props, ink, connected, onWriteProp)
+    }
+}
+
+/** 曝光模式四档（参考实现直接写 0x500E：M=1 / P=2 / A=3 / S=4）。 */
+private val EXPOSURE_MODE_CHOICES = listOf(1L to "M", 2L to "P", 3L to "A", 4L to "S")
+
+@Composable
+private fun ExposureModeChip(
+    prop: NikonTether.PanelProp?,
+    ink: Color,
+    connected: Boolean,
+    onWrite: (Int, Long) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = prop != null && connected) { open = true }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                prop?.let { enumLabel(PROP_EXPOSURE_MODE, it.current) ?: "${it.current}" } ?: "—",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ink,
+            )
+            if (prop != null && connected) {
+                Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp), tint = ink)
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            EXPOSURE_MODE_CHOICES.forEach { (code, label) ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            label,
+                            fontSize = 13.sp,
+                            color = if (prop?.current == code) ink else MaterialTheme.colorScheme.onSurface,
+                        )
+                    },
+                    onClick = {
+                        onWrite(PROP_EXPOSURE_MODE, code)
+                        open = false
+                    },
+                )
+            }
+        }
     }
 }
 
