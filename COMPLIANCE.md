@@ -29,14 +29,16 @@
 
 ## Apache-2.0（open-eos-control 移植的联机代码）
 
-2026-12-02 起，`app/src/main/java/com/spektralab/android/data/tether/ptp/` 里的七个协议文件来自
+2026-12-02 起，`app/src/main/java/com/spektralab/android/data/tether/ptp/` 里的七个 USB/PTP 协议文件，
+以及 `data/tether/canon/CanonCcapi.kt`、`CanonCcapiLabels.kt`（无线 CCAPI 端点表、discovery 顺序与
+multipart 取景帧读取），来自
 [open-eos-control](https://github.com/js051/open-eos-control)（commit `30d29a690cf1eef79429c2ef77363c8e1f3ec44b`），
 许可为 **Apache-2.0**，版权「Copyright 2026 Open EOS Control contributors」。
 
 | 义务 | 要求 | 本仓库怎么做 |
 | --- | --- | --- |
 | §4(a) 附许可证 | 再分发必须附带 Apache-2.0 全文 | `licenses/OPEN_EOS_CONTROL_APACHE-2.0.txt`（仓库）+ `app/src/main/assets/licenses/open-eos-control-APACHE-2.0.txt`（随 APK） |
-| §4(b) 注明修改 | 改过的文件要标出做了修改 | 七个文件每个都加了来源头（仓库/commit/许可/改了什么），改动逐条列在 `NOTICE.md` |
+| §4(b) 注明修改 | 改过的文件要标出做了修改 | 每个移植文件都加了来源头（仓库/commit/许可/改了什么），USB 与无线两轮改动分别列在 `NOTICE.md` |
 | §4(c) 保留 NOTICE | 源码里有 NOTICE 的要一并保留 | 上游仓库无 NOTICE 文件；署名与声明写在 `NOTICE.md` |
 | §4(d) 保留原版权 | 不得删改原版权与许可声明 | 原样保留，只加不改 |
 | §6 商标 | 不授予名称/商标使用权 | 界面与文档不出现该项目标识，只在合规文件里按名引用 |

@@ -1238,3 +1238,98 @@ tag：`baseline-20261202-r51-r52` 指向 `94490a1`。
 - 取景帧率约 8 帧/秒（120ms 轮询 + 每轮排空一次事件），实际能到多少要看机身出帧速度；没做丢帧自适应。
 - 尼康侧遗留不变：正式版包联机未实测、VirusTotal 未复检、r52 相机图库懒加载待实机验收；
   联机页顶部机身自报名是否隐去仍未答复。
+
+
+## R57（2026-12-02 晚）佳能线第二轮：补无线联机，界面改回底部四页
+
+### 1. 本轮起点是用户三条反馈
+
+上一轮（R56）交付后用户当场指出三处不符合要求，本轮逐条落地：
+
+1. **「没有装无线联机？」**——属实。R56 只做了 USB/PTP，CCAPI 只留了结构位。用户此前不在场、
+   没答上关于机型与传输优先级的确认问题，因此默认取舍不能当成用户认可过的结论。
+2. **要确认的问题当时没答**——本轮按用户的第 1 条反馈直接改变默认取舍：无线不再等确认，直接做。
+3. **「没有像尼康一样做底部按钮进行分页」**——R56 我自作主张把 C 档做成整页滚动清单，
+   并给了「机身自报能力不可预测、固定 tab 会切出假结构」的理由。用户不认这套理由，要求按尼康
+   同款底部分页：**连拍导出=纯连接与遥控拍摄，取景拍摄=取景与拍摄，相机图库=读机身存储卡，
+   其他设置逻辑收进设置页**。本轮照办，且四页名称与 N 档逐字一致。
+
+### 2. 无线通道：CCAPI over HTTP
+
+上游 `CcapiClient.kt` 有 5620 行、依赖 okhttp + org.json + media3，不可能整搬。本轮取它的
+**协议事实**（端点后缀表、discovery 顺序、advertise 门禁规则、请求体字段），实现自己写：
+
+* `canon/CanonHttp.kt`（新增）——裸 Socket 的 HTTP/1.1 短连接客户端，支持 GET/PUT/POST/**PATCH**/DELETE，
+  响应体支持 Content-Length 与 chunked，含重复 Content-Length 拒绝、路径穿越与 CRLF 拦截、64MB 体积上限。
+  **为什么不用 HttpURLConnection**：`HttpURLConnection.setRequestMethod("PATCH")` 会抛
+  `ProtocolException`（CCAPI 的曝光/白平衡写入正是 PATCH），且 Android 9 起默认拦明文 http；
+  **为什么不引 okhttp**：本仓依赖只有 AndroidX，1.2.0 发布说明已对外写死「无第三方网络 SDK」。
+* `canon/CanonCcapi.kt`（新增）——discovery 三步照上游：`GET /ccapi` → `GET /ccapi/` →
+  `/ccapi/ver{140,130,120,110,100}/topurlfordev` 开发者清单；版本前缀优先 ver100、否则取最高；
+  **不硬编码任何完整路径**，一切按后缀在机身自报清单里找（上游实测 R63 报出四个版本、246 条操作）。
+* `canon/CanonCcapiLabels.kt`（新增）——CCAPI 字符串键的中文标题与分组表（84 键），
+  表外键走驼峰拆词兜底，保证机身多报的项不丢。
+
+请求体字段**逐条从上游抄，未自创**：
+
+| 动作 | 端点后缀 | 请求体 |
+| --- | --- | --- |
+| 单拍 | `/shooting/control/shutterbutton` | `{"af":true}`；机身只报 manual 时拆成 `full_press` + 250ms + `release` |
+| 半按/B门 | `/shooting/control/shutterbutton/manual` | `{"af":bool,"action":"half_press"/"full_press"/"release"}` |
+| AF-ON | `/shooting/control/af` | `{"action":"start"}` → 350ms → `{"action":"stop"}` |
+| 对焦驱动 | `/shooting/control/drivefocus` | `{"value":"near2"/"far2"}`（方向拼档位数字） |
+| 点对焦 | `/shooting/liveview/afframeposition` | `{"x":int,"y":int}` |
+| 点白平衡 | `/shooting/liveview/clickwb` | `{"positionx":int,"positiony":int}` |
+| 写参数 | `/shooting/settings/<键>`、`/functions/<项>` | `{"value":"<机身自报 ability 里的值>"}` |
+| 同步时钟 | `/functions/datetime` | `{"datetime":"<RFC1123>","dst":bool}` |
+| 参数表 | `GET /shooting/settings` 聚合 + 单项 | 键→`{"value","ability"}`，可写判定只看同路径有没有 PUT |
+| 卡内文件 | `GET /contents`，子项在 `path` 数组 | 递归遍历，只认 `/ccapi/` 开头的路径 |
+
+取景：`/shooting/liveview/multipart` 的 `multipart/x-mixed-replace` 持续流（帧读取照上游——
+boundary 解析、单帧 12MB/单行 8KB/头 32 项上限、JPEG SOI/EOI 校验）优先；机身只报 flip/flipdetail
+时退回逐帧 GET。**RTP/H.264 未接**（上游在 R63 实机上 `POST rtp` 被拒 HTTP 503 `Mode not supported`，
+multipart 才是可用路径）。
+
+### 3. 状态层：一条通道一个模型
+
+`CanonTether` 改成双通道对外呈现同一份模型：`Control`（参数项）、`Option`（档位）、
+`FileItem`（卡内条目）、`FeatureItem`（自报能力）。USB 侧 `CanonEngine.Setting` 与无线侧
+`CcapiControl` 各自映射进来，控件 id 带 `u:`/`c:` 前缀，写回时按前缀分流；界面不再感知通道差异。
+取景按通道分跑：USB 轮询 120ms、无线持续流或 100ms 轮询，帧率统计共用 `FrameMeter`。
+`Capability` 补 `operationCodes/propertyCodes/eventCodes` 三个真实清单字段——上一轮我在界面里
+引用了一个**根本不存在的 `extraCodes` 字段**，属于凭印象写码，本轮编译前查字段时发现并改掉。
+
+### 4. 产物与核验
+
+* 测试包 `speklabcam-revamp-1.3.1-arm64-release-signed.apk`：**53,402,576 B**，
+  SHA-256 `11FFA24F0B4926E9F9DC601A40C1DB1FAE6140C8473F474ACD955FE98A25E2A8`；
+  badging `versionCode='1006' versionName='1.3.1'`；签名证书 SHA-256
+  `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`（与 1.0.x–1.2.0 同一把）。
+* 装机 PLJ110：`Success`，`versionCode=1006 minSdk=26 targetSdk=36`。
+  **注意**：`firstInstallTime` 与 `lastUpdateTime` 同为 2026-12-02 20:45:54，
+  而 R56 装机时 `firstInstallTime=2026-11-30 21:19:03`——说明这台机器上的测试包在这两轮之间
+  **被卸载过**，本轮是全新安装，测试线历史数据（含相机图库缓存）没有保留。不是本轮改动导致。
+* 冷启动 `pid=13330`，crash buffer 0 行命中，无 `FATAL EXCEPTION`。
+* dex 文案核对：「连拍导出/取景拍摄/相机图库/设置/USB 有线/Wi-Fi 无线/相机控制 API/CCAPI/
+  open-eos-control/机身报上来的能力/自报清单/点对焦/点白平衡/B门开始/传感器清洁/取景放大倍率」全部在包内。
+* **界面渲染实测**（只读 `uiautomator dump`，未注入任何点击）：手机当前停在 C 档设置页，
+  可见文本含 `连接方式 | USB 有线 | 已选 | Wi-Fi 无线 | 连接相机 | 参数设置 | 读取 | 自报项 |
+  0 可写 / 0 项 | 连上机身才能读参数。 | 联机日志 | 还没有记录。 | 连接你的相机 | 离线 |
+  连拍导出 | 取景拍摄 | 相机图库 | 设置`——四页导航齐、无线入口在、空态文案正确。
+* 厂商名复查：本轮五个新增/改动文件里，`佳能/Canon/Nikon/尼康` 只出现在类名、常量、包名与
+  许可声明文本中，无一处进界面可见文案；首页弹窗仍是「连接 N 相机 / 连接 C 相机 /
+  连接 S·F·P 相机（正在开发）」。
+* 合规：`NOTICE.md` 增「Wireless (CCAPI over HTTP) — same upstream」小节（181 行），
+  逐条列 §4(b) 修改（换 HTTP 层、加 PATCH、multipart 改喂裸 Socket 流、RTP/上传/评级未移植）；
+  `COMPLIANCE.md` 的 Apache-2.0 条目把无线两文件并入移植清单（87 行）。
+
+### 5. 本轮没做、以及必须靠真机身才能验的事
+
+* **仍未上过任何佳能机身**：0x9114/0x9115 能否进远程模式、无线 discovery 能否在
+  `GET /ccapi` 或 topurlfordev 上拿到清单、multipart 能否出帧、参数表实际报出多少项，全部待验。
+  无线地址默认填 `192.168.1.2:8080`（上游 R63 实测报告里的机身 origin），改不改由用户在设置页决定。
+* CCAPI 事件长轮询（`/event/polling`）没接：无线侧拍完不会自动知道，回传要手动点。
+* RTP/H.264 取景、媒体上传、评级与保护、`PATCH /ccapi/exposure` 的聚合曝光写入未接。
+* 无线点白平衡/点对焦按**当前取景帧像素尺寸**换算，机身若要求传感器坐标会写偏——
+  这是没有机身时的保守取法，接上机身必须按自报几何重算。
+* 同步时钟在无线路径固定 `dst=false`，机身若处在夏令时区，写出的时间会差一小时。

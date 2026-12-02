@@ -133,6 +133,36 @@ Changes made to that material (Apache-2.0 §4(b) notice of modifications):
   locally in `CanonFocusDrive.kt` so no unrelated backend had to be imported;
 * protocol logic, operation codes, property codes and payload encoders are unchanged.
 
+### Wireless (CCAPI over HTTP) — same upstream
+
+Ported on 2026-12-02 (second round). The Canon wireless control surface in this
+fork is derived from the same upstream project and commit, specifically
+`CcapiClient.kt` (endpoint table, discovery order, advertised-operation gating)
+and `CcapiMultipartLiveView.kt` (multipart Live View frame reader).
+
+Files carrying that material: `data/tether/canon/CanonCcapi.kt` and
+`data/tether/canon/CanonCcapiLabels.kt`. `data/tether/canon/CanonHttp.kt` is
+written by this fork but reproduces the request semantics upstream relies on.
+
+Changes made to that material (Apache-2.0 §4(b) notice of modifications):
+
+* rewritten against this fork's own HTTP layer: no OkHttp, no media3, no coil,
+  no kotlinx.serialization — requests go through a socket-based HTTP/1.1 client
+  (`CanonHttp.kt`) because `HttpURLConnection` rejects `PATCH` and blocks
+  cleartext traffic, and this fork ships AndroidX dependencies only;
+* `PATCH` support added on the fork side; upstream relies on the HTTP client
+  for it;
+* the multipart reader keeps upstream's boundary parsing, size and header
+  limits and JPEG SOI/EOI validation, but drives an `InputStream` from a raw
+  socket instead of an OkHttp `Call`/`Response`;
+* RTP / H.264 Live View, media upload, rating, protection and CCAPI events are
+  **not** ported in this round; nothing is sent unless the camera advertises it
+  in `GET /ccapi` or the `/ccapi/ver*/topurlfordev` developer list;
+* setting keys and labels are re-presented in Chinese; untranslated keys fall
+  back to a de-camelised label instead of being dropped;
+* discovery order, version-prefix selection (prefer `ver100`, else highest
+  advertised), operation suffix matching and the "advertised or absent" rule
+  follow upstream; no endpoint path is hardcoded.
 Code written by this fork on top of that material (`CanonEngine.kt`, `CanonLabels.kt`,
 `CanonTether.kt`, `CanonLinkScreen.kt`, `UsbCameraTarget.kt`) is part of this fork and
 therefore licensed under GPL-3.0-or-later like the rest of the application. Apache-2.0 is

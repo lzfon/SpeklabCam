@@ -283,3 +283,31 @@ EXIF 的日期时间字符串本身不带时区标记，媒体库会按 UTC 记�
 ### r19 图库错误改走居中弹窗
 
 - 列表加载失败、工作台会话读取失败、分组错误三处错误，改走与编辑器同款的居中 AlertDialog（标题「出错了」+ 文案 +「确定」），不再以列表底部文本/按钮呈现；控制器补 `dismissError` / `dismissSessionError` 清空方法，原有错误态赋值与流程不变。
+
+> 说明：r20–r55 的逐项改动记在 `docs/camera-link-tether-log.md`（联机与图库改版全程台账，
+> 每轮含产物、校验值与被否掉的方向）。本文件只留对外分发必须标注的关键条目。
+
+### r56 佳能联机首帧（USB/PTP）
+
+- 从开源项目 [open-eos-control](https://github.com/js051/open-eos-control)（commit
+  `30d29a690cf1eef79429c2ef77363c8e1f3ec44b`，**Apache-2.0**）移植七个 PTP / 佳能厂商协议文件到
+  `data/tether/ptp/`；只改包名、连接目标类型与补三个上游留在 `CameraBackend.kt` 里的声明，
+  **操作码、属性码、载荷编解码一字未改**。来源头逐文件标注，改动清单见 `NOTICE.md`。
+- 新增自写的编排层 `canon/CanonEngine.kt`、显示表 `canon/CanonLabels.kt`、状态层
+  `CanonTether.kt` 与界面 `CanonLinkScreen.kt`；回传复用既有暗房导入队列，不新建第二条。
+- 首页「连接 C 相机」由不可点改为可进；界面上仍不出现任何厂商名。
+- 尼康一侧代码未改动。
+
+### r57 佳能无线联机（CCAPI）+ C 档界面改回底部四页
+
+- 无线通道（CCAPI over HTTP）落地：`canon/CanonHttp.kt`（本仓自写的裸 Socket HTTP/1.1，
+  支持 PATCH）、`canon/CanonCcapi.kt`（端点表与 discovery，照上游 `CcapiClient.kt` /
+  `CcapiMultipartLiveView.kt` 的协议事实，**不硬编码任何完整路径**，机身没自报就不发）、
+  `canon/CanonCcapiLabels.kt`（84 个设置键的中文标题与分组，表外键走驼峰拆词兜底）。
+  未引入 okhttp / media3 / coil / kotlinx.serialization，依赖仍只有 AndroidX。
+- C 档界面改回与 N 档同款的底部四页：**连拍导出**（纯连接与遥控拍摄）、**取景拍摄**（取景与快门、
+  点对焦/点白平衡）、**相机图库**（读机身存储卡）、**设置**（连接方式 USB 有线 / Wi-Fi 无线、
+  参数全量分组、机身自报清单、联机日志）。四页名称与 N 档逐字一致；上一版自定的整页滚动清单撤掉。
+- 状态层合并成单通道模型：`CanonTether` 对外只给 `Control`/`Option`/`FileItem`/`FeatureItem`，
+  USB 与无线各自映射进来，控件 id 以 `u:`/`c:` 前缀分流写回。
+- 版本：`versionCode` 1005 → **1006**，`versionName` 1.3.0 → **1.3.1**；签名沿用同一把密钥。

@@ -63,6 +63,10 @@ class CanonEngine(private val onLog: (String) -> Unit) {
         val operationCount: Int,
         val propertyCount: Int,
         val eventCount: Int,
+        /** 机身 DeviceInfo 自报的原始清单，界面直接列出来当取证依据。 */
+        val operationCodes: List<Int>,
+        val propertyCodes: List<Int>,
+        val eventCodes: List<Int>,
     )
 
     /** 一个可选项：值是机身报上来的原始数，标签是给人看的档位名。 */
@@ -223,6 +227,9 @@ class CanonEngine(private val onLog: (String) -> Unit) {
         operationCount = info.operations.size,
         propertyCount = info.deviceProperties.size,
         eventCount = info.events.size,
+        operationCodes = info.operations.sorted(),
+        propertyCodes = info.deviceProperties.sorted(),
+        eventCodes = info.events.sorted(),
     )
 
     // ---- 远程模式与事件 ------------------------------------------------------
