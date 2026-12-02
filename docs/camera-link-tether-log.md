@@ -1057,3 +1057,70 @@ tag：`baseline-20261202-r51-r52` 指向 `94490a1`。
 - 联机页顶部机身自报名（`Nikon Z 50 · 固件号`）是否隐掉——已问四次未获答复，仍按显示处理。
 - r51 / r52 / 本基线包均未推 GitHub、未发 Release；对外仍是 v1.1.0。
 
+
+---
+
+## R55（2026-12-02）· 正式线发布轮：联机能力折回 `com.spektralabcam.android`，发 1.2.0 / versionCode 1004
+
+### 一、口径变更（由用户确认）
+
+测试线（`com.spektralabcam.revamp`，与正式版并存）到此结束。用户先问「能不能把这一版标成 debug，但信息跟正式版一样、可以覆盖正式版安装」，核实后给出的结论是：
+
+1. 覆盖安装只取决于**包名 + 签名**，跟 versionCode 大小、跟 debug/release 标记都无关（同 code 也能覆盖）。
+2. 走 debug 构建反而必然失败——debug 用 `~\.android\debug.keystore` 签名，跟发布签名不是同一把，系统会以签名不一致拒绝。
+3. `debuggable=true` 会关掉部分运行时校验、拉低性能、并把应用暴露给可调试工具，对相机类应用是净负担。
+4. GitHub Release 没有 debug 属性，要标测试性质只有 `prerelease` 勾选。
+
+实测佐证：手机上 `com.spektralabcam.android`（1.1.0/1003）与 `com.spektralabcam.revamp`（1.1.0/1003）的 `dumpsys package` 签名摘要同为 `5d70ffe3`，即两条线一直共用 `speklabcam-release.jks`。用户据此决定**直接以正式版发布**，不出 debug 包。
+
+### 二、合并拓扑（为什么不 fast-forward）
+
+`v1.1.0`（`ceca089`，11-28）当时是从 `29516dc` 单独拉出的一次「折回正式身份」提交，父线不含 r34 之后的联机开发；`git branch --contains ceca089` 在 revamp 上为空 ⇒ 两条线自 r20 起分叉，main 不可能快进到 revamp 顶点。
+
+为保留逐轮历史（r20…r54 每一步的说明都在提交信息里），采用**真合并**：`git merge --no-ff revamp` → 合并提交 `74b0522`（parents `ceca089` + `4cf8dfa`）。`git merge-base --is-ancestor ceca089 HEAD` 返回 0 ⇒ 推送 GitHub 是快进，不会重写已发布历史。
+
+唯一冲突是 `CHANGELOG-custom.md`：两侧各自往头部追加段落，解法是**两段都保留**，并把 revamp 侧那句「尚未并入对外发布」改成「随 1.2.0 并入」。
+
+### 三、身份字段核对
+
+合并后 git 自动取 main 侧的全部身份字段（`applicationId` / `AUTHORITY` / `app_name` / `export_host_title` / 关于页「独立身份」那行）。逐文件 diff 确认 revamp 与 main 只差 4 个文件的身份行，`app/src` 内 `spektralabcam.revamp` 字样残留 **0**。测试线包仍装机并存，不受影响。
+
+版本按 gradle 注释的既有规则推进：`versionName 1.2.0`（新增功能、向前兼容 ⇒ MINOR）/ `versionCode 1004`（只增不减、永不复用；1003 已随 v1.1.0 发出）。
+
+### 四、主动发现并修正的合规问题（重要）
+
+合并进联机线后清单多了 6 条网络权限，而 `README.md`、关于页、`docs/install-guidance.md` 三处都还写着「安装包内不含任何网络权限 / 不联网」。**这句话在 1.2.0 已经变成虚假陈述**，而「无网络权限」恰恰是厂商误报申诉里要用的三条事实之一，写错等于把申诉理由自毁。
+
+核实范围：全仓唯一 socket 调用在 `NikonPtpClient.kt:208/227`，目标是 `InetSocketAddress(相机IP, 15740)`；无任何 HTTP 客户端、无第三方网络 SDK，依赖只有 AndroidX。据此改写：
+
+- `README.md` 隐私节：INTERNET 仅用于相机联机，不上传任何数据。
+- `AboutScreen.kt` 关于页：两条隐私 bullet 按事实改写，并新增「联机拍摄」一条。
+- `docs/install-guidance.md`：第 1 条改成「网络权限只有一条用途：连相机」并列全清单 + 指出唯一 socket 位置；第 5 条改「没有上传通道」；申诉三条事实同步改口径。
+- 1.0.x / 1.1.0 的历史发布说明保留原样——那些版本确实没有网络权限，改历史记录反而失真。
+
+最终 aapt2 实测 14 条 `uses-permission`：新增 `INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_STATE` / `CHANGE_NETWORK_STATE` / `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，另有一条构建工具自动补的 `com.spektralabcam.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`。
+
+顺手从发布线剔除 `_nikonpatch/`：这是打包辅助目录（内含源文件副本与 patch.zip），台账本来就写着「提交时排除」，却混进了 revamp 线（v1.1.0 树里没有它）。`git rm -rf --cached` 摘除并加进 `.gitignore`；revamp 分支与开发库工作区未动，需要时可从那边取回。
+
+### 五、产物与校验
+
+`assembleRelease` 在镜像库首次构建 2m21s 通过（镜像库已有 `keystore.properties` 与 `local.properties`，后者只有 `sdk.dir`，不需要 `spektraEngineDir`）。
+
+- APK：`speklabcam-1.2.0-arm64-release-signed.apk`，53,152,124 B，SHA-256 `4DDD31374844BD4719936052C09250274E7FA1A5FCD2C3BA470A8CB23BFA0779`。
+- aapt2 badging：`package: name='com.spektralabcam.android' versionCode='1004' versionName='1.2.0'`，minSdk 26 / targetSdk 36，`application-label:'SpekLab相机'`，**无 debuggable**。
+- `apksigner verify --print-certs`：证书 SHA-256 `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`，DN `CN=SpeklabCam, OU=Wireless Good Luck, O=SpeklabCam, L=Luoyang, ST=Henan, C=CN` —— 与 1.0.0 / 1.0.1 / 1.0.2 / 1.1.0 同一把。注意 `apksigner.bat` 要先在同一命令里设 `$env:JAVA_HOME="C:\dev\jdk\jdk-21.0.2"`，否则报 JAVA_HOME not set。
+- 配套发布资产 `speklabcam-recipes.json`（31,580 B）与 `speklabcam-recipes-guide-zh.md`（19,323 B）与 v1.1.0 Release 上挂的两份**逐字节一致**（SHA256 前 12 位分别 `891A7DE4B5AD` / `B9FC8ED18CFC`），印证「配方未改」这句话可以直接写进发布说明。
+
+文档：`docs/release-notes-v1.2.0.md`（141 行，含真实体积/SHA-256/证书指纹、联机能力、本版权限变更专节、已知限制、下载直链）；`CHANGELOG-custom.md` 现 431 行，头部「当前对外发布」改为 1.2.0/1004，新增 11-30（随 1.2.0 并入）与 12-02（已发布）两大段五节。
+
+### 六、装机验证（正式版包，PLJ110）
+
+`adb install -r` 覆盖 1.1.0 成功 → `versionCode=1004 / versionName=1.2.0`，`lastUpdateTime=2026-12-02 17:05:29`，而 **`firstInstallTime=2026-11-24 11:49:04` 保持不变**——这就是「覆盖升级、数据保留、不是重装」的硬证据。测试线 `com.spektralabcam.revamp` 仍并存。
+
+未做（诚实记录）：正式版包上只验证了覆盖安装与启动，**联机功能（连 Z50 取景 / 回传 / 相机图库懒加载）未在正式版包上实测过**，目前只在测试线包上验过；VirusTotal 复检也未做（发布说明里写的是「本版尚未上传」）。
+
+### 七、发布状态
+
+本地 main 已提交并打 tag `v1.2.0`。远端推送与 Release 创建**尚未执行**：这台机器上没有任何 GitHub 写凭据（无 `.gitconfig`、凭据管理器无 github 条目、`.ssh` 只有 known_hosts、无 `gh` CLI、无 token 环境变量），而 GitHub 连接器只暴露读工具（`list_releases` / `get_release_by_tag` / `list_tags` 等，无创建 Release 与上传资产能力）。`git ls-remote` 能通是公开仓库的匿名读，推不动写。
+
+需要一次性提供细粒度 PAT（只给 `lzfon/SpeklabCam` 的 Contents: write + Releases: write），拿到后按顺序做：`git push origin main` + `git push origin v1.2.0` → REST 建 Release（tag `v1.2.0`，标题「SpekLab相机 1.2.0（SpeklabCam）」，`prerelease=false`，正文取发布说明）→ 传三个资产 → `get_release_by_tag` 回读确认。用完即撤销。
