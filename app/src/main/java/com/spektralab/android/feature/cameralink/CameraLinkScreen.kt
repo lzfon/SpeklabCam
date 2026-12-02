@@ -885,7 +885,8 @@ private fun ParamSection(
     ink: Color,
     onWriteProp: (Int, Long) -> Unit,
 ) {
-    Spacer(Modifier.height(14.dp))
+    // 卡片之间的间距由外层 Column 的 spacedBy 统一给（原来这里又塞了一个 14dp 的 Spacer，
+    // 叠成 26dp，比"连接状态↔计数行"的 12dp 明显宽一截，看着不协调）。
     SectionCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             PANEL_CELLS.forEachIndexed { index, cell ->

@@ -159,12 +159,14 @@ internal fun HomeScreen(
                             }
                             DropdownMenu(expanded = cameraMenuExpanded,
                                 onDismissRequest = { cameraMenuExpanded = false }) {
-                                DropdownMenuItem(text = { Text("连接 N 相机（尼康）") },
+                                // 界面一律不出现厂商名（品牌名不写进对外包），只用字母代号区分档位；
+                                // 可用项直接进联机页，其余标「正在开发」且不可点。
+                                DropdownMenuItem(text = { Text("连接 N 相机") },
                                     onClick = { cameraMenuExpanded = false; onOpenCameraLink() })
-                                CameraBrandItem("连接 C 相机（佳能，正在开发）", false)
-                                CameraBrandItem("连接 S 相机（索尼，正在开发）", false)
-                                CameraBrandItem("连接 F 相机（富士，正在开发）", false)
-                                CameraBrandItem("连接洗衣机品牌（松下，正在开发）", false)
+                                CameraBrandItem("连接 C 相机（正在开发）", false)
+                                CameraBrandItem("连接 S 相机（正在开发）", false)
+                                CameraBrandItem("连接 F 相机（正在开发）", false)
+                                CameraBrandItem("连接 P 相机（正在开发）", false)
                             }
                         }
                         IconButton(onClick = { moreExpanded = true }, modifier = Modifier.size(48.dp)) {
