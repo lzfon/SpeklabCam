@@ -109,6 +109,35 @@ Each recipe is named after a film whose overall colour mood it attempts to descr
 the titles are descriptive references only, and the rights to those works and to any imagery from
 them belong to their respective rightsholders.
 
+## Canon EOS USB/PTP control code (open-eos-control)
+
+Ported on 2026-12-02. Several PTP / Canon EOS protocol files in
+`app/src/main/java/com/spektralab/android/data/tether/ptp/` are derived from
+**open-eos-control** (https://github.com/js051/open-eos-control, commit
+`30d29a690cf1eef79429c2ef77363c8e1f3ec44b`), Copyright 2026 Open EOS Control
+contributors, distributed under the **Apache License, Version 2.0**.
+The full license text is kept in
+[licenses/OPEN_EOS_CONTROL_APACHE-2.0.txt](licenses/OPEN_EOS_CONTROL_APACHE-2.0.txt).
+
+Files carried over: `PtpProtocol.kt`, `PtpProperties.kt`, `PtpStandardProperties.kt`,
+`PtpBufferedInput.kt`, `AndroidUsbPtpTransport.kt`, `UsbPtpDiagnostics.kt`, `CanonEosPtp.kt`.
+
+Changes made to that material (Apache-2.0 §4(b) notice of modifications):
+
+* `package` declarations rewritten to `com.spektralab.android.data.tether.ptp`;
+* references to the upstream `CameraConnection.AndroidUsbPtp` value replaced by the
+  local `UsbCameraTarget` data class (written for this fork, not upstream code);
+* a source header stating the origin, license and commit was added to each file;
+* three small declarations upstream keeps in `CameraBackend.kt`
+  (`FocusDriveDirection`, `FocusDriveStep`, `CANON_USB_VENDOR_ID`) were re-declared
+  locally in `CanonFocusDrive.kt` so no unrelated backend had to be imported;
+* protocol logic, operation codes, property codes and payload encoders are unchanged.
+
+Code written by this fork on top of that material (`CanonEngine.kt`, `CanonLabels.kt`,
+`CanonTether.kt`, `CanonLinkScreen.kt`, `UsbCameraTarget.kt`) is part of this fork and
+therefore licensed under GPL-3.0-or-later like the rest of the application. Apache-2.0 is
+known to be compatible with GPLv3 (GPLv3 §14 / Apache §3), so the combined work stays under
+GPL-3.0-or-later while the Apache notices above are retained.
 ## Screenshots and names
 
 The README uses the newly supplied device screenshots in `docs/images/*.jpg`.

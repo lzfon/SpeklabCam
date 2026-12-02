@@ -1057,3 +1057,184 @@ tag：`baseline-20261202-r51-r52` 指向 `94490a1`。
 - 联机页顶部机身自报名（`Nikon Z 50 · 固件号`）是否隐掉——已问四次未获答复，仍按显示处理。
 - r51 / r52 / 本基线包均未推 GitHub、未发 Release；对外仍是 v1.1.0。
 
+
+---
+
+## R55（2026-12-02）· 正式线发布轮：联机能力折回 `com.spektralabcam.android`，发 1.2.0 / versionCode 1004
+
+### 一、口径变更（由用户确认）
+
+测试线（`com.spektralabcam.revamp`，与正式版并存）到此结束。用户先问「能不能把这一版标成 debug，但信息跟正式版一样、可以覆盖正式版安装」，核实后给出的结论是：
+
+1. 覆盖安装只取决于**包名 + 签名**，跟 versionCode 大小、跟 debug/release 标记都无关（同 code 也能覆盖）。
+2. 走 debug 构建反而必然失败——debug 用 `~\.android\debug.keystore` 签名，跟发布签名不是同一把，系统会以签名不一致拒绝。
+3. `debuggable=true` 会关掉部分运行时校验、拉低性能、并把应用暴露给可调试工具，对相机类应用是净负担。
+4. GitHub Release 没有 debug 属性，要标测试性质只有 `prerelease` 勾选。
+
+实测佐证：手机上 `com.spektralabcam.android`（1.1.0/1003）与 `com.spektralabcam.revamp`（1.1.0/1003）的 `dumpsys package` 签名摘要同为 `5d70ffe3`，即两条线一直共用 `speklabcam-release.jks`。用户据此决定**直接以正式版发布**，不出 debug 包。
+
+### 二、合并拓扑（为什么不 fast-forward）
+
+`v1.1.0`（`ceca089`，11-28）当时是从 `29516dc` 单独拉出的一次「折回正式身份」提交，父线不含 r34 之后的联机开发；`git branch --contains ceca089` 在 revamp 上为空 ⇒ 两条线自 r20 起分叉，main 不可能快进到 revamp 顶点。
+
+为保留逐轮历史（r20…r54 每一步的说明都在提交信息里），采用**真合并**：`git merge --no-ff revamp` → 合并提交 `74b0522`（parents `ceca089` + `4cf8dfa`）。`git merge-base --is-ancestor ceca089 HEAD` 返回 0 ⇒ 推送 GitHub 是快进，不会重写已发布历史。
+
+唯一冲突是 `CHANGELOG-custom.md`：两侧各自往头部追加段落，解法是**两段都保留**，并把 revamp 侧那句「尚未并入对外发布」改成「随 1.2.0 并入」。
+
+### 三、身份字段核对
+
+合并后 git 自动取 main 侧的全部身份字段（`applicationId` / `AUTHORITY` / `app_name` / `export_host_title` / 关于页「独立身份」那行）。逐文件 diff 确认 revamp 与 main 只差 4 个文件的身份行，`app/src` 内 `spektralabcam.revamp` 字样残留 **0**。测试线包仍装机并存，不受影响。
+
+版本按 gradle 注释的既有规则推进：`versionName 1.2.0`（新增功能、向前兼容 ⇒ MINOR）/ `versionCode 1004`（只增不减、永不复用；1003 已随 v1.1.0 发出）。
+
+### 四、主动发现并修正的合规问题（重要）
+
+合并进联机线后清单多了 6 条网络权限，而 `README.md`、关于页、`docs/install-guidance.md` 三处都还写着「安装包内不含任何网络权限 / 不联网」。**这句话在 1.2.0 已经变成虚假陈述**，而「无网络权限」恰恰是厂商误报申诉里要用的三条事实之一，写错等于把申诉理由自毁。
+
+核实范围：全仓唯一 socket 调用在 `NikonPtpClient.kt:208/227`，目标是 `InetSocketAddress(相机IP, 15740)`；无任何 HTTP 客户端、无第三方网络 SDK，依赖只有 AndroidX。据此改写：
+
+- `README.md` 隐私节：INTERNET 仅用于相机联机，不上传任何数据。
+- `AboutScreen.kt` 关于页：两条隐私 bullet 按事实改写，并新增「联机拍摄」一条。
+- `docs/install-guidance.md`：第 1 条改成「网络权限只有一条用途：连相机」并列全清单 + 指出唯一 socket 位置；第 5 条改「没有上传通道」；申诉三条事实同步改口径。
+- 1.0.x / 1.1.0 的历史发布说明保留原样——那些版本确实没有网络权限，改历史记录反而失真。
+
+最终 aapt2 实测 14 条 `uses-permission`：新增 `INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_STATE` / `CHANGE_NETWORK_STATE` / `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，另有一条构建工具自动补的 `com.spektralabcam.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`。
+
+顺手从发布线剔除 `_nikonpatch/`：这是打包辅助目录（内含源文件副本与 patch.zip），台账本来就写着「提交时排除」，却混进了 revamp 线（v1.1.0 树里没有它）。`git rm -rf --cached` 摘除并加进 `.gitignore`；revamp 分支与开发库工作区未动，需要时可从那边取回。
+
+### 五、产物与校验
+
+`assembleRelease` 在镜像库首次构建 2m21s 通过（镜像库已有 `keystore.properties` 与 `local.properties`，后者只有 `sdk.dir`，不需要 `spektraEngineDir`）。
+
+- APK：`speklabcam-1.2.0-arm64-release-signed.apk`，53,152,124 B，SHA-256 `4DDD31374844BD4719936052C09250274E7FA1A5FCD2C3BA470A8CB23BFA0779`。
+- aapt2 badging：`package: name='com.spektralabcam.android' versionCode='1004' versionName='1.2.0'`，minSdk 26 / targetSdk 36，`application-label:'SpekLab相机'`，**无 debuggable**。
+- `apksigner verify --print-certs`：证书 SHA-256 `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`，DN `CN=SpeklabCam, OU=Wireless Good Luck, O=SpeklabCam, L=Luoyang, ST=Henan, C=CN` —— 与 1.0.0 / 1.0.1 / 1.0.2 / 1.1.0 同一把。注意 `apksigner.bat` 要先在同一命令里设 `$env:JAVA_HOME="C:\dev\jdk\jdk-21.0.2"`，否则报 JAVA_HOME not set。
+- 配套发布资产 `speklabcam-recipes.json`（31,580 B）与 `speklabcam-recipes-guide-zh.md`（19,323 B）与 v1.1.0 Release 上挂的两份**逐字节一致**（SHA256 前 12 位分别 `891A7DE4B5AD` / `B9FC8ED18CFC`），印证「配方未改」这句话可以直接写进发布说明。
+
+文档：`docs/release-notes-v1.2.0.md`（141 行，含真实体积/SHA-256/证书指纹、联机能力、本版权限变更专节、已知限制、下载直链）；`CHANGELOG-custom.md` 现 431 行，头部「当前对外发布」改为 1.2.0/1004，新增 11-30（随 1.2.0 并入）与 12-02（已发布）两大段五节。
+
+### 六、装机验证（正式版包，PLJ110）
+
+`adb install -r` 覆盖 1.1.0 成功 → `versionCode=1004 / versionName=1.2.0`，`lastUpdateTime=2026-12-02 17:05:29`，而 **`firstInstallTime=2026-11-24 11:49:04` 保持不变**——这就是「覆盖升级、数据保留、不是重装」的硬证据。测试线 `com.spektralabcam.revamp` 仍并存。
+
+未做（诚实记录）：正式版包上只验证了覆盖安装与启动，**联机功能（连 Z50 取景 / 回传 / 相机图库懒加载）未在正式版包上实测过**，目前只在测试线包上验过；VirusTotal 复检也未做（发布说明里写的是「本版尚未上传」）。
+
+### 七、发布结果（2026-12-02 17:14，已完成）
+
+- **推送**：main 快进 `ceca089..40b3a17`；tag `v1.2.0` 新建（tag 对象 `00c5714`，peel 到 `40b3a17`）。推后用 `ls-remote` 复核，两条 ref 均到位。
+- **Release**：id **466054787**，标题「SpekLab相机 1.2.0（SpeklabCam）」，`prerelease=false`、`draft=false`，`published_at 2026-12-02T09:14:22Z`（北京 17:14:22）。地址 <https://github.com/lzfon/SpeklabCam/releases/tag/v1.2.0>
+- **三个资产**：APK（id 821478831，53,152,124 B）、`speklabcam-recipes.json`（id 821478236，31,580 B）、`speklabcam-recipes-guide-zh.md`（id 821478300，19,323 B）；APK 上传耗时 6.7s。
+- **端到端字节校验**：GitHub 回给 APK 的 `digest` 为 `sha256:4ddd31374844bd4719936052c09250274e7fa1a5fcd2c3ba470a8cb23bfa0779`，与本地 `Get-FileHash` 一致；随后**不带任何凭据**把三个资产重新下载回来逐个算哈希，三份全部与 `C:\dev\rel\` 下源文件逐字节相同——传输与存储环节没有变化。
+- **凭据说明**：本机原本没有任何 GitHub 写凭据（GitHub 连接器只暴露读工具，没有创建 Release 与上传资产的能力），本轮由用户临时提供细粒度 PAT 完成推送与发布。token 只进内存，未写入 `.gitconfig`、仓库 remote、任何项目文件或命令输出；用完应由用户撤销。
+- **遗留（如实）**：VirusTotal 复检未做，发布说明里写的是「本版尚未上传」，补做后更新那一行；正式版包只验证了覆盖安装与启动，**连 Z50 的取景 / 回传 / 相机图库懒加载尚未在正式包上实测**（此前只在测试线验过），r52 懒加载仍待实机验收。
+- 测试线 `com.spektralabcam.revamp`（装机并存）与 revamp 分支保留未动；后续若继续演进，需另定它与 main 的关系。
+
+## R56（2026-12-02）· 佳能线首帧：移植 open-eos-control，建 C 档联机页（测试线 1.3.0 / versionCode 1005）
+
+本轮只做一件事：把佳能的联机能力接进测试线，先把**能跑通、能取证**的框架立起来，参数面按机身自报全量呈现。
+尼康侧一行未改，正式线（`com.spektralabcam.android` 1.2.0）不受影响。
+
+### 一、来源与许可
+
+- 上游：`js051/open-eos-control`，commit `30d29a690cf1eef79429c2ef77363c8e1f3ec44b`，**Apache-2.0**，
+  「Copyright 2026 Open EOS Control contributors」。整仓 tarball 落在 `C:\dev\ref\open-eos-control.tar.gz`
+  （3,692,171 B，SHA `30d29a69…`），解包树 `C:\dev\ref\oec\open-eos-control-30d29a6…\`。
+  构成 213 个 Kotlin / 106 md / 73 py（bridge）/ 66 swift（ios）/ 95 篇 docs，android 侧 minSdk 26、target 35、versionName 0.13.0。
+- **通用搜索搜不到这个仓库**（返回全是无关的 ETC EOS 灯光台一类），改走 GitHub 连接器列目录 + `codeload` 拉 tarball。
+  记这条：连接器只有读能力，但 `get_file_contents` 列目录 + codeload 整仓是最稳的取源码路径。
+- 许可义务已落地：许可证全文进了 `licenses/OPEN_EOS_CONTROL_APACHE-2.0.txt`（仓库）与
+  `app/src/main/assets/licenses/open-eos-control-APACHE-2.0.txt`（**随 APK**）；`NOTICE.md` 新增一节写清
+  「移植了哪七个文件、改了哪五处」；`COMPLIANCE.md` 新增 Apache-2.0 对照表，含 §4(a)–(d) 与
+  **Apache-2.0 与 GPL-3.0-or-later 的相容性依据**（GPLv3 §14 兼容清单 / Apache §3 只在面对 GPL 时生效）。
+- 上游自己的验收状态要写清楚：`docs/control-transports.md` 里两条路（USB/PTP 厂商扩展、CCAPI over HTTP）
+  **都标着 device validation required**，连他们也没有实机验收过。所以本机实测是唯一可信证据。
+
+### 二、移植清单与改法（成文件照搬，不改协议逻辑）
+
+落盘目录 `app/src/main/java/com/spektralab/android/data/tether/ptp/`：
+
+| 文件 | 大小 | 内容 |
+| --- | --- | --- |
+| `PtpProtocol.kt` | 41,701 B / 1,115 行 | `PtpOperationCode`/`PtpResponseCode`/`PtpObjectFormat`/容器与编解码/`PtpTransport`/`PtpSession`（互斥串行） |
+| `PtpProperties.kt` | 18,692 B / 466 行 | 设备属性码、`PtpDataType`、`PtpPropertyValue`、`PtpPropertyForm`（Range/Enumeration）、`PtpPropertyCodec` |
+| `PtpStandardProperties.kt` | 10,053 B / 248 行 | **全参数档位标签引擎**：`options(descriptor)` + `format(code,value)` |
+| `PtpBufferedInput.kt` | 2,211 B | 分块读输入 |
+| `AndroidUsbPtpTransport.kt` | 12,139 B | USB 传输：claim 06/01/01、16KB 块、10s bulk 超时 |
+| `UsbPtpDiagnostics.kt` | 8,343 B | 设备/接口/端点扫描与授权诊断 |
+| `CanonEosPtp.kt` | 52,529 B / 1,186 行 | 佳能厂商层：操作码 0x9110–0x9160、属性码 0xD101–0xD1D9、事件码 0xC18x、21 项数值 + 4 项文本参数规格 |
+
+改动只有五类，逐条写进文件头：① package 行；② 上游 `CameraConnection.AndroidUsbPtp` → 我方 `UsbCameraTarget`；
+③ 每文件加来源头；④ 上游放在 `CameraBackend.kt` 里的三个定义（`FocusDriveDirection`/`FocusDriveStep`/`CANON_USB_VENDOR_ID`）
+补成 `CanonFocusDrive.kt`，**为了不为此搬整个后端**（首轮编译只报这三个未解析符号，8 条错）；⑤ 协议逻辑与码值一字未动。
+
+### 三、本轮默认取舍（三项提问 120s 无应答，按默认推进）
+
+1. **只做 USB/PTP**，CCAPI over HTTP 只留结构位：本仓依赖只有 AndroidX，而 1.2.0 发布说明刚把口径写成
+   「代码里没有 HTTP 客户端、没有第三方网络 SDK」，此时引入 OkHttp 等于自毁那条声明。**取景不做 H.264/RTP**，
+   用 USB `0x9153 GetViewFinderData` 的 JPEG 轮询。
+2. **一切 advertise-gated**：按钮与参数格的存在与否全看机身 DeviceInfo 自报，没报就不出现，也不硬发指令试探
+   （这是重犯过的错——历史上无依据发 0xD161/0xD208/0x90C0/0x90C8 就是这么来的）。
+3. **取景一并做**：佳能机身没有尼康那种独立取景指令，取景与参数读写在同一条 0x9110 通道上，不做就没法验
+   点对焦/点白平衡（两者都要求 Live View 活跃 + 传感器几何）。
+
+### 四、我方新增的四层结构
+
+- `data/tether/ptp/UsbCameraTarget.kt` —— 自写，USB 目标描述（VID/PID/deviceName），带 `CANON_VENDOR_ID=0x04A9`、`NIKON_VENDOR_ID=0x2D23`。
+- `data/tether/canon/CanonEngine.kt` —— 编排层，**只讲协议不碰界面**：远程模式（0x9114→0x9115→排空 0x9116）、
+  事件排空、单拍（`REMOTE_RELEASE_ON[1,0]→[2,0]`，finally 反序 `OFF[2]→OFF[1]`）、半按、Bulb（按住/反序松开）、
+  AF-ON（0x9154 → 350ms → 0x9160，取消走 finally）、DriveLens 0x9155、点对焦 0x915B（参数 `[3, x, y]`）、
+  点白平衡 0x9157（`[x, y]`）、取景开关（0xD1B1=1 + 0xD1B0=2，第二步失败回滚）、取帧（`[0x00200000, 0, 0]`，
+  DEVICE_BUSY/0xA102 短退避重试）、主机转存（0x911A 告知容量 → 分块 GetPartialObject 1 MiB → 0x9117 回执）、
+  属性全表读取与写回（**先 0x9110 按上游宽度表，宽度表没有的码退回标准 0x1016**）、文本属性（0x9110 ASCII）、
+  卡内文件列表/下载/删除、录像状态 0xD1B8、时钟同步（0xD17C 或 0xD113 + 等事件回读）。
+- `data/tether/canon/CanonLabels.kt` —— 属性码 → 中文标题与分组的**纯显示表**：机身自报但表里没有的码照样进
+  「机身自报的其它项」，标题写 `0xDxxx`，不裁功能。
+- `data/tether/CanonTether.kt` —— 状态层，与 `NikonTether` 平行、互不调用。一把 `Mutex` 串行所有协议动作
+  （取景轮询与写参数不能抢同一条 USB 通道）；回传落盘复用 `CameraImportStore.save` + `NikonTether.enqueueImport`
+  同一条暗房入队通道，**不新建第二条导入队列**；文件名按魔数补扩展名（`ftyp`→cr3、`II…CR`→cr2、FFD8→jpg）。
+
+### 五、界面：突破四选项卡
+
+`feature/cameralink/CanonLinkScreen.kt` —— C 档是一整份滚动清单，不是四个 tab。理由：N 档可用面窄（三项可写），
+四 tab 刚好；C 档可能一个参数都没有、也可能一次报出三十多项，固定 tab 会把「机身报了什么」这件事实切成四块假结构。
+分区顺序：连接（含 USB 候选列表与授权状态）→ 机身自报能力（两列点阵）→ 快门与对焦 → 取景（可点击对焦/白平衡）→
+**参数（按曝光/对焦/色彩/画质/取景视频/电源时钟/文本/其它分组，可折叠，可写项点开选档位，文本项弹输入框，
+只读项点一下进日志取证）**→ 卡内文件（取回/删除）→ 联机日志。
+接缝：`data/tether/CameraLinkEntry.kt` 记档位，`CameraLinkScreen` 顶部按档位分流，页内可切回 N 档；
+首页「连接相机」弹窗把 C 档从「正在开发」放开成可点，**仍不出现厂商名**。
+视觉沿用联机页规范：卡间距只由外层 `spacedBy(12.dp)` 决定、卡内不再塞 Spacer、计数 13sp 且只有数字上 `#3ED598`。
+
+### 六、产物与核验
+
+- `:app:assembleRelease` 通过。APK `C:\dev\rel\speklabcam-revamp-1.3.0-arm64-release-signed.apk`，
+  **53,337,024 B**，SHA-256 `5A3B4EDF81EA4AA32183E66D7D0FCF79932AA73F5B7A825B0C52B71E7F9C7B88`。
+- aapt2 badging：`package: name='com.spektralabcam.revamp' versionCode='1005' versionName='1.3.0'`，
+  minSdk 26 / targetSdk 36，`application-label:'SpeklabCam'`，`uses-feature-not-required: android.hardware.usb.host`。
+- 签名证书 SHA-256 `a11fc44c…3cc34b`，与 1.0.x / 1.1.0 / 1.2.0 **同一把密钥**。
+- 装机（PLJ110，`adb connect 192.168.31.131:5555`）：`Success`，`versionCode=1005 / versionName=1.3.0`，
+  `lastUpdateTime=2026-12-02 20:12:47`，**`firstInstallTime=2026-11-30 21:19:03` 未变** → 覆盖升级、数据保留。
+- 包内字符串核对：dex 含「联机 · C 档」「切到 N 档」「open-eos-control」，且**不再含**旧的「没有申请任何网络权限」。
+- 冷启动自检：`am start` 后进程存活（pid 16277），crash buffer 空，界面恢复到联机页（N 档）。
+
+### 七、本轮主动发现并修正的两个问题
+
+1. **versionCode 复用风险**：原计划测试线推到 1004，但正式线 1.2.0 已占用 1004（不同 applicationId 虽可并存，
+   可两条线迟早要合流，同号会让台账与安装记录对不上）。**改推 1005 / 1.3.0**。
+2. **关于页与文档的「不联网」不实表述**：R55 发布轮在 `docs/release-notes-v1.2.0.md`、`README.md`、
+   `docs/install-guidance.md` 里已把口径改成「INTERNET 只用于连相机」，**但测试线的 `AboutScreen.kt` 漏改了**，
+   仍写着「安装包里没有申请任何网络权限」——而测试线包因尼康 Wi-Fi 联机确实申请了 `INTERNET`。
+   已核对正式线 1.2.0 的 dex **不含**该句（发布出去的包是对的，只是测试线源码落后），本轮把 main 上已定稿的
+   三处文字同步进测试线，并顺手在关于页补了 C 档联机说明与 open-eos-control 归属行。
+   教训：文档口径改动要**同时覆盖代码内文本**，否则下一版又会把旧说法带出去。
+
+### 八、未做与待验（诚实记录）
+
+- **没上真机身**。本轮全部是「编译 + 装机 + 界面自检」级别的验证；0x9114/0x9115 能否进远程模式、
+  取景能不能出帧、0xD11C 有没有 host 值、参数表能报出多少项，**都必须接佳能机身实测才知道**。
+  用户机型未确认（默认按 EOS R6 Mark III 面写），主测建议先用数据线直连。
+- 界面上没做自动化点验：验证时手机前台是别的应用，为不干扰使用已停掉注入点击，C 档页的实际渲染留待用户点开。
+- CCAPI / Wi-Fi 联机、H.264 取景、对象上传、评级与保护（0x1012）、MTP 对象属性（0x9801–0x9804）：结构位在协议层里，
+  界面未开放。
+- 取景帧率约 8 帧/秒（120ms 轮询 + 每轮排空一次事件），实际能到多少要看机身出帧速度；没做丢帧自适应。
+- 尼康侧遗留不变：正式版包联机未实测、VirusTotal 未复检、r52 相机图库懒加载待实机验收；
+  联机页顶部机身自报名是否隐去仍未答复。

@@ -91,6 +91,7 @@ import androidx.compose.ui.zIndex
 import com.spektralab.android.R
 import com.spektralab.android.core.model.PhotoLibraryFilter
 import com.spektralab.android.data.library.SavedPhoto
+import com.spektralab.android.data.tether.CameraLinkEntry
 import com.spektralab.android.feature.editor.EditorViewModel
 import com.spektralab.android.feature.editor.ui.EditToolsSheet
 import com.spektralab.android.feature.editor.ui.ParamHelpScreen
@@ -162,8 +163,18 @@ internal fun HomeScreen(
                                 // 界面一律不出现厂商名（品牌名不写进对外包），只用字母代号区分档位；
                                 // 可用项直接进联机页，其余标「正在开发」且不可点。
                                 DropdownMenuItem(text = { Text("连接 N 相机") },
-                                    onClick = { cameraMenuExpanded = false; onOpenCameraLink() })
-                                CameraBrandItem("连接 C 相机（正在开发）", false)
+                                    onClick = {
+                                        cameraMenuExpanded = false
+                                        CameraLinkEntry.open(CameraLinkEntry.Brand.NIKON)
+                                        onOpenCameraLink()
+                                    })
+                                // C 档走 USB 联机（协议 + 厂商指令），界面按机身自报能力渲染，仍在开发验证阶段。
+                                DropdownMenuItem(text = { Text("连接 C 相机") },
+                                    onClick = {
+                                        cameraMenuExpanded = false
+                                        CameraLinkEntry.open(CameraLinkEntry.Brand.CANON)
+                                        onOpenCameraLink()
+                                    })
                                 CameraBrandItem("连接 S 相机（正在开发）", false)
                                 CameraBrandItem("连接 F 相机（正在开发）", false)
                                 CameraBrandItem("连接 P 相机（正在开发）", false)

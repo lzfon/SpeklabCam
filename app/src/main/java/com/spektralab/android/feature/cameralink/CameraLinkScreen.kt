@@ -82,6 +82,7 @@ import androidx.compose.foundation.layout.offset
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
+import com.spektralab.android.data.tether.CameraLinkEntry
 import com.spektralab.android.data.tether.NikonTether
 import com.spektralab.android.data.tether.nikon.CameraStorageFile
 import com.spektralab.android.data.tether.nikon.NikonPtpClient
@@ -119,6 +120,12 @@ internal fun CameraLinkScreen(
     onOpenEditor: () -> Unit,
 ) {
     val context = LocalContext.current
+    // 档位分流：C 档用独立版式（按机身自报能力渲染一整份清单，不套下面 N 档的四选项卡）。
+    val entryBrand by CameraLinkEntry.brand.collectAsState()
+    if (entryBrand == CameraLinkEntry.Brand.CANON) {
+        CanonLinkScreen(onBack = onBack)
+        return
+    }
     var tab by rememberSaveable { mutableStateOf(LinkTab.Connect.name) }
     var mode by rememberSaveable { mutableStateOf(LinkMode.CameraAp.name) }
     var modesOpen by rememberSaveable { mutableStateOf(true) }

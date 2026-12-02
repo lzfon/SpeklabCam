@@ -231,7 +231,12 @@ fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     "· 元数据完整性：成片保留原文件名、GPS 位置，并把拍摄时间的时区偏移写全（修掉相册时间被按 UTC 记账导致的 8 小时偏差）；\n" +
                     "· 查看与交互：预览画面双指缩放（1–6 倍）、右上角前后对比、跨会话撤销重做、所有滑轨带复位、失败给中文明确原因；\n" +
                     "· 界面收纳：低使用率入口（数字中间片、软打样、高清预览、效果细节放大）从界面撤下，实现代码全部保留；\n" +
-                    "· 改版测试线：包名 com.spektralabcam.revamp，与正式版 SpekLab相机、原版 Theia 都能并存安装，互不覆盖数据。",
+                    "· 联机拍摄：尼康 Z50 可用 USB 有线或相机热点 / 同网 Wi-Fi 连上，支持取景、遥控快门、连拍排队、" +
+                    "拍完自动回传进暗房，并可浏览相机内图库按需取预览（前 36 张先出，其余滑到才补）；" +
+                    "光圈 / 快门 / 感光度 / 曝光补偿可写，曝光模式等机身自报项只读回显；\n" +
+                    "· C 档联机（开发中）：走 USB 有线，界面按机身自报的能力渲染——遥控快门、半按、Bulb、AF-ON、镜头微调、" +
+                    "取景、点对焦、卡内文件取回与删除，以及机身报出来的全部可写参数；\n" +
+                    "· 独立身份：包名 com.spektralabcam.revamp（显示名 SpeklabCam），与正式版 SpekLab相机、原版 Theia 都能并存安装，互不覆盖数据。",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Spacer(Modifier.height(20.dp))
@@ -249,6 +254,7 @@ fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     "· SpektraLab（macOS/iOS 原版）— 版印后色彩调整（vibrance 与八色带 HSL）的数学来源 — GPL-3.0-or-later\n" +
                     "· libspektralab.so — 上游官方预编译引擎，本项目未修改引擎 C++/Vulkan 源码 — 同上\n" +
                     "· Jetpack Compose / AndroidX（core、lifecycle、exifinterface、heifwriter、documentfile、splashscreen）— Apache-2.0\n" +
+                    "· open-eos-control — 佳能 EOS 的 USB/PTP 联机协议代码（移植，已注明修改）— Apache-2.0\n" +
                     "· LibRaw — RAW 解码 — LGPL-2.1 / CDDL-1.0 双许可\n" +
                     "· Resource Han Rounded CN — 界面与字体后背 — SIL Open Font License 1.1\n" +
                     "· Lucide Icons — ISC\n" +
@@ -296,8 +302,10 @@ fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     "OPPO、vivo、华为叫「未知来源/安装守护」，Google Play Protect 也会拦一次）。" +
                     "这是系统对所有侧载 APK 的通用提醒，不是因为本应用被判定有问题。\n\n" +
                     "本应用可以当场验证的几点：\n" +
-                    "· 不联网：安装包里没有申请任何网络权限，也不含广告与统计 SDK，照片不会离开手机；\n" +
-                    "· 只申请必需权限：照片读取、媒体位置（导出带 GPS 时才用）、前台服务（批量导出计时）；\n" +
+                    "· 联网范围：INTERNET 权限只为与相机建立 PTP/IP 联机（连的是相机自己的热点或同一局域网里的相机），" +
+                    "代码里没有上传、HTTP 请求、广告与统计 SDK，照片不会离开手机；\n" +
+                    "· 只申请必需权限：照片读取、媒体位置（导出带 GPS 时才用）、前台服务（批量导出与联机常驻计时）、" +
+                    "网络与 Wi-Fi 状态（仅在连相机与保持联机通道时用）、电池优化豁免（锁屏断连，可在系统里拒绝）；\n" +
                     "· 开源可复查：仓库源码与安装包同版本对应，任何人可以自行编译并比对；\n" +
                     "· 无历史包袱：每个正式发布版都用同一把密钥签名，指纹如下。\n\n" +
                     "正式发布版签名证书 SHA-256：",
