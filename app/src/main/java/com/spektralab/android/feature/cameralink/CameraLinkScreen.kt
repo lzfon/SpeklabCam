@@ -684,8 +684,8 @@ private fun enumLabel(code: Int, raw: Long): String? = when (code) {
         0x8050L -> "U1"; 0x8051L -> "U2"; 0x8052L -> "U3"; else -> null
     }
     PROP_QUALITY -> when (raw) {
-        0L -> "基本"; 1L -> "标准"; 2L -> "精细"; 4L -> "RAW"
-        0x8010L -> "RAW+基本"; 0x8011L -> "RAW+标准"; 0x8012L -> "RAW+精细"; else -> null
+        2L -> "基本"; 3L -> "标准"; 4L -> "精细"; 7L -> "RAW"
+        8L -> "RAW+基本"; 9L -> "RAW+标准"; 10L -> "RAW+精细"; else -> null
     }
     else -> null
 }
@@ -705,13 +705,9 @@ private fun enumOptions(code: Int): List<Long> = when (code) {
 /** 画质三档：机身枚举里 ≤4 的是 JPEG 档位（2=基本、3=标准、4=精细），精细取其中最高一档；
  *  RAW 取 5 以上、0x8000 以下的第一项；RAW+精细取 0x8000 以上最后一项。 */
 private fun qualityChoices(prop: NikonTether.PanelProp): List<Pair<Long, String>> {
-    val list = prop.options.sorted()
-    if (list.isEmpty()) return listOf(4L to "精细", 5L to "RAW", 0x8012L to "RAW+精细")
-    val jpegTiers = list.filter { it <= 4L }
-    val fine = jpegTiers.maxOrNull() ?: 4L
-    val raw = list.firstOrNull { it in 5L..0x7FFF } ?: 5L
-    val rawPlus = list.lastOrNull { it >= 0x8000L } ?: 0x8012L
-    return listOf(fine to "精细", raw to "RAW", rawPlus to "RAW+精细")
+    // Z 系实测：4 = 精细，7 = RAW，8/9/10 = RAW+基本/标准/精细（2 基本、3 标准）。
+    // 画质描述在 Z50 上类型码异常，取不到枚举，这里按实测固定档位展示。
+    return listOf(4L to "精细", 7L to "RAW", 10L to "RAW+精细")
 }
 
 /** 某格点开后要给的档位列表（值 + 文案）。 */

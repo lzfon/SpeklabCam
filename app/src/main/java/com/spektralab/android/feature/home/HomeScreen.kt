@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -129,6 +130,7 @@ internal fun HomeScreen(
     activePanel: String? = null,
 ) {
     var moreExpanded by remember { mutableStateOf(false) }
+    var cameraMenuExpanded by remember { mutableStateOf(false) }
     var smartVisible by rememberSaveable { mutableStateOf(false) }
     var recipesVisible by rememberSaveable { mutableStateOf(false) }
     var helpVisible by rememberSaveable { mutableStateOf(false) }
@@ -149,12 +151,27 @@ internal fun HomeScreen(
                         color = MaterialTheme.colorScheme.primary)
                     // 齿轮菜单与编辑页齿轮同一层级：中断的任务 / 设置 / 关于 / 参数说明。
                     Box(Modifier.align(Alignment.CenterEnd)) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 相机配链接口：左边一个链环图标，点开是品牌列表（目前只有尼康可用）。
+                        Box {
+                            IconButton(onClick = { cameraMenuExpanded = true }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Rounded.Link, "连接相机", modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(expanded = cameraMenuExpanded,
+                                onDismissRequest = { cameraMenuExpanded = false }) {
+                                DropdownMenuItem(text = { Text("连接 N 相机（尼康）") },
+                                    onClick = { cameraMenuExpanded = false; onOpenCameraLink() })
+                                CameraBrandItem("连接 C 相机（佳能，正在开发）", false)
+                                CameraBrandItem("连接 S 相机（索尼，正在开发）", false)
+                                CameraBrandItem("连接 F 相机（富士，正在开发）", false)
+                                CameraBrandItem("连接洗衣机品牌（松下，正在开发）", false)
+                            }
+                        }
                         IconButton(onClick = { moreExpanded = true }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.Settings, "更多操作", modifier = Modifier.size(20.dp))
                         }
+                      }
                         DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
-                            DropdownMenuItem(text = { Text("连接尼康相机") },
-                                onClick = { moreExpanded = false; onOpenCameraLink() })
                             DropdownMenuItem(text = { Text("中断的任务") },
                                 onClick = { moreExpanded = false; onOpenTasks() })
                             DropdownMenuItem(text = { Text("设置") },
@@ -726,4 +743,14 @@ private fun HomeWaterfallTile(photo: SavedPhoto, bitmap: Bitmap?, selected: Bool
             }
         }
     }
+}
+
+/** 相机品牌菜单项：未开发的品牌灰掉、点不动。 */
+@Composable
+private fun CameraBrandItem(label: String, enabled: Boolean) {
+    DropdownMenuItem(
+        text = { Text(label, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)) },
+        onClick = {},
+        enabled = enabled,
+    )
 }

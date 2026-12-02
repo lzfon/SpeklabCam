@@ -1085,7 +1085,28 @@ class NikonPtpClient {
     private fun forcedSize(code: Int): Int? = when (code and 0xffff) {
         0x5010 -> 2
         0x500D -> 4
+        0x500A -> 2   // 对焦模式：机身描述类型码 0xFFFF，按 UINT16 下发
+        0x5004 -> 2   // 画质：同上
         else -> null
+    }
+
+    /**
+     * 对焦模式 0x500A、画质 0x5004 在 Z 系机身上把描述类型码报成 0xFFFF，描述解析不了。
+     * 这两个属性的枚举是固定的，当前值用 GetDevicePropValue 直读兜底，写的时候按 UINT16。
+     */
+    private suspend fun fallbackProp(code: Short): PropDesc? {
+        val meta = when (code.toInt() and 0xffff) {
+            0x500A -> Pair(0x0004, longArrayOf(1L, 32784L, 32785L, 32786L))
+            0x5004 -> Pair(0x0004, longArrayOf(2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L))
+            else -> return null
+        }
+        val bytes = runCatching { getDevicePropValue(code) }.getOrNull() ?: return null
+        val current = when {
+            bytes.size >= 2 -> (bytes[0].toInt() and 0xff) or ((bytes[1].toInt() and 0xff) shl 8)
+            bytes.size == 1 -> bytes[0].toInt() and 0xff
+            else -> -1
+        }
+        return PropDesc(meta.first, true, current.toLong(), meta.second, 0L, 0L, 0L)
     }
 
     /** 把声明类型码换成指定宽度对应的类型码（仅用其宽度，值仍然是小端原始值）。 */
@@ -1096,7 +1117,7 @@ class NikonPtpClient {
         var failures = 0
         for (code in PANEL_PROPERTIES) {
             if (!_isConnected.value) break
-            val desc = runCatching { fetchPropDesc(code) }.getOrNull()
+            val desc = runCatching { fetchPropDesc(code) }.getOrNull() ?: fallbackProp(code)
             if (desc != null) {
                 out[code] = desc
                 failures = 0
