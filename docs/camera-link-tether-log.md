@@ -751,3 +751,50 @@ OPPO/ColorOS 上"锁屏秒断"往往不是 socket 的问题，是系统层把链
 
 
 
+
+
+---
+
+## r49 · 面板只留四格、断连也显示参数框、计数行字色字号；连接按 r27 那条线回退
+
+装机包 `C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r49.apk`（SHA16 99795C0C52066B01），已 adb 装机 14:03:42。
+
+### 1. 先纠一处台账不实：r48 的"单排四格"其实没落盘
+r48 那次提交里，计数行、状态文案、释放档名表都改到了，**但面板仍是 r47 的三行（快门/光圈/ISO/补偿 + 对焦/测光/白平衡 + 画质/释放/曝光模式）**——`PANEL_CELLS` 那次编辑没有真正写进文件（工具返回被截断，我没复核就打了包）。所以 r48 装机看到的还是三行，本轮连同用户新口径一次改到位。教训照旧：**编辑返回空/截断必须 Grep 复核**。
+
+### 2. 面板收敛成固定四格（用户口径："只留曝光模式、光圈、快门、感光度"）
+- `PANEL_CELLS`：曝光模式（**排最前、只读**）→ 光圈 → 快门 → 感光度（三项可调）。
+- 画质 0x5004、对焦 0x500A、测光 0x500B、白平衡 0x5005、释放 0x5013、曝光补偿 0x5010 **全部撤下面板**，协议层也不再读（`PANEL_PROPERTIES` 从 10 项减到 4 项，`pollFull/pollLight` 同步）——一轮轮询少 6 个包，机型差异不再体现在界面上。
+- 补偿的 ±5EV 档位算法与画质/释放的名称表**保留在代码里**（`biasOptions`、`QUALITY_CODES`、`enumLabel`），要放回来只需往 `PANEL_CELLS` 加一行。
+- 协议白名单 `WRITABLE_PANEL_CODES` 仍含 0x5010（不影响，面板不显示就永远不写）。
+
+### 3. 断连时参数框照旧显示
+撤掉 r48 加的 `if (!connected) return`：断连时四格保留、值全为「—」，界面不空一截、版式不跳。可调项在未连接时不可点（`editableCell` 要求 prop 非空），连上后自动能点。轮询仍由连接状态自己管（r46 的教训：离页停轮询会把会话饿死）。
+
+### 4. 计数行：字号与界面一致、数字用主题绿
+`CountLine` 字号 **17/15sp → 13sp**，与本页正文（连接状态、参数值）同一档；`本次拍摄 / 已回传 / 待回传` 与"张 / 个文件"保持次要灰，**只有数字**用主题绿 `#3ED598` 加粗。三项同排也不换档，一行放不下就尾部省略。
+
+### 5. 稳定连接：按 r27 那条线回退两处
+仓库里没有单独的 r27 提交——r20~r33 全被压进 `3f1fd51`（r34 联机落地存档），所以"r27 的连接代码"就是这份快照。对照它：
+- `TetherService`：r34 → 现在**只有增量**（Wi-Fi 锁、NetworkRequest、省电提示），没有回退，不是断连原因。
+- **撤掉 r35 起每次连上就发的 `ChangeApplicationMode(0x9435, 1)`**：r27/r34 根本没发这条。它是尼康私有操作，进"应用控制模式"后机身自身行为会变（菜单变灰、部分机身会主动收无线），给会话平白加了个状态差。
+- **撤掉 r36 起取景每帧先试的私有操作 `0x9428`（扩展取景帧）再退回 0x9203**：取景期间命令通道包量直接翻倍，还一直在撞机身可能不认的私有码。r27/r34 只用 0x9203。
+- 保留 r47/r48 加的有益项：30s 心跳（GetDeviceInfo）、事件轮询指数退避、0x201E 当已连接、命令 socket `keepAlive`、Wi-Fi 锁、NetworkRequest。
+
+### 6. adb 通道恢复，省电白名单已加（上一轮挂起项）
+无线调试别名 `adb-3B161K00ZXU00000-x3ABUd._adb-tls-connect._tcp` 回到 `device`（之前两条都 offline）：
+- `dumpsys deviceidle whitelist +com.spektralabcam.revamp` → **已加白**，复核到 `user,com.spektralabcam.revamp,10583`，Doze 从此冻不住本应用。
+- `cmd appops set … RUN_ANY_IN_BACKGROUND allow` 被拒：shell(uid 2000) 无 `MANAGE_APP_OPS_MODES`，ColorOS 不给。不过 `cmd appops get` 显示 **Default mode: allow**，本来就没限制。
+- 系统"休眠时保持 WLAN 连接"原本是 2（从不，仅充电时例外），已 `settings put global wifi_sleep_policy 1` 改成 **1 = 灭屏始终保持 WLAN**——这条正是 r48 判断的"相机热点没互联网、灭屏被系统收掉"那一层。要还原：`adb shell settings put global wifi_sleep_policy 2`。
+- 注：Android 6 之后该值多半被 Doze 取代，真正兜底靠上面的白名单 + 本轮的 NetworkRequest + Wi-Fi 锁。
+
+改动文件（3 个）：`CameraLinkScreen.kt`（四格面板、断连显示、CountLine 字色字号）、`NikonPtpClient.kt`（去 0x9435 / 0x9428、`PANEL_PROPERTIES` 减到 4 项）、`NikonTether.kt`（轮询清单与只读文案同步）+ 本台账。
+
+成功与否：BUILD SUCCESSFUL 1m15s（只有既有 deprecation 警告）；包已装机启动。
+
+**下一轮要回报**
+1. 面板是否只剩「曝光模式 + 光圈 + 快门 + 感光度」四格，曝光模式在最左、绿色；光圈/快门/ISO 能否点开下拉并写入（日志看响应码）。
+2. 计数行字号是否与界面其它文字协调、数字是否绿色。
+3. 断开相机（关 Wi-Fi / 关机）后参数框是否仍显示「—」，重连后是否自动回值。
+4. **锁屏 1~2 分钟再解锁**：日志里有没有「WLAN 链路丢失」——本轮加了白名单、改了 wifi_sleep_policy、撤了 0x9435/0x9428，三个变量一起生效；若仍断连，请报断连时的时间点和日志首条错误。
+5. 取景是否还流畅（0x9428 撤掉后帧率可能回落到 r34 水平，若明显变差说明机身其实支持 0x9428，再单独放回来）。

@@ -266,10 +266,10 @@ class NikonPtpClient {
                 launch { listenEvents(c) }
                 launch { receiveNewPhotos(c, listener) }
                 launch { pollPhotoEvents(c) }
-                launch {
-                    val appMode = runCatching { operation(0x9435, intArrayOf(1), expected = c) }.getOrNull()
-                    listener?.onLog("ChangeApplicationMode(0x9435) → 0x${(appMode?.response?.code ?: -1).toString(16)}")
-                }
+                // r35 起在这里补发过一发 ChangeApplicationMode(0x9435, 1) 进"应用控制模式"。
+                // 对照 r27/r34 的连接代码（那版实测不断连）：那时根本没发这条。它是尼康私有操作码，
+                // 进了应用控制模式后机身自己的界面行为会变，等于给会话加了一个没必要的状态差，
+                // 现在按"回到 r27 的连接形状"撤掉，取景/快门/回传在 r27 那版也都是不带它就能用的。
             } catch (e: CancellationException) { own?.close(); throw e
             } catch (e: Exception) {
                 trace?.note("CONNECT_ERROR session=${own?.label} stage=${_connectionStage.value} local=${own?.command?.localSocketAddress}\n${e.stackTraceToString()}")
@@ -375,14 +375,14 @@ class NikonPtpClient {
                     throw IOException("相机当前仅公布有限命令；已暂停控制操作，等待配对流程验证")
                 }
                 try {
-                    val sampled = code != 0x9203 && code != 0x9428 || c.transaction % 30 == 0
+                    val sampled = code != 0x9203 || c.transaction % 30 == 0
                     val startedAt = System.nanoTime()
                     if (sampled) c.trace?.note("${c.label} OP_BEGIN opcode=0x${code.toString(16)} transaction=${c.transaction} params=${params.joinToString()} outbound=${data?.size ?: 0}")
-                    val timeout = when (code) { 0x9203, 0x9428 -> 4000L; 0x1009 -> 90000L; else -> 12000L }
+                    val timeout = when (code) { 0x9203 -> 4000L; 0x1009 -> 90000L; else -> 12000L }
                     val deadline = System.nanoTime() + timeout * 1_000_000
                     val result = PtpIpWire.transaction(c.command.inputStream, c.command.outputStream,
                         c.transaction++, code, params, data,
-                        if (code == 0x9203 || code == 0x9428) 16 * 1024 * 1024 else PtpIpWire.MAX_DATA, trace = { direction, bytes ->
+                        if (code == 0x9203) 16 * 1024 * 1024 else PtpIpWire.MAX_DATA, trace = { direction, bytes ->
                             if (sampled || direction.startsWith("RX_PARTIAL") || direction == "RX_INVALID_HEADER")
                                 c.record("command")(direction, bytes)
                         }) {
@@ -657,9 +657,10 @@ class NikonPtpClient {
             var badImages = 0
             while (isActive && connection === c && _isLiveViewActive.value) {
                 val start = System.nanoTime()
-                val exFrame = runCatching { operation(0x9428, expected = c) }.getOrNull()
-                val result = if (exFrame != null && exFrame.response.code == 0x2001) exFrame
-                else operation(0x9203, expected = c)
+                // r36 起每帧都先试一发私有操作 0x9428（扩展取景帧）再退回 0x9203，
+                // 等于取景期间命令通道的包量翻倍、还一直在撞机身可能不认的私有码。
+                // r27/r34 那版只用 0x9203，取景稳定；按"回到 r27 的连接形状"撤掉这次探测。
+                val result = operation(0x9203, expected = c)
                 when (result.response.code) {
                     0x2001 -> {
                         retries = 0
@@ -897,18 +898,13 @@ class NikonPtpClient {
     private val PROP_WHITE_BALANCE: Short = 0x5005.toShort()
 
     /**
-     * 面板要读的属性：只留「跨机型语义稳定」的十项。
-     * 对焦区域那类私有位（0xD0F0/0xD0F3/0xD056）是按猜的，各机型落在不同位上、认不出来也说不清是什么，
-     * 已从面板与读取清单里删掉；图像尺寸 0x5003、自拍定时 0xD063 同样不再占轮询包。
+     * 面板要读的属性：**只留四格**——曝光模式（只读回显）+ 光圈 / 快门 / 感光度（手机可调）。
+     * 画质、对焦模式、测光、白平衡、释放这些位的档名各机型不一致（Z50 的 0x8011 在机身上是自拍、
+     * 参考实现按别家表标成静音），按用户口径整格撤掉，连读都不再读，一轮轮询少 6 个包。
+     * 曝光补偿 0x5010 也一并从面板撤下（需要时再放回来，档位算法还在）。
      */
     val PANEL_PROPERTIES: List<Short> = listOf(
-        PROP_FNUMBER, PROP_SHUTTER_SPEED, PROP_ISO, PROP_EXPOSURE_BIAS,   // 手机上唯一可下发的四项
-        PROP_EXPOSURE_PROGRAM,                                            // 曝光模式（只读回显）
-        0x500A.toShort(),                                                 // 对焦模式（只读回显）
-        0x500B.toShort(),                                                 // 测光模式（只读回显）
-        0x5005.toShort(),                                                 // 白平衡（只读回显）
-        0x5004.toShort(),                                                 // 图像品质（只读回显）
-        0x5013.toShort(),                                                 // 释放/驱动模式（只读回显）
+        PROP_EXPOSURE_PROGRAM, PROP_FNUMBER, PROP_SHUTTER_SPEED, PROP_ISO,
     )
 
     /** 空闲心跳用的属性/命令位；可写白名单见 companion 里的 WRITABLE_PANEL_CODES。 */

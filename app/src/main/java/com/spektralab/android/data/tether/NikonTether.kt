@@ -144,12 +144,9 @@ object NikonTether {
     private var pollJob: Job? = null
     private var pollFails = 0
     private var pollBackoffMs = 2500L
-    /** 取景时每帧都在占通道，只查最关键的几项；空闲时整表回读（含只读回显的档位）。 */
-    private val pollFull = listOf(
-        0x500D, 0x5007, 0x500F, 0x5010,           // 四项可写
-        0x500E, 0x5004, 0x500A, 0x500B, 0x5005, 0x5013,  // 曝光模式/画质/对焦/测光/白平衡/释放：只回显机身
-    )
-    private val pollLight = listOf(0x500E, 0x500D, 0x5007, 0x500F, 0x5010)
+    /** 面板只剩四格，空闲与取景期间都读这四项；取景时轮询包量减半，不再跟取帧抢通道。 */
+    private val pollFull = listOf(0x500E, 0x5007, 0x500D, 0x500F)
+    private val pollLight = listOf(0x500E, 0x500D, 0x5007, 0x500F)
 
     /** 空闲心跳：只要连着，30 秒发一发 GetDeviceInfo，不让命令通道长时间零流量。 */
     private var heartbeatJob: Job? = null
@@ -509,26 +506,25 @@ object NikonTether {
                 val desc = client.readPanelProps()
                 applyDescs(desc)
                 val iso = desc[0x500F.toShort()]
-                val focus = desc[0x500A.toShort()]
-                val quality = desc[0x5004.toShort()]
+                val shutter = desc[0x500D.toShort()]
+                val aperture = desc[0x5007.toShort()]
+                val prog = desc[0x500E.toShort()]
                 note(
-                    "参数 raw：快门0x500D=" + (desc[0x500D.toShort()]?.currentRaw ?: -1L) +
-                    " 光圈0x5007=" + (desc[0x5007.toShort()]?.currentRaw ?: -1L) +
+                    "参数 raw：快门0x500D=" + (shutter?.currentRaw ?: -1L) +
+                    " 光圈0x5007=" + (aperture?.currentRaw ?: -1L) +
                     " ISO0x500F=" + (iso?.currentRaw ?: -1L) +
-                    " 补偿0x5010=" + (desc[0x5010.toShort()]?.currentRaw ?: -1L) +
-                    " 快门档位数=" + (desc[0x500D.toShort()]?.enumValues?.size ?: 0)
+                    " 曝光模式0x500E=" + (prog?.currentRaw ?: -1L) +
+                    " 快门档位数=" + (shutter?.enumValues?.size ?: 0)
                 )
-                // 三个争议属性的机身原话：类型码、可写位、取值域，日志一次看全。
+                // 剩下这几项是面板上真正会用到的，日志只打它们；对焦/画质那两位已经不在面板里，
+                // 需要看机身原话时用「属性体检」（dumpPropertyAudit 走机身公布的完整清单）。
                 note("ISO域 type=0x" + Integer.toHexString(iso?.dataType ?: -1) +
                         " 可写=" + (iso?.writable == true) +
                         " 档位数=" + (iso?.enumValues?.size ?: 0) +
                         " 值=" + (iso?.enumValues?.take(12)?.joinToString(",") ?: "范围${iso?.rangeMin}~${iso?.rangeMax}/${iso?.rangeStep}"))
-                note("对焦域 type=0x" + Integer.toHexString(focus?.dataType ?: -1) +
-                        " 可写=" + (focus?.writable == true) +
-                        " 值=" + (focus?.enumValues?.joinToString(",") ?: "无"))
-                note("画质域 type=0x" + Integer.toHexString(quality?.dataType ?: -1) +
-                        " 可写=" + (quality?.writable == true) +
-                        " 值=" + (quality?.enumValues?.joinToString(",") ?: "无"))
+                note("快门域 type=0x" + Integer.toHexString(shutter?.dataType ?: -1) +
+                        " 可写=" + (shutter?.writable == true) +
+                        " 值=" + (shutter?.enumValues?.take(12)?.joinToString(",") ?: "范围${shutter?.rangeMin}~${shutter?.rangeMax}/${shutter?.rangeStep}"))
                 if (!panelDiagDone) {
                     panelDiagDone = true
                     // 机身自己公布的属性清单逐条体检：可写位、类型码、取值域一次看全。
@@ -600,7 +596,7 @@ object NikonTether {
         val prop = _cameraProps.value[code] ?: return
         val hex = "0x" + code.toString(16)
         if (code !in NikonPtpClient.WRITABLE_PANEL_CODES) {
-            note("参数只读：$hex 只做机身回显，手机上不下发（可写的只有快门/光圈/ISO/补偿四项）")
+            note("参数只读：$hex 只做机身回显，手机上不下发（面板可调的是光圈 / 快门 / 感光度）")
             return
         }
         // 描述里的可写位只当参考，不再当门禁：Z50 把 0x500D 快门标成只读，

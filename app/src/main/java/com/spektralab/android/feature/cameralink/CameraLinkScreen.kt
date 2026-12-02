@@ -620,46 +620,29 @@ private const val PROP_IMAGE_SIZE = 0x5003
 private const val PROP_DRIVE = 0x5013
 private const val PROP_SELFTIMER = 0xD063
 
-/** 手机上唯一能下发的四项，其余格子全部只做机身回显。 */
-private val EDITABLE_CODES = NikonPtpClient.WRITABLE_PANEL_CODES
-
-private val BASIC_CELLS = listOf(PROP_SHUTTER to "快门", PROP_APERTURE to "光圈", PROP_ISO to "ISO", PROP_BIAS to "补偿")
-private val FOCUS_CELLS = listOf(
-    PROP_FOCUS_MODE to "对焦模式",
-    PROP_METERING to "测光模式",
-    PROP_WB to "白平衡",
+/**
+ * 面板固定四格，按用户口径一次定死：**曝光模式（只读，放最前）+ 光圈 / 快门 / 感光度（可调）**。
+ * 画质、对焦模式、测光、白平衡、释放、曝光补偿全部撤下面板——这些位的档名各机型不一致
+ * （Z50 的 0x8011 在机身菜单里是"自拍"，参考实现按别家表标成"静音"），
+ * 不显示就永远不会显示错，也最兼容 Z 系各型号。协议层连读都不再读它们（见 PANEL_PROPERTIES）。
+ */
+private val PANEL_CELLS = listOf(
+    PROP_EXPOSURE_MODE to "曝光模式",
+    PROP_APERTURE to "光圈",
+    PROP_SHUTTER to "快门",
+    PROP_ISO to "感光度",
 )
-/** 曝光模式按用户要求只读展示（机身转盘的回报），放在「释放」后面。 */
-private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_DRIVE to "释放", PROP_EXPOSURE_MODE to "曝光模式")
+
+/** 手机上能调的三项。 */
+private val EDITABLE_CODES = setOf(PROP_APERTURE, PROP_SHUTTER, PROP_ISO)
 
 /**
- * 这一格能不能在手机上设：只看它在不在四项白名单里、机身有没有把这一位报上来。
- * **不再拿描述里的可写位当门禁**——Z50 的 0x500D 描述位把快门标成只读，界面上就整个锁死点不开，
- * 而快门明明是该能调的四项之一。可写位只作为参考，真正能不能写由机身对写请求的响应说了算。
+ * 这一格能不能在手机上设：在可调三项里、且机身把这一位报上来了（没报上来就列不出档位，点了也是空的）。
+ * **不拿描述里的可写位当门禁**——Z50 的 0x500D 描述位把快门标成只读，界面上就整个锁死点不开，
+ * 而快门是该能调的项之一。可写位只作参考，真正能不能写由机身对写请求的响应说了算。
  */
 private fun editableCell(code: Int, prop: NikonTether.PanelProp?): Boolean =
     code in EDITABLE_CODES && prop != null
-
-/**
- * 这一格要不要出现：
- * - 四项可写的：一直出现（没连上/没读到就显示「—」），不然界面会随连接状态抖动；
- * - 只读回显的：机身没公布、读不到、或者档位码认不出名字的，整格删掉——
- *   宁缺毋滥，界面上不再出现裸数字和「档位 N」，机型差异就不体现在面板上了。
- */
-private fun cellVisible(code: Int, prop: NikonTether.PanelProp?, connected: Boolean): Boolean {
-    if (code in EDITABLE_CODES) return true
-    if (!connected) return false
-    if (prop == null) return false
-    return echoLabelKnown(code, prop.current)
-}
-
-/** 只读格的当前值能不能认出档名（画质走实测对照表，其余走枚举表）。 */
-private fun echoLabelKnown(code: Int, raw: Long): Boolean = when (code) {
-    PROP_QUALITY -> qualityName(raw) != null
-    PROP_FOCUS_MODE, PROP_METERING, PROP_WB, PROP_DRIVE, PROP_SELFTIMER, PROP_EXPOSURE_MODE ->
-        enumLabel(code, raw) != null
-    else -> true
-}
 
 /** 枚举类属性的显示文案：以本机实测（4=JPEG精细、7=NEF）与 MTP 规范次序为准，参考实现只当旁证。 */
 private fun enumLabel(code: Int, raw: Long): String? = when (code) {
@@ -715,17 +698,16 @@ private val QUALITY_CODES = mapOf(
 
 private fun qualityName(raw: Long): String? = QUALITY_CODES[raw]
 
-/** 某格点开后要给的档位列表（值 + 文案）；只有可写的四项会走到这里。 */
+/** 某格点开后要给的档位列表（值 + 文案）；只有可调的三项会走到这里。 */
 private fun choicesOf(code: Int, prop: NikonTether.PanelProp): List<Pair<Long, String>> =
     optionsOf(code, prop).map { it to valueLabel(code, it, prop) }
 
-/** 某格显示什么：可写四项走档位吸附文案，只读回显格走实测名称表，认不出就显示「—」并整格隐藏。 */
+/** 某格显示什么：可调三项走档位吸附文案，曝光模式走实测对照；读不到一律「—」（格子本身始终保留）。 */
 private fun paramDisplay(code: Int, prop: NikonTether.PanelProp): String = when (code) {
     PROP_SHUTTER -> shutterLabel(prop.current)
     PROP_APERTURE -> apertureLabel(prop.current)
     PROP_ISO -> if (prop.current == 0xFFFFFFFFL) "AUTO" else "${prop.current}"
     PROP_BIAS -> biasLabel(prop.current)
-    PROP_QUALITY -> qualityName(prop.current) ?: "—"
     else -> enumLabel(code, prop.current) ?: "—"
 }
 
@@ -859,37 +841,43 @@ private fun valueLabel(code: Int, raw: Long, prop: NikonTether.PanelProp): Strin
 }
 
 /**
- * 计数行：本次拍摄 / 已回传（开连拍排队时再加待回传）**排在同一行**，
- * 字号按用户要求跟"X 张 / X 个文件"这几个字一致（原来标题 11sp、数值 17sp 两行，现在统一一档）。
- * 三项同排时收一档到 15sp，保证一行放得下、不换行也不裁字。
+ * 计数行：本次拍摄 / 已回传（开连拍排队时再加待回传）排在同一行。
+ * 字号跟界面正文一致（原来标题 11sp、数值 17sp，比正文明显大一档，看着不协调）；
+ * 只有数字用主题绿加粗，标签与"张 / 个文件"这些单位保持次要灰，一眼扫到数字又不扎眼。
  */
 @Composable
 private fun CountLine(shots: Int, savedTotal: Int, hold: Boolean, held: Int) {
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
+    val green = Color(0xFF3ED598)
     SectionCard(compact = true) {
         Text(
             buildAnnotatedString {
-                fun piece(label: String, value: String) {
+                fun piece(label: String, value: Int, unit: String) {
                     withStyle(SpanStyle(color = faint)) { append(label) }
                     append(' ')
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(value) }
+                    withStyle(SpanStyle(color = green, fontWeight = FontWeight.SemiBold)) { append("$value") }
+                    withStyle(SpanStyle(color = faint)) { append(unit) }
                 }
-                piece("本次拍摄", "$shots 张")
+                piece("本次拍摄", shots, " 张")
                 append("    ")
-                piece("已回传", "$savedTotal 个文件")
+                piece("已回传", savedTotal, " 个文件")
                 if (hold) {
                     append("    ")
-                    piece("待回传", "$held 张")
+                    piece("待回传", held, " 张")
                 }
             },
-            fontSize = if (hold) 15.sp else 17.sp,
+            fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** 参数面板：三行参数，机身值每秒级轮询往上追；「基本曝光」标题行按用户要求去掉。 */
+/**
+ * 参数面板：固定一排四格（曝光模式只读在最前 + 光圈 / 快门 / 感光度可调），机身值轮询往上追。
+ * 「基本曝光」标题行、以及画质/对焦/测光/白平衡/释放/补偿这些格都按用户口径撤掉了。
+ * **断连时这块卡片照样显示**（值全是「—」）：上一版一断连整块消失，界面空出一截、还要跳版式。
+ */
 @Composable
 private fun ParamSection(
     connected: Boolean,
@@ -897,39 +885,21 @@ private fun ParamSection(
     ink: Color,
     onWriteProp: (Int, Long) -> Unit,
 ) {
-    // 没连上时不再摆一排"—"占位：断连状态只需要顶部那句"未连接"。
-    if (!connected) return
+    Spacer(Modifier.height(14.dp))
     SectionCard {
-        ParamRow(BASIC_CELLS, props, ink, connected, onWriteProp)
-        Spacer(Modifier.height(10.dp))
-        ParamRow(FOCUS_CELLS, props, ink, connected, onWriteProp)
-        Spacer(Modifier.height(10.dp))
-        ParamRow(IMAGE_CELLS, props, ink, connected, onWriteProp)
-    }
-}
-
-/** 一组参数格子：等宽排列，格与格之间有细分隔线；机身给不出的只读格整格删掉。 */
-@Composable
-private fun ParamRow(
-    cells: List<Pair<Int, String>>,
-    props: Map<Int, NikonTether.PanelProp>,
-    ink: Color,
-    connected: Boolean,
-    onWriteProp: (Int, Long) -> Unit,
-) {
-    val shown = cells.filter { cellVisible(it.first, if (connected) props[it.first] else null, connected) }
-    if (shown.isEmpty()) return
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        shown.forEachIndexed { index, cell ->
-            if (index > 0) CellDivider()
-            ParamCell(
-                code = cell.first,
-                label = cell.second,
-                prop = if (connected) props[cell.first] else null,
-                ink = ink,
-                onWrite = onWriteProp,
-                modifier = Modifier.weight(1f),
-            )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            PANEL_CELLS.forEachIndexed { index, cell ->
+                if (index > 0) CellDivider()
+                ParamCell(
+                    code = cell.first,
+                    label = cell.second,
+                    // 没连上 / 机身没报这一位：格子保留，值显示「—」，点不开（下面 editableCell 会把住）。
+                    prop = if (connected) props[cell.first] else null,
+                    ink = ink,
+                    onWrite = onWriteProp,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
