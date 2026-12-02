@@ -1209,7 +1209,7 @@ class NikonPtpClient {
      * 机身 Wi-Fi，表现就是刚点读取、连接立刻掉、相机 Wi-Fi 灯灭。
      * 正确做法：GetStorageIDs(0x1004) → 每个存储 GetObjectHandles(0x1007, storage, 0, 0xFFFFFFFF)。
      */
-suspend fun fetchCameraPhotos(startIdx: Int = 0, count: Int = 50, prepareTransfer: Boolean = false, newestFirst: Boolean = true): List<com.spektralab.android.data.tether.nikon.CameraStorageFile> = withContext(Dispatchers.IO) {
+suspend fun fetchCameraPhotos(startIdx: Int = 0, count: Int = 50, prepareTransfer: Boolean = false, newestFirst: Boolean = true, previewLimit: Int = 36): List<com.spektralab.android.data.tether.nikon.CameraStorageFile> = withContext(Dispatchers.IO) {
         storageStatus = "正在读取相机文件列表"
         val resultList = mutableListOf<com.spektralab.android.data.tether.nikon.CameraStorageFile>()
         val c = connection ?: return@withContext resultList
@@ -1309,10 +1309,14 @@ suspend fun fetchCameraPhotos(startIdx: Int = 0, count: Int = 50, prepareTransfe
             val from = maxOf(0, minOf(startIdx, total))
             val to = minOf(total, from + count)
             val page = if (from < to) ordered.subList(from, to).toList() else emptyList()
-            // 列表页顺带取缩略图与 EXIF：缩略图走 0x100A，EXIF 走 0x101B 只读文件头 32KB
+            // 列表页顺带取缩略图与 EXIF：缩略图走 0x100A，EXIF 走 0x101B 只读文件头 32KB。
+            // **只给前 previewLimit 张取**：每一项都要两发命令，120 张就是约 240 次往返，
+            // 机身枚举本身（0x1007/0x1008）早就返回完了，卡全在预览上。第 previewLimit 张之后
+            // 由界面在滑到那一行时调 [fetchPreview] 单张补齐，不显示成永久空白。
             val enriched = ArrayList<com.spektralab.android.data.tether.nikon.CameraStorageFile>(page.size)
             var thumbFails = 0
-            for (file in page) {
+            for ((index, file) in page.withIndex()) {
+                if (index >= previewLimit) { enriched.add(file); continue }
                 var thumb: ByteArray? = null
                 if (thumbFails < 6) {
                     val t = runCatching { operation(0x100A, intArrayOf(file.handle), expected = c) }.getOrNull()
@@ -1352,6 +1356,19 @@ suspend fun fetchCameraPhotos(startIdx: Int = 0, count: Int = 50, prepareTransfe
         exif.getAttribute("PhotographicSensitivity")?.let { parts.add("ISO $it") }
         exif.getAttribute("FocalLength")?.let { parts.add(it) }
         return if (parts.isEmpty()) null else parts.joinToString(" · ")
+    }
+
+    /**
+     * 单张补齐预览（图库滑到哪一行才取哪一行）：缩略图 0x100A + JPEG 头 32KB 的 EXIF 摘要 0x101B。
+     * 和枚举时那段逻辑同款，只是范围缩到一张；失败返回 (null, null)，调用方据此别再重试。
+     */
+    suspend fun fetchPreview(handle: Int, isRaw: Boolean): Pair<ByteArray?, String?> = withContext(Dispatchers.IO) {
+        val c = connection ?: return@withContext null to null
+        if (c.command.isClosed || !_isConnected.value) return@withContext null to null
+        val thumb = runCatching { operation(0x100A, intArrayOf(handle), expected = c) }.getOrNull()
+            .let { r -> if (r != null && r.response.code == 0x2001) r.data?.takeIf { it.isNotEmpty() } else null }
+        val exif = if (isRaw) null else runCatching { readExifSummary(c, handle) }.getOrNull()
+        thumb to exif
     }
 
 

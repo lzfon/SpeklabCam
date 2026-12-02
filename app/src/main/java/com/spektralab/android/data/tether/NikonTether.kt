@@ -642,19 +642,21 @@ object NikonTether {
         }
     }
 
-    /** 相机图库：枚举机身卡上的照片（按最近优先）。 */
-    fun loadCameraFiles(count: Int = 120) {
+    /** 相机图库：枚举机身卡上的照片（按最近优先）。预览只给前 [previewLimit] 张，其余滑到才补。 */
+    fun loadCameraFiles(count: Int = 120, previewLimit: Int = 36) {
         if (usingUsb) { _transfer.value = "USB 通道暂不支持读卡，切回无线再用图库"; return }
         if (!connected.value || _loadingFiles.value) return
+        previewPending.clear()
+        previewTried.clear()
         scope.launch {
             _loadingFiles.value = true
             _transfer.value = "正在读取相机图库…"
             runCatching {
                 val files = withContext(Dispatchers.IO) {
-                    client.fetchCameraPhotos(0, count, prepareTransfer = true, newestFirst = _sortNewestFirst.value)
+                    client.fetchCameraPhotos(0, count, prepareTransfer = true, newestFirst = _sortNewestFirst.value, previewLimit = previewLimit)
                 }
                 _cameraFiles.value = files
-                _transfer.value = if (files.isEmpty()) (client.storageStatus.ifBlank { "相机没有返回可显示的文件" }) else "相机图库：${files.size} 个文件"
+                _transfer.value = if (files.isEmpty()) (client.storageStatus.ifBlank { "相机没有返回可显示的文件" }) else "相机图库：${files.size} 个文件（前 ${minOf(previewLimit, files.size)} 张已取预览）"
             }.onFailure {
                 _transfer.value = "读取相机图库失败：${it.message}"
                 note("读取相机图库失败：${it.message}")
@@ -662,6 +664,35 @@ object NikonTether {
             _loadingFiles.value = false
         }
     }
+
+    /** 已经试过一次的句柄（RAW 机身常不给缩略图，别每帧重试）。 */
+    private val previewTried = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+    private val previewPending = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+
+    /**
+     * 图库懒加载补一张预览：界面滑到某一行、这一行还没有缩略图/摘要时才调。
+     * 取景中不抢命令通道（0x9203 每帧都在排队），下载中同理，等空闲再滑过去。
+     */
+    fun requestPreview(file: com.spektralab.android.data.tether.nikon.CameraStorageFile) {
+        if (usingUsb || !connected.value) return
+        if (_loadingFiles.value || _downloading.value) return
+        if (client.isLiveViewActive.value) return
+        if (file.thumb != null || file.exif != null) return
+        if (!previewTried.add(file.handle)) return
+        if (!previewPending.add(file.handle)) return
+        scope.launch {
+            val (thumb, exif) = try {
+                withContext(Dispatchers.IO) { client.fetchPreview(file.handle, file.isRaw) }
+            } finally {
+                previewPending.remove(file.handle)
+            }
+            if (thumb == null && exif == null) return@launch
+            _cameraFiles.value = _cameraFiles.value.map {
+                if (it.handle == file.handle) it.copy(thumb = thumb ?: it.thumb, exif = exif ?: it.exif) else it
+            }
+        }
+    }
+
 
     /** 相机图库：把勾选的文件逐个下载并保存（与自动回传同一套落盘逻辑）。 */
     fun downloadCameraFiles(

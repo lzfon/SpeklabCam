@@ -26,6 +26,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -240,6 +242,7 @@ internal fun CameraLinkScreen(
                     onToggleSort = { NikonTether.toggleSort() },
                     onLoad = { NikonTether.loadCameraFiles() },
                     onPull = { chosen -> NikonTether.downloadCameraFiles(chosen) },
+                    onPreview = { NikonTether.requestPreview(it) },
                 )
                 LinkTab.Settings -> SettingsPane(
                     current = current,
@@ -450,13 +453,15 @@ private fun GalleryPane(
     onToggleSort: () -> Unit,
     onLoad: () -> Unit,
     onPull: (List<CameraStorageFile>) -> Unit,
+    onPreview: (CameraStorageFile) -> Unit,
 ) {
-    var selection by remember(files) { mutableStateOf(setOf<Int>()) }
+    // 勾选按句柄存，不能用 remember(files)：懒加载补预览会替换整个列表，那样勾一次就丢一次
+    var selection by remember { mutableStateOf(setOf<Int>()) }
     val chosen = files.filter { it.handle in selection }
 
     Column(Modifier.fillMaxSize()) {
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            Modifier.padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Spacer(Modifier.height(4.dp))
@@ -479,20 +484,32 @@ private fun GalleryPane(
             if (transfer.isNotBlank()) {
                 Text(transfer, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+        Spacer(Modifier.height(8.dp))
+        // 必须 LazyColumn：预览是「滑到那一行才去机身取」，整列一次性组合就等于没有懒加载
+        LazyColumn(
+            Modifier.weight(1f).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             when {
-                !connected -> HintCard("先在「连接导出」把相机连上，再来读机身图库")
-                files.isEmpty() && !loading -> HintCard("还没有读到文件，点右上「读取」枚举机身存储卡")
-                else -> files.forEach { file ->
-                    SelectableFileRow(
-                        file = file,
-                        checked = file.handle in selection,
-                        onChecked = {
-                            selection = if (it) selection + file.handle else selection - file.handle
-                        },
-                    )
+                !connected -> item { HintCard("先在「连接导出」把相机连上，再来读机身图库") }
+                files.isEmpty() -> item {
+                    HintCard(if (loading) "正在读取相机图库…" else "还没有读到文件，点右上「读取」枚举机身存储卡")
+                }
+                else -> {
+                    items(files, key = { it.handle }) { file ->
+                        SelectableFileRow(
+                            file = file,
+                            checked = file.handle in selection,
+                            onChecked = {
+                                selection = if (it) selection + file.handle else selection - file.handle
+                            },
+                            onPreview = onPreview,
+                        )
+                    }
+                    item { Spacer(Modifier.height(8.dp)) }
                 }
             }
-            Spacer(Modifier.height(8.dp))
         }
         BottomActionBar {
             ActionButton(
@@ -507,8 +524,17 @@ private fun GalleryPane(
 }
 
 @Composable
-private fun SelectableFileRow(file: CameraStorageFile, checked: Boolean, onChecked: (Boolean) -> Unit) {
-    val thumb = remember(file.handle) {
+private fun SelectableFileRow(
+    file: CameraStorageFile,
+    checked: Boolean,
+    onChecked: (Boolean) -> Unit,
+    onPreview: (CameraStorageFile) -> Unit,
+) {
+    // 只有真正组合出来的行（= 滑到可视区）才补这一张的预览；键含 thumb，补到才重解码
+    LaunchedEffect(file.handle, file.thumb) {
+        if (file.thumb == null && file.exif == null) onPreview(file)
+    }
+    val thumb = remember(file.handle, file.thumb) {
         file.thumb?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
     }
     Row(
