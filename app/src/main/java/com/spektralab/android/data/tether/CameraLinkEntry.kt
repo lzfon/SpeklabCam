@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object CameraLinkEntry {
 
-    enum class Brand { NIKON, CANON }
+    enum class Brand { NIKON, CANON, SONY }
 
     private val _brand = MutableStateFlow(Brand.NIKON)
     val brand: StateFlow<Brand> = _brand.asStateFlow()

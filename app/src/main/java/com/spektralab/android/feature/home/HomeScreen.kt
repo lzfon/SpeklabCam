@@ -175,7 +175,13 @@ internal fun HomeScreen(
                                         CameraLinkEntry.open(CameraLinkEntry.Brand.CANON)
                                         onOpenCameraLink()
                                     })
-                                CameraBrandItem("连接 S 相机（正在开发）", false)
+                                // S 档：索尼双通道已接入，与 N/C 一样可点进入。
+                                DropdownMenuItem(text = { Text("连接 S 相机") },
+                                    onClick = {
+                                        cameraMenuExpanded = false
+                                        CameraLinkEntry.open(CameraLinkEntry.Brand.SONY)
+                                        onOpenCameraLink()
+                                    })
                                 CameraBrandItem("连接 F 相机（正在开发）", false)
                                 CameraBrandItem("连接 P 相机（正在开发）", false)
                             }

@@ -126,6 +126,11 @@ internal fun CameraLinkScreen(
         CanonLinkScreen(onBack = onBack)
         return
     }
+    // S 档：索尼，USB/PTP 与无线 PTP/IP 双通道，版式沿用与 N 档共用的那套 internal 版式件。
+    if (entryBrand == CameraLinkEntry.Brand.SONY) {
+        SonyLinkScreen(onBack = onBack)
+        return
+    }
     var tab by rememberSaveable { mutableStateOf(LinkTab.Connect.name) }
     var mode by rememberSaveable { mutableStateOf(LinkMode.CameraAp.name) }
     var modesOpen by rememberSaveable { mutableStateOf(true) }

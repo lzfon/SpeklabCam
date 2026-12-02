@@ -52,6 +52,24 @@ GPL-3.0-or-later 分发，同时保留上面的 Apache 声明。移植进来的�
 `app/src/main/jniLibs/arm64-v8a/libspektralab.so` 来自上游 Theia 的官方构建产物，本版**没有修改引擎 C++/Vulkan 源码**。
 如果以后要从源码自编译引擎，那份源码属于 Theia/spektrafilm 仓库（同为 GPL），必须一并提供或指向上游对应版本。
 
+## MIT（sony-camera-android 移植的索尼 USB/PTP 联机代码）
+
+- 文件：`data/tether/sony/PtpConstants.kt`、`PtpTransport.kt`、`SonyPtpCamera.kt`
+- 上游：`argallo/sony-camera-android`，提交 `fa9c5eba5a3f792415ef2f636e0dfdfae3b5ccb8`
+- 许可：MIT，Copyright (c) 2026 Andrew Gallo
+- 义务：随发行保留版权与许可声明（NOTICE.md 已列），改动仅限 package 行与来源头
+- 我们的修改：**未改正文**，逐行与上游一致（导入时已 diff 验证）
+
+**注意**：`PtpConstants.kt` 里那批 `PROP_SONY_*` 标签**本 App 不使用**。上游有数个码标错
+（且它自己也没调用过），我们的参数表在自写的 `SonyProps.kt`，逐码以 libgphoto2 `ptp.h` 的
+`PTP_DPC_SONY_*` 为准。libgphoto2 是 LGPL-2.1+，**只作事实参考，未复制/翻译/链接其代码**。
+
+## 无许可证仓库（仅作协议事实来源，零代码复用）
+
+- `lehotanhiep/Sony-Multiple-Monitor-App`（提交 `56f0f243ea61918343a43c0f333477b891944e44`）
+  根目录**无 LICENSE 文件**、GitHub license 字段为空 → 属「源码公开、版权保留」。
+- 我们只取端口 15740、包类型、Init/InitEvent 握手时序与操作码这类**可互操作的协议事实**，
+  `SonyPtpIpClient.kt` 全部自写；这些事实另有 libgphoto2 侧印证。
 ## 我自己新增的内容
 
 - 我新增的 Kotlin / 资源 / 文档，授权方式与上游一致（GPL-3.0-or-later），不另设条款；

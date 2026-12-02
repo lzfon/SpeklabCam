@@ -168,6 +168,49 @@ Code written by this fork on top of that material (`CanonEngine.kt`, `CanonLabel
 therefore licensed under GPL-3.0-or-later like the rest of the application. Apache-2.0 is
 known to be compatible with GPLv3 (GPLv3 §14 / Apache §3), so the combined work stays under
 GPL-3.0-or-later while the Apache notices above are retained.
+## Sony USB/PTP control code (sony-camera-android)
+
+Three files under `app/src/main/java/com/spektralab/android/data/tether/sony/`
+are verbatim copies of upstream sources, used under the MIT License:
+
+- `PtpConstants.kt`, `PtpTransport.kt`, `SonyPtpCamera.kt`
+- Upstream: `argallo/sony-camera-android`, commit
+  `fa9c5eba5a3f792415ef2f636e0dfdfae3b5ccb8` (2026-06-27)
+- Copyright (c) 2026 Andrew Gallo — MIT License
+  (`https://opensource.org/licenses/MIT`)
+
+Modifications made to those files (MIT section 4 notice):
+
+1. The `package` line was rewritten to this project's package.
+2. A source-attribution header (upstream repo, commit, license, and the fact
+   that the body is unchanged) was added above the file.
+No other change was made; the file bodies are line-for-line identical to
+upstream, verified by diff at import time.
+
+Upstream self-declared test scope: only the Alpha 6600 was tested, and the
+upstream project explicitly supports USB only (no Wi-Fi).
+
+### Sony property codes were NOT taken from that upstream
+
+`PtpConstants.kt` is kept verbatim, but its `PROP_SONY_*` **labels are not used
+by this app**. Several of them are mis-labelled upstream (they are declared but
+never referenced there). Our property table lives in `SonyProps.kt`, which is
+**written by us**, and each code is justified against libgphoto2's
+`camlibs/ptp2/ptp.h` (`PTP_DPC_SONY_*` names, commit
+`ce6c5f7c7fdde404e9897f618df6168c01df70f5`). libgphoto2 is LGPL-2.1-or-later:
+**we read it as a factual reference and did not copy, translate or link any of
+its code.**
+
+### Sony PTP/IP (Wi-Fi) — protocol facts only, no code reuse
+
+`SonyPtpIpClient.kt` is written by us. The packet types, port 15740, the
+Init/InitEvent handshake and the operation codes were read off
+`lehotanhiep/Sony-Multiple-Monitor-App` (commit
+`56f0f243ea61918343a43c0f333477b891944e44`), which has **no LICENSE file**
+(GitHub reports an empty license field). Because that repository is
+"public source, all rights reserved", **no line of its code was copied**; only
+interoperable protocol facts — which are also corroborated by libgphoto2 —
+were used to implement our own client.
 ## Screenshots and names
 
 The README uses the newly supplied device screenshots in `docs/images/*.jpg`.

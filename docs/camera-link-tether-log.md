@@ -1454,3 +1454,112 @@ C 档只有 USB 与 Wi-Fi 两条真通道（CCAPI 不区分机身热点还是局
 * C 档与 N 档重叠功能何时折回 main 线出正式 Release 未定（需要一次性 PAT，本机已无 GitHub 写凭据）。
 * 尼康侧遗留不变：正式版 1.2.0 联机未实测、r52 图库懒加载待实机验收、VirusTotal 未复检。
 * 联机页顶部「机身自报名」是否隐掉，这个问题问过四次仍无答复，本轮保持原样。
+
+---
+
+## R59（2026-12-03）· 索尼 S 档联机：USB/PTP 与无线 PTP/IP 双通道 + 四页界面（测试线 1.3.3 / 1008）
+
+**开工前置**：应用户要求先核存档快照。`C:\dev\archive\checkpoint-20261203-r58\` 上一跑已打过，本轮只做完整性核验、未重打：tag `checkpoint-20261203-r58` → `fc9aa7c` = HEAD；`git bundle verify` 通过（complete history，21 refs）；ARCHIVE-INFO.md 内写死的 bundle SHA-256 `6A14FFE5C6B7E065D52DEF8CD31E6EC6977CF550E8F485A125D4CB82DEF3CF20`、APK SHA 与实测逐字相符；归档台账与正本同 SHA 且已含 r58 引证核正；打点时工作区 clean。
+
+### 一、上游裁决（谁可以搬、谁只能读）
+
+| 来源 | 许可 | 实机范围 | 本轮用法 |
+| --- | --- | --- | --- |
+| `argallo/sony-camera-android` `fa9c5eba5a3f792415ef2f636e0dfdfae3b5ccb8` | **MIT**（Copyright (c) 2026 Andrew Gallo） | README 自陈**仅 α6600 实测、No WiFi** | **整包搬** 3 个文件作 USB 传输+会话机制 |
+| `lehotanhiep/Sony-Multiple-Monitor-App` `56f0f243ea61918343a43c0f333477b891944e44` | **无 LICENSE 文件**（GitHub API license 字段亦为空） | ZV-1 / ZV-E10M2 | **只取协议事实，零代码复用**，无线客户端自写 |
+| libgphoto2 `ce6c5f7c7fdde404e9897f618df6168c01df70f5` | LGPL-2.1+ | 全谱系 | **仅作事实参考**（属性码官方名、0x9209 blob 布局），未复制/翻译/链接代码 |
+
+网络侧记录一条：`raw.githubusercontent.com` 在本机 TLS 握手两次失败（`SSL connection could not be established`），改走 `codeload.github.com` 拉 tarball 成功。后续取上游单文件请照此办理。
+
+### 二、关键发现：argallo 的属性码表有 7 个错标，本 App 不使用它当参数表
+
+用 libgphoto2 `ptp.h` 的 `PTP_DPC_SONY_*` 官方名逐条比对，argallo `PtpConstants.kt` 中：
+
+```
+0xD218  标 F_NUMBER(光圈)   官方 BatteryLevel          → 错，真光圈是 0xD216 ExposeIndex
+0xD21D  标 SHUTTER_SPEED    官方 MovieRecordingState   → 错，真快门是 0xD20D / 0xD229
+0xD210  标 EXPOSURE_MODE    官方 CCFilter              → 错
+0xD2C7  标 AF_STATUS        官方 RequestOneShooting    → 错
+0xD2C8  标 PHOTO_CAPTURE    官方 MovieRecButtonHold    → 错且危险：照它发等于在按录像键
+0xD208  标 FOCUS_MODE       官方表里无此码             → 无出处；对焦模式用 0xD007 FocusModeSetting
+```
+
+按调用点逐个查过：这 7 个码在 argallo 里**只声明、零引用**，所以它的功能代码本身没错（a6600 实测成立）；
+但如果照它的表往界面上摆，就会重演 **r41/r42 那种「光圈 F460.8 / 快门 1.6s」的错位事故**。
+
+定案：**机制照搬上游、参数表自写**。搬进来的三个文件正文与上游逐行 diff 为零；
+参数表另起 `SonyProps.kt`，按 libgphoto2 重建，全部机身自报门禁，**不写机型 if 表**（a6700 / ZV-E10 / A7C2 同规矩）。
+
+### 三、本轮落盘
+
+搬入（`app/src/main/java/com/spektralab/android/data/tether/sony/`，MIT 头 + package 改写，正文零差异）：
+
+- `PtpConstants.kt` 130 行 / `PtpTransport.kt` 592 行 / `SonyPtpCamera.kt` 862 行
+
+自写：
+
+- `SonyProps.kt` —— 操作码表、属性码表（对照 libgphoto2 官方名）、中文标题与分组、
+  `0x9209` 变长记录解析器、值格式化。
+  **解析布局自校验**：libgphoto2 说 FormFlag 跟在 CurrentValue 之后，argallo 注释说夹在两个值中间
+  （但它自己代码也没按注释跳）。没真机不选边——**两种布局各解一遍，谁把缓冲区吃干净且条目数与头部相符用谁**；
+  都不自洽就返回空表并在日志标 `none`，界面显示「未读到」，**绝不编错位值**。
+- `SonyPtpIpClient.kt` —— 裸 Socket 自写 PTP/IP：15740、Init/InitCommandAck、事件口 InitEvent/InitEventAck、
+  Ping→Pong 原样回、SDIO 0x9201×2 + 0x9202、0x9209 快照、0x9205/0x9207 写与按钮、取景 GetObject(0xFFFFC002)。
+  容器层复用 `nikon/PtpIpWire.kt`（同构，**未修改它**——它的 offset 口径已被 Z50/Z30 实机钉死）。
+- `SonyUsbSession.kt` —— 索尼 USB 枚举（VID `0x054C`、class 6/sub 1/proto 1、取 interrupt IN 端点）
+  + 权限申请 + 构造 `PtpTransport`。**没有动佳能的 `AndroidUsbPtpTransport`**：那份不返回 connection 与端点，
+  改它签名会牵动已定案的 C 档。
+  照上游 README 告诫：**不做激进二次 USB 复位**（会把 a6600 那族取景引擎搞死），异常收尾只 flushPipe。
+- `SonyTether.kt` —— 双通道状态层，形状平行于 `CanonTether`（`Channel{USB,WIFI}`、统一 Control/FileItem 模型、
+  同一套 StateFlow），**两档互不调用**。
+- `SonyLinkScreen.kt` —— 底部四页（连拍导出 / 取景拍摄 / 相机图库 / 设置），
+  复用 r58 已改 internal 的 `SectionCard`/`BottomActionBar`/`ActionButton`/`CountLine`/`HintCard`/`SwitchRow`。
+
+接入：`CameraLinkEntry.Brand` 加 `SONY`；`CameraLinkScreen` 分叉；首页「连接 S 相机」由「正在开发」变可点。
+
+### 四、界面逐处对齐（r50/r58 口径）
+
+顶部返回条 + 「连接你的相机」+ 在线/离线点；计数行复用 `CountLine`（13sp、**只有数字上 #3ED598**）；
+断连时四格仍显示、值为「—」；卡片间距只由外层 `spacedBy(12.dp)` 决定，卡内不再塞 Spacer；
+取景开关在画面**右下角 42dp**；图库 `LazyColumn` 懒加载 + 按文件 id 存勾选；连拍导出页**没有**「最近几条」；
+界面文案不出现厂商名（机身自报名称除外），首页弹窗写「连接 S 相机」；F/P 仍标「正在开发」。
+
+### 五、真机验证（PLJ110 / ColorOS）
+
+- 装机通道：`adb connect 192.168.31.131:5555` 首次超时（10060），经 `adb mdns services` 重新发现后连上；
+  mDNS 名一度从 `adb devices` 掉出，重连后 IP 通道可用。
+- `install -r -g` 成功；机上 `versionCode=1008`，`lastUpdateTime=2026-12-03 07:17`。
+- S 档四页渲染通过（uiautomator dump 取到设置页全部自写文案，进程未崩，`mCurrentFocus` 为本 App）；
+  首页菜单实测为：连接 N 相机 / 连接 C 相机 / **连接 S 相机** / 连接 F 相机（正在开发） / 连接 P 相机（正在开发）。
+- 截图取证走 `shell screencap /sdcard` + `adb pull`，PNG 头 `89 50 4E 47` 已校（PowerShell 重定向会坏图，规矩不变）。
+
+### 六、本轮修掉的自家问题（如实记）
+
+1. `0xFFFFC002` 字面量被 Kotlin 推成 Long（超 Int 范围），导致句柄一路类型错位 → 改 `-0x3FFE` 并注明补码来源。
+2. `ByteBuffer.get(index)` 是**绝对位置**，被我一度当记录内偏移用，会把记录头读错 → 解析器整段重写。
+3. `object` 里嵌 `companion object`（本仓已知不可编译写法）→ 常量提到文件级。
+4. 探测 ARW 的函数最初是同步返回字符串，会在点击线程里做网络调用 → 改成 StateFlow + 协程。
+5. `Modifier.weight()` 在子 Composable 里取不到 RowScope → 由 Row 侧传入 modifier。
+6. 状态卡文案在无线通道下仍讲数据线；界面出现「索尼相机」字样 → 均按通道分支/去厂商名。
+7. 两次 Write 工具调用失败：在字符字面量里写了裸换行 `'\n'` 使 JSON 截断 → 改 `trim { it <= ' ' }`。
+
+### 七、版本与产物
+
+- 测试线 `versionCode 1008 / versionName 1.3.3`（1004 被 1.2.0 正式版占用，1005/1006/1007 已被 r56/r57/r58 用掉，只增不复用）。
+- APK `C:\dev\rel\speklabcam-revamp-1.3.3-arm64-release-signed.apk`，53,533,633 B，
+  SHA-256 `7ADE16540664A7E0975ED536B21A8F3F130D1A4A693D71716D8F9D61EF59147B`，
+  apksigner 证书 SHA-256 `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`（与历轮同一签名），
+  badging `com.spektralabcam.revamp 1008 1.3.3 minSdk 26 targetSdk 36 arm64-v8a`。
+- NOTICE.md 181→224 行（新增 MIT 小节与 §4(b) 修改清单）；COMPLIANCE.md 87→105 行（MIT 条目 + 无许可证仓库「仅协议事实」条目）。
+
+### 八、未决与下一步（不粉饰）
+
+1. **索尼真机一次都没接过**。本轮结论全部来自上游代码与 libgphoto2 事实，装机只证明界面与不崩，不证明协议通。
+2. 用户手上的具体机身与固件版本仍未给：a6700 / ZV-E10 / A7C2 是否同 α6600 那套 PC-Remote PTP 方言，上游明说未测。
+3. `0x9209` blob 的 FormFlag 位置在真机上必须复核：日志会打印本轮自校验选了哪种布局、余多少字节（`gap=`）。
+4. **ARW 原片走哪个对象句柄必须真机抓包**：设置页只放「探测原片句柄」如实报观察结果，界面不声称已支持原片。
+5. 快门/光圈在索尼侧是厂商自定义序号编码，序号→人类读法那张映射是机型相关的，**没有真机我不硬编**；
+   现在档位按机身自报值显示，抓到映射后在 `SonyPropValue.format` 一处补。
+6. 机身菜单需引导切到「USB → PC Remote」，文案已写入状态卡；是否再加一次性弹窗待定。
+7. C 档/S 档何时折回 main 出正式 Release 仍未定（需一次性 GitHub PAT，本机无写凭据）。
+8. 尼康遗留不变：正式版 1.2.0 联机未实测、r52 图库懒加载待实机验收、VirusTotal 未复检。
