@@ -105,6 +105,12 @@ internal fun EditorStockSelection(vm: EditorViewModel, onBrowseFilms: () -> Unit
     val film = vm.films.firstOrNull { it.id == vm.params.filmId }
     val papers = vm.papers.filter { StockCatalog.canPrint(vm.params.filmId, it.id) }
     val paper = papers.firstOrNull { it.id == vm.params.paperId }
+    val modeLabel = when {
+        vm.params.filmOff -> "原片直通（不套胶片）"
+        vm.params.paperMode == "digital_inversion" -> "数字反转（不套相纸）"
+        vm.params.paperMode == "no_paper_scan" -> "不套相纸（直接扫描）"
+        else -> null
+    }
     Row(Modifier.fillMaxWidth().background(DarkroomChrome.navigation).padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1.15f).heightIn(min = 64.dp).clickable(onClick = onBrowseFilms)
@@ -124,7 +130,8 @@ internal fun EditorStockSelection(vm: EditorViewModel, onBrowseFilms: () -> Unit
                 .semantics { contentDescription = "相纸" }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("相纸", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(paper?.name ?: "选择相纸", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // 选了「不打印」模式时不能还回显纸名，否则看着像照样在那张纸上印
+                Text(modeLabel ?: paper?.name ?: "选择相纸", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

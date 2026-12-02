@@ -13,6 +13,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,13 +124,29 @@ private fun StockFilterPanel(vm: EditorViewModel, paperTab: Boolean, onPaperTab:
     filter: FilmFilter, onFilter: (FilmFilter) -> Unit, films: List<Stock>, papers: List<Stock>, enabled: Boolean,
     onDone: () -> Unit = {}) {
     val stocks = if (paperTab) papers else films
-    val selectedId = if (paperTab) vm.params.paperId else vm.params.filmId
-    val selected = (if (paperTab) vm.papers else vm.films).firstOrNull { it.id == selectedId }
+    // 相纸 tab 前面挂三格「不打印」模式；它们不是材料，选中的是开关状态而不是纸名。
+    val modeCardId = when {
+        !paperTab -> null
+        vm.params.filmOff -> "mode:direct"
+        vm.params.paperMode == "digital_inversion" -> "mode:digital_inversion"
+        vm.params.paperMode == "no_paper_scan" -> "mode:no_paper_scan"
+        else -> null
+    }
+    val selectedId = if (paperTab) (modeCardId ?: vm.params.paperId) else vm.params.filmId
+    val selected = (if (paperTab) vm.papers else vm.films).firstOrNull { it.id == vm.params.paperId }
+    val filmIsPositive = paperTab && StockCatalog.isPositive(vm.params.filmId)
+    val modeHint = when (modeCardId) {
+        "mode:digital_inversion" -> "数字反转：不套相纸，按目标相纸读负片、逐波长减掉片基橙罩后反转成正片"
+        "mode:no_paper_scan" -> "不套相纸：跳过放大机与相纸，只按这卷自己的扫描特性出图（负片会保留负像）"
+        "mode:direct" -> "原片直通：胶片与相纸都不套，直接显示数字原片，原设置原样保留"
+        else -> null
+    }
     val filmState = rememberLazyListState()
     val paperState = rememberLazyListState()
     val state = if (paperTab) paperState else filmState
     // Keep the active emulsion visible on entry, after filtering and after a paper auto-pair.
     LaunchedEffect(paperTab, filter, selectedId, stocks.map { it.id }) {
+        if (modeCardId != null) return@LaunchedEffect  // 选中的是模式格，本来就在列表最前面
         val index = stocks.indexOfFirst { it.id == selectedId }
         val target = stocks.getOrNull(index.coerceAtLeast(0))
         if (target != null && state.layoutInfo.visibleItemsInfo.none { it.key == target.id }) {
@@ -147,7 +166,7 @@ private fun StockFilterPanel(vm: EditorViewModel, paperTab: Boolean, onPaperTab:
                 }
             }
             Spacer(Modifier.weight(1f))
-            Text(if (paperTab) "${papers.size} 款兼容材料" else "${films.size} 款胶片",
+            Text(if (paperTab) "3 种不打印 · ${papers.size} 款相纸" else "${films.size} 款胶片",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (!paperTab) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -167,6 +186,21 @@ private fun StockFilterPanel(vm: EditorViewModel, paperTab: Boolean, onPaperTab:
                 .semantics { contentDescription = if (paperTab) "相纸列表" else "胶片列表" },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (paperTab) {
+                    // 三格排在真实相纸前面：数字反转对正片无意义（正片没有橙罩也不需要反转），置灰不给选
+                    item(key = "mode:digital_inversion") {
+                        PaperModeItem("数字反转", Icons.Rounded.SwapVert, modeCardId == "mode:digital_inversion",
+                            enabled && !filmIsPositive) { vm.selectPaperMode("digital_inversion") }
+                    }
+                    item(key = "mode:no_paper_scan") {
+                        PaperModeItem("不套相纸", Icons.Rounded.PhotoLibrary, modeCardId == "mode:no_paper_scan",
+                            enabled) { vm.selectPaperMode("no_paper_scan") }
+                    }
+                    item(key = "mode:direct") {
+                        PaperModeItem("原片直通", Icons.Rounded.Image, modeCardId == "mode:direct",
+                            enabled) { vm.selectPaperMode("direct") }
+                    }
+                }
                 items(stocks, key = { it.id }) { stock ->
                     StockFilterItem(stock, stock.id == selectedId, enabled) {
                         if (paperTab) vm.selectPaper(stock.id) else vm.selectFilm(stock.id)
@@ -174,7 +208,7 @@ private fun StockFilterPanel(vm: EditorViewModel, paperTab: Boolean, onPaperTab:
                 }
             }
         }
-        Text(selected?.name ?: "选择材料", Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+        Text(modeHint ?: selected?.name ?: "选择材料", Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
             fontSize = 12.sp, lineHeight = 17.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurface)
     }
@@ -195,6 +229,35 @@ private fun StockFilterItem(stock: Stock, selected: Boolean, enabled: Boolean, o
                 tint = MaterialTheme.colorScheme.primary)
         }
         Text(stock.stripLabel(), fontSize = 10.sp, lineHeight = 14.sp, minLines = 2, maxLines = 2,
+            textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * 「不打印」模式格：与材料卡同宽同高、同一套选中边框与勾角标，
+ * 只是图形用图标（引擎资源里没有这三种模式的插画，留白会像加载失败）。
+ */
+@Composable
+private fun PaperModeItem(label: String, glyph: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val width = 76.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.25f)
+    val shape = TheiaShapes.thumbnail
+    Column(Modifier.width(width).selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+        .semantics(mergeDescendants = true) { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Box(Modifier.fillMaxWidth().height(88.dp).clip(shape)
+            .background(if (selected) MaterialTheme.colorScheme.surfaceContainerHigh
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f))
+            .then(if (selected) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, shape) else Modifier),
+            contentAlignment = Alignment.Center) {
+            Icon(glyph, null, Modifier.size(26.dp),
+                tint = if (!enabled) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .38f)
+                    else if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (selected) Icon(Icons.Rounded.Check, null, Modifier.align(Alignment.BottomEnd).padding(3.dp).size(13.dp),
+                tint = MaterialTheme.colorScheme.primary)
+        }
+        Text(label, fontSize = 10.sp, lineHeight = 14.sp, minLines = 2, maxLines = 2,
             textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
     }
