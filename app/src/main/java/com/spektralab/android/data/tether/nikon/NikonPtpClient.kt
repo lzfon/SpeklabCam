@@ -1100,7 +1100,9 @@ class NikonPtpClient {
             if (desc != null) {
                 out[code] = desc
                 failures = 0
-            } else if (++failures >= 3) {
+            } else if (++failures >= 8) {
+                // 个别属性不支持是常态（对焦区域等私有位），不能因此整批放弃；
+                // 只有连续 8 项都读不到才判定会话异常（断线/相机拒绝服务）。
                 activeListener?.onLog("相机连续拒绝属性读取，本会话不再读取拍摄参数")
                 break
             }

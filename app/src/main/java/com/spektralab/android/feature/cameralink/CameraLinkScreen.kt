@@ -655,8 +655,6 @@ private val BASIC_CELLS = listOf(PROP_SHUTTER to "快门", PROP_APERTURE to "光
 private val FOCUS_CELLS = listOf(
     PROP_FOCUS_MODE to "对焦模式",
     PROP_AF_AREA to "对焦区域",
-    PROP_FOCUS_MODE to "对焦模式",
-
     PROP_METERING to "测光模式",
     PROP_WB to "白平衡",
 )

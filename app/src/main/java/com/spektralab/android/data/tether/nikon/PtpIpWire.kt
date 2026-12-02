@@ -128,10 +128,11 @@ internal object PtpIpWire {
         val code = head.short.toInt() and 0xffff
         val type = head.short.toInt() and 0xffff
         val writable = head.get().toInt() == 1
-        val body = data.copyOfRange(4, data.size)
+        // code(2) + type(2) + writable(1) 已消费，正文从第 5 个字节开始。
+        val body = data.copyOfRange(5, data.size)
 
-        // 类型码 0xFFFF = 未声明宽度（Z50 的对焦模式等就是这么报的）。
-        // 这种属性无法按类型取宽度，只能按"能完整解析"来试，2 字节最常见，其次 4、1。
+        // 类型码 0xFFFF = 未声明宽度（Z50 的对焦模式等就这么报）。
+        // 只能按"整段刚好解析完"去试宽度，2 字节最常见，其次 4、1。
         val declaredSize = when (type) {
             1, 2 -> 1
             3, 4 -> 2
@@ -139,28 +140,33 @@ internal object PtpIpWire {
             7, 8 -> 8
             else -> 0
         }
-        val sizes = if (declaredSize > 0) listOf(declaredSize) else listOf(2, 4, 1)
-
-        for (size in sizes) {
-            val parsed = runCatching { parseNumeric(body, code, type, writable, size) }.getOrNull()
+        val signed = when (type) {
+            1, 3, 5, 7, 8 -> true
+            else -> false
+        }
+        if (declaredSize > 0) return parseNumeric(body, code, type, writable, declaredSize, signed, false)
+        for (size in listOf(2, 4, 1)) {
+            val parsed = runCatching { parseNumeric(body, code, type, writable, size, true, true) }.getOrNull()
             if (parsed != null) return parsed
         }
         throw IOException("Non-numeric/unsupported property type: $type")
     }
 
-    /** 按给定字节宽度解析 DevicePropDesc 的 factory/current/form 三段。 */
+    /** 按给定字节宽度解析 DevicePropDesc 的 factory/current/form 三段；strict 时要求恰好读完。 */
     private fun parseNumeric(
         body: ByteArray,
         code: Int,
         type: Int,
         writable: Boolean,
         size: Int,
+        signed: Boolean,
+        strict: Boolean,
     ): NumericProperty {
         val b = le(body)
         fun value(): Long = when (size) {
-            1 -> b.get().toLong() and 0xff
-            2 -> b.short.toLong() and 0xffff
-            4 -> b.int.toLong() and 0xffffffffL
+            1 -> if (signed) b.get().toLong() else b.get().toLong() and 0xff
+            2 -> if (signed) b.short.toLong() else b.short.toLong() and 0xffff
+            4 -> if (signed) b.int.toLong() else b.int.toLong() and 0xffffffffL
             else -> b.long
         }
         value() // factory default
@@ -177,6 +183,7 @@ internal object PtpIpWire {
             }
             else -> throw IOException("Unknown property form")
         }
+        if (strict && b.hasRemaining()) throw IOException("属性描述长度不匹配: 余 ${b.remaining()} 字节")
         return NumericProperty(code, type, writable, current, values, min, max, step)
     }
 
