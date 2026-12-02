@@ -144,9 +144,8 @@ object NikonTether {
     private var pollJob: Job? = null
     private var pollFails = 0
     private var pollBackoffMs = 2500L
-    /** 面板只剩四格，空闲与取景期间都读这四项；取景时轮询包量减半，不再跟取帧抢通道。 */
-    private val pollFull = listOf(0x500E, 0x5007, 0x500D, 0x500F)
-    private val pollLight = listOf(0x500E, 0x500D, 0x5007, 0x500F)
+    /** 面板只剩四格，空闲与取景期间读的是同一批属性，不再分两套清单。 */
+    private val pollCodes = listOf(0x500E, 0x5007, 0x500D, 0x500F)
 
     /** 空闲心跳：只要连着，30 秒发一发 GetDeviceInfo，不让命令通道长时间零流量。 */
     private var heartbeatJob: Job? = null
@@ -325,7 +324,6 @@ object NikonTether {
     }
     fun prepare(context: Context) {
         appContext = context.applicationContext
-        CameraImportStore.refresh(context)
     }
 
     fun connect(context: Context, ip: String, mode: NikonPtpClient.ConnectionMode) {
@@ -452,10 +450,6 @@ object NikonTether {
         }
     }
 
-    /**
-     * 拉取面板属性（光圈/快门/ISO/曝光模式/对焦模式）。
-     * 只在进入「控制与取景」页时按需读一轮：连接刚建立就狂发 0x1014 容易把 PTP/IP 通道带偏。
-     */
     /** 取景中点击画面 → 点对焦。无线与 USB 都可调用（USB 走 UsbPtpClient 的 0x9206）。 */
     fun focusAt(nx: Float, ny: Float, pixelW: Int, pixelH: Int) {
         if (usingUsb) {
@@ -536,8 +530,8 @@ object NikonTether {
     }
 
     /**
-     * 机身拨盘一转，手机要跟着变：每 2.5 秒只读一轮当前值（0x1015），不重读描述。
-     * 取景中只读最关键的 5 项，别把帧通道的带宽吃光；连续失败三次自动退避到 10 秒。
+     * 机身拨盘一转，手机要跟着变：默认每 2.5 秒读一轮面板四项的当前值（0x1015），不重读描述。
+     * 连续失败三次退避到 10 秒，读通即恢复；正在读卡或批量下载时直接跳过本轮，别跟大文件抢通道。
      */
     fun startPolling() {
         if (usingUsb || pollJob?.isActive == true) return
@@ -558,7 +552,7 @@ object NikonTether {
         if (_downloading.value || _loadingFiles.value) return
         val props = _cameraProps.value
         if (props.isEmpty()) return
-        val codes = (if (client.isLiveViewActive.value) pollLight else pollFull).filter { props.containsKey(it) }
+        val codes = pollCodes.filter { props.containsKey(it) }
         if (codes.isEmpty()) return
         val values = runCatching {
             client.readPanelValues(codes) { props[it]?.dataType ?: -1 }
@@ -574,11 +568,9 @@ object NikonTether {
         var changed: String? = null
         for ((code, raw) in values) {
             val prop = props[code] ?: continue
-            // 曝光补偿是 int16，按无符号读回来 64836 这种要还原成 -700。
-            val signed = if (code == 0x5010 && raw > 0x7FFF) raw - 0x10000 else raw
-            if (signed == prop.current) continue
-            next = next + (code to prop.copy(current = signed))
-            changed = "0x" + code.toString(16) + "：" + prop.current + " → " + signed
+            if (raw == prop.current) continue
+            next = next + (code to prop.copy(current = raw))
+            changed = "0x" + code.toString(16) + "：" + prop.current + " → " + raw
         }
         if (changed != null) {
             _cameraProps.value = next
@@ -700,39 +692,8 @@ object NikonTether {
         }
     }
 
-    /** 手动拉取机身最新的若干张（RAW+JPG 各算一张）。 */
-    fun pullLatest(context: Context, count: Int = 10, onDone: (Int) -> Unit = {}) {
-        if (_downloading.value) return
-        scope.launch {
-            _downloading.value = true
-            var saved = 0
-            try {
-                val files = withContext(Dispatchers.IO) { client.fetchCameraPhotos(0, count * 2, prepareTransfer = true) }
-                val targets = files.take(count)
-                if (targets.isEmpty()) {
-                    _transfer.value = "相机没有返回可下载的文件"
-                }
-                for (file in targets) {
-                    _transfer.value = "正在下载 ${file.fileName}（${file.sizeFormatted}）"
-                    val bytes = withContext(Dispatchers.IO) { client.downloadCameraPhoto(file.handle) }
-                    if (bytes == null || bytes.isEmpty()) {
-                        note("下载失败：${file.fileName}")
-                        continue
-                    }
-                    val name = normalizeName(file.fileName, bytes)
-                    if (persist(name, bytes)) saved++
-                }
-                _transfer.value = if (saved > 0) "已取回 $saved 个文件" else "没有取回文件"
-            } catch (e: Exception) {
-                _transfer.value = "拉取失败：${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                _downloading.value = false
-                withContext(Dispatchers.Main) { onDone(saved) }
-            }
-        }
-    }
-
-    private suspend fun persist(fileName: String, bytes: ByteArray): Boolean {        val context = appContext ?: return false
+    private suspend fun persist(fileName: String, bytes: ByteArray): Boolean {
+        val context = appContext ?: return false
         val name = normalizeName(fileName, bytes)
         val item = withContext(Dispatchers.IO) { CameraImportStore.save(context, name, bytes) }
         if (item == null) {

@@ -192,12 +192,7 @@ internal object PtpIpWire {
     // Observed on Z30 V1.20 before full control is available. Do not infer unknown opcode semantics.
     fun restrictedNikonProfile(operations: Set<Int>): Boolean =
         0x952b in operations && 0x935a in operations && 0x9201 !in operations && 0x9203 !in operations
-    fun pairingCode(data: ByteArray): String {
-        if (data.size < 4) throw IOException("配对回复缺少四位验证码")
-        val digits = data.takeLast(4).map { it.toInt() and 255 }
-        if (digits.any { it !in 0..9 }) throw IOException("配对验证码格式与已知协议不符，已停止")
-        return digits.joinToString("")
-    }
+
     fun deviceInfo(data: ByteArray): DeviceInfo {
         val b = le(data)
         fun string(): String {

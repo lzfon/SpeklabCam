@@ -3222,7 +3222,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // 软打样：按导出尺寸/色彩空间重渲染并显示，不保存文件。
-    fun softProof() {        val outputCs = if (exportFormat == "TIFF") exportColorSpace else "sRGB"
+    fun softProof() {
+        val outputCs = if (exportFormat == "TIFF") exportColorSpace else "sRGB"
         val previewLongEdge = if (exportRes <= 0) 3400 else exportRes.coerceAtMost(3400)
         runExportAction("软打样", previewLongEdge, outputCs) { e, editParams, photo, revision, _ ->
             val result = withContext(engineDispatcher) { e.render("full") }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
@@ -91,8 +92,6 @@ class NikonPtpClient {
     @Volatile private var connection: Connection? = null
     private val lifecycle = Any()
     private var generation = 0L
-    val sessionVersion: Long get() = synchronized(lifecycle) { generation }
-    val canControlCamera: Boolean get() = connection?.let { !it.restricted } ?: false
     @Volatile var autoTransferJpeg = false
     /** 是否同时接收 RAW（NEF/NRW）。关掉只取机内 JPG。 */
     @Volatile var autoTransferRaw = true
@@ -126,26 +125,32 @@ class NikonPtpClient {
         else if (!active) _liveViewBitmap.value = null
     }
     private val _metrics = MutableStateFlow(LiveMetrics())
-    val metrics = _metrics.asStateFlow()
     private val _connectionStage = MutableStateFlow("未连接")
     val connectionStage = _connectionStage.asStateFlow()
     private val _cameraLabel = MutableStateFlow("")
     val cameraLabel = _cameraLabel.asStateFlow()
     @Volatile var lastResponseCode = 0
         private set
-    private var cameraIdentity = ""
-    private var preferences: android.content.SharedPreferences? = null
+        private var preferences: android.content.SharedPreferences? = null
     private var hostGuid = UUID.randomUUID()
     private var trace: NikonTrace? = null
     @Synchronized private fun recorder(context: Context): NikonTrace {
         return trace ?: NikonTrace(java.io.File(context.filesDir, "nikon-traces")).also { trace = it }
     }
+    /**
+     * `ConnectivityManager.allNetworks` 自 API 31 起被标记废弃（官方改推 NetworkCallback 异步收集）。
+     * 但回调式拿不到「当下所有网络」的即时快照，而我们只在连接开始那一瞬间要两件事：
+     * 诊断环境快照、在 Wi-Fi 网络里挑路由能到相机地址的那条。所以保留同步枚举，就地压制警告。
+     */
+    @Suppress("DEPRECATION")
+    private fun ConnectivityManager.networkSnapshot(): Array<Network> = allNetworks ?: emptyArray()
+
     private fun environment(context: Context): String = buildString {
         appendLine("Android=${android.os.Build.VERSION.RELEASE} SDK=${android.os.Build.VERSION.SDK_INT} phone=${android.os.Build.MANUFACTURER}/${android.os.Build.MODEL}")
         appendLine("App=${context.packageName} version=${runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()}")
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         appendLine("defaultNetwork=${cm.activeNetwork} processBoundNetwork=${cm.boundNetworkForProcess}")
-        runCatching { cm.allNetworks.forEach { network ->
+        runCatching { cm.networkSnapshot().forEach { network ->
             appendLine("network=$network capabilities=${cm.getNetworkCapabilities(network)} links=${cm.getLinkProperties(network)}")
         } }.onFailure { appendLine("networkSnapshotError=$it") }
         runCatching { java.net.NetworkInterface.getNetworkInterfaces()?.toList()?.forEach { iface ->
@@ -157,19 +162,6 @@ class NikonPtpClient {
         log.note("EXPORT stage=${_connectionStage.value} mode/session=$generation")
         log.export(output, environment(context))
     }
-    fun recordDiagnostic(message: String) { trace?.note("APP $message") }
-
-    fun restorePairingIdentity(context: Context, archive: InputStream): String {
-        if (connection != null) throw IOException("请先断开相机连接")
-        val recovered = NikonIdentityRecovery.fromArchive(archive)
-        val saved = context.applicationContext.getSharedPreferences("nikon_transport", Context.MODE_PRIVATE)
-            .edit().putString("hostGuid", recovered.toString()).commit()
-        if (!saved) throw IOException("配对身份未能保存")
-        hostGuid = recovered
-        recorder(context).note("PAIRING_IDENTITY_RESTORED fingerprint=${recovered.toString().take(8)}")
-        return recovered.toString().take(8)
-    }
-
     fun startNikonWiWatch(context: Context? = null, cameraIp: String = DEFAULT_NIKON_AP_IP,
         listener: NikonEventListener? = null, mode: ConnectionMode = ConnectionMode.CAMERA_AP) {
         stopNikonWatch()
@@ -189,7 +181,7 @@ class NikonPtpClient {
                 val cm = context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 // 三种无线档统一：在 WIFI 网络里找路由能到相机地址的那一条并绑定；
                 // 找不到（含手机热点接入场景）就回退系统默认路由。相机网关常是默认路由，不再排除 isDefaultRoute。
-                val wifi = cm?.allNetworks?.firstOrNull { net ->
+                val wifi = cm?.networkSnapshot()?.firstOrNull { net ->
                     cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
                         cm.getLinkProperties(net)?.routes?.any { it.matches(address) } == true
                 }
@@ -225,12 +217,11 @@ class NikonPtpClient {
                 if (PtpIpWire.type(ack) == 5) {
                     val reason = if (ack.size >= 12) PtpIpWire.le(ack).getInt(8) else -1
                     throw IOException(if (reason == 1)
-                        "相机拒绝此应用的配对身份 (InitFail 1)。若曾重装或清除应用数据，请从旧日志恢复身份，或在相机上新建配置并重新配对。"
+                        "相机拒绝此应用的配对身份 (InitFail 1)。请在相机上删除旧的配对配置后重新连接。"
                     else "相机拒绝握手 (InitFail $reason)。请检查相机连接状态后重试")
                 }
                 if (PtpIpWire.type(ack) != 2 || ack.size < 28) throw IOException("相机握手回复无效")
                 val id = PtpIpWire.le(ack).getInt(8)
-                cameraIdentity = ack.copyOfRange(12, 28).joinToString("") { "%02x".format(it) }
                 c.events.tcpNoDelay = true
                 c.events.soTimeout = 5000
                 c.events.connect(InetSocketAddress(address, PTP_PORT), 4000)
@@ -311,7 +302,10 @@ class NikonPtpClient {
             return arrayOf(command, events)
         }
         trace?.note("SOCKET_BIND per_socket failed: ${perSocket.exceptionOrNull()?.message}; fallback to bindProcessToNetwork")
-        val processBind = runCatching { cm?.bindProcessToNetwork(wifi) != null }
+        // bindProcessToNetwork 返回的是 Unit（没有返回值），原来写 `!= null` 恒为真，
+        // 于是这一步永远算成功、第三级"回退系统默认路由"根本走不到，日志也会谎报 process ok。
+        val processBind = if (cm == null) Result.failure(IOException("没有 ConnectivityManager"))
+            else runCatching { cm.bindProcessToNetwork(wifi) }
         if (processBind.isSuccess) {
             boundManager = cm
             boundNetwork = wifi
@@ -389,7 +383,7 @@ class NikonPtpClient {
                         c.command.soTimeout = PtpIpWire.remainingMillis(deadline)
                     }
                     val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
-                    if ((code == 0x9203 || code == 0x9428) && (elapsedMs >= 250 || result.response.code != 0x2001))
+                    if (code == 0x9203 && (elapsedMs >= 250 || result.response.code != 0x2001))
                         c.trace?.note("${c.label} FRAME_RESULT transaction=${result.response.transaction} code=0x${result.response.code.toString(16)} bytes=${result.data.size} elapsedMs=$elapsedMs")
                     result
                 } catch (e: IOException) {
@@ -493,7 +487,9 @@ class NikonPtpClient {
         }
     }
 
-    /** 连拍排队：把暂存在机身的这一组一次取回，返回成功保存的个数。 */    suspend fun downloadHeld(listener: NikonEventListener? = activeListener): Int {        val c = connection ?: return 0
+    /** 连拍排队：把暂存在机身的这一组一次取回，返回成功保存的个数。 */
+    suspend fun downloadHeld(listener: NikonEventListener? = activeListener): Int {
+        val c = connection ?: return 0
         var saved = 0
         while (connection === c) {
             val handle = c.heldHandles.poll() ?: break
@@ -657,9 +653,8 @@ class NikonPtpClient {
             var badImages = 0
             while (isActive && connection === c && _isLiveViewActive.value) {
                 val start = System.nanoTime()
-                // r36 起每帧都先试一发私有操作 0x9428（扩展取景帧）再退回 0x9203，
-                // 等于取景期间命令通道的包量翻倍、还一直在撞机身可能不认的私有码。
-                // r27/r34 那版只用 0x9203，取景稳定；按"回到 r27 的连接形状"撤掉这次探测。
+                // 取景帧只用标准私有操作 0x9203。r36 曾每帧先试一发 0x9428 再退回 0x9203，
+                // 命令通道包量翻倍且一直在撞机身可能不认的私有码，r49 按"回到 r27 的连接形状"撤掉。
                 val result = operation(0x9203, expected = c)
                 when (result.response.code) {
                     0x2001 -> {
@@ -848,22 +843,6 @@ class NikonPtpClient {
         intArrayOf((normX.coerceIn(0f,1f)*1000).toInt(), (normY.coerceIn(0f,1f)*1000).toInt()))
     fun toggleMovieRecord(startRecord: Boolean) = control(if (startRecord) 0x920a else 0x920b)
 
-    fun rememberOriginalCompression(value: Long, version: Long) = synchronized(lifecycle) {
-        sessionFor(version)
-        val key = "compression_$cameraIdentity"
-        if (preferences?.contains(key) != true && preferences?.edit()?.putLong(key, value)?.commit() != true)
-            throw IOException("无法保存原始压缩值，已取消修改")
-    }
-    fun originalCompression(): Long? {
-        val key = "compression_$cameraIdentity"
-        return if (preferences?.contains(key) == true) preferences?.getLong(key, 0) else null
-    }
-    fun clearOriginalCompression() { preferences?.edit()?.remove("compression_$cameraIdentity")?.apply() }
-
-    private fun sessionFor(version: Long): Connection = synchronized(lifecycle) {
-        if (version != generation) throw IOException("连接已更换，取消旧会话的压缩设置")
-        connection ?: throw IOException("相机已断开")
-    }
     private suspend fun stopForStorage(c: Connection) {
         pauseFrames()
         val stopped = operation(0x9202, expected = c).response.code
@@ -872,30 +851,12 @@ class NikonPtpClient {
         ready(c)
         _connectionStage.value = "正在读取 SD 卡，取景暂时停止"
     }
-    // Protocol sequence corroborated by open-nikonz/zf-capture-one-helper pairing fixtures.
-    // Z30 compatibility remains experimental; user must compare the camera's displayed code.
-    suspend fun beginPairing(version: Long): String {
-        val c = sessionFor(version)
-        if (!c.restricted) throw IOException("当前会话不是已识别的待配对能力状态")
-        val result = operation(0x952b, expected = c)
-        if (result.response.code != 0x2001) throw CameraResponse(result.response.code)
-        return PtpIpWire.pairingCode(result.data)
-    }
-    suspend fun confirmPairing(version: Long) {
-        val c = sessionFor(version)
-        if (!c.restricted) throw IOException("配对会话状态已变化")
-        val result = operation(0x935a, intArrayOf(0x2001), expected = c)
-        if (result.response.code != 0x2001) throw CameraResponse(result.response.code)
-        c.trace?.note("PAIR_SUBMIT_OK; waiting for user to finish wizard on camera; reconnect required")
-    }
     // ========== 🎛️ 相机属性 读取/设置/描述 (PTP 标准操作码) ==========
     // PTP 属性码常量表 (定义为顶层常量，避免 companion object 冲突)
     private val PROP_SHUTTER_SPEED: Short = 0x500D.toShort()
     private val PROP_FNUMBER: Short = 0x5007.toShort()
     private val PROP_ISO: Short = 0x500F.toShort()
     private val PROP_EXPOSURE_PROGRAM: Short = 0x500E.toShort()
-    private val PROP_EXPOSURE_BIAS: Short = 0x5010.toShort()  // 曝光补偿，int16
-    private val PROP_WHITE_BALANCE: Short = 0x5005.toShort()
 
     /**
      * 面板要读的属性：**只留四格**——曝光模式（只读回显）+ 光圈 / 快门 / 感光度（手机可调）。
@@ -951,28 +912,6 @@ class NikonPtpClient {
         val result = operation(0x1016, intArrayOf(propCode.toInt() and 0xffff), valueBytes)
         lastResponseCode = result.response.code
         return result.response.code == 0x2001
-    }
-
-    /**
-     * 便捷方法: 设置 UINT32 类型的属性值     */
-    suspend fun setDevicePropValueUint32(propCode: Short, value: Int): Boolean {
-        val buf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putInt(value)
-        return setDevicePropValue(propCode, buf.array())
-    }
-
-    /**
-     * 便捷方法: 设置 UINT16 类型的属性值     */
-    suspend fun setDevicePropValueUint16(propCode: Short, value: Short): Boolean {
-        val buf = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putShort(value)
-        return setDevicePropValue(propCode, buf.array())
-    }
-
-    /**
-     * 便捷方法: 设置 UINT8 类型的属性值     */
-    suspend fun setDevicePropValueUint8(propCode: Short, value: Byte): Boolean {
-        return setDevicePropValue(propCode, byteArrayOf(value))
     }
 
     /**
@@ -1133,46 +1072,6 @@ class NikonPtpClient {
         return readLeRaw(bytes, 0, size)
     }
 
-    /** 诊断用：把属性描述的头字段与原始字节拼成一行，供联机日志打印。 */
-    suspend fun describeProp(propCode: Short): String = withContext(Dispatchers.IO) {
-        val bytes = runCatching { getDevicePropDesc(propCode) }.getOrNull()
-        if (bytes == null || bytes.size < 5) return@withContext "无描述(${bytes?.size ?: -1}B)"
-        val head = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val code = head.short.toInt() and 0xffff
-        val type = head.short.toInt() and 0xffff
-        val getSet = head.get().toInt() and 0xff
-        val size = ptpTypeSize(type)
-        val form = if (size > 0 && bytes.size >= 6 + size * 2) bytes[5 + size * 2].toInt() and 0xff else -1
-        val hex = bytes.take(28).joinToString("") { "%02x".format(it) }
-        "0x%04X type=0x%04X(%d) getSet=%d form=%d len=%d hex=%s".format(code, type, size, getSet, form, bytes.size, hex)
-    }
-
-    /**
-     * 🔄 连接成功后同步相机当前参数值 (快门/光圈/ISO)
-     * @return Map<propCode, rawValue> 
-     */
-    suspend fun syncAllDeviceProps(): Map<Short, Int> = withContext(Dispatchers.IO) {
-        val result = mutableMapOf<Short, Int>()
-        val propsToSync = listOf(PROP_SHUTTER_SPEED, PROP_FNUMBER, PROP_ISO)
-        for (prop in propsToSync) {
-            try {
-                val bytes = getDevicePropValue(prop)
-                if (bytes != null && bytes.size >= 4) {
-                    val value = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(0)
-                    result[prop] = value
-                    activeListener?.onLog("📖 读取属性 0x${"%04X".format(prop.toInt() and 0xFFFF)} = $value")
-                } else if (bytes != null && bytes.size >= 2) {
-                    val value = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getShort(0).toInt() and 0xFFFF
-                    result[prop] = value
-                    activeListener?.onLog("📖 读取属性 0x${"%04X".format(prop.toInt() and 0xFFFF)} = $value")
-                }
-            } catch (e: CancellationException) { throw e
-        } catch (e: Exception) {
-                Log.w(TAG, "同步属性: 0x${"%04X".format(prop.toInt() and 0xFFFF)} 失败: ${e.message}")
-            }
-        }
-        return@withContext result
-    }
 
     /**
      * 描述解析失败时的最后手段：**只把当前值捞回来，不再编造档位表**。
@@ -1222,17 +1121,6 @@ class NikonPtpClient {
         return out
     }
 
-    /** 面板里三个争议属性的描述原文，一次日志说清楚类型码、可写位、取值域。 */
-    suspend fun dumpPanelDiag() {
-        for (code in listOf(0x500F.toShort(), 0x500A.toShort(), 0x5004.toShort(), 0x5010.toShort())) {
-            val text = runCatching { describeProp(code) }.getOrDefault("描述读取异常")
-            activeListener?.onLog("desc $text")
-            delay(60)
-        }
-    }
-
-    /** 体检缓存：机身自己公布的每一项描述，用来找"同一张档位表挂在别的位上"的情况。 */
-    private val auditCache = java.util.concurrent.ConcurrentHashMap<Int, PropDesc>()
 
     /** 属性体检：按机身公布的清单逐条读描述，一行一项打出可写位、类型码、取值域与当前值。 */
     suspend fun dumpPropertyAudit() {
@@ -1241,7 +1129,6 @@ class NikonPtpClient {
             activeListener?.onLog("属性体检：机身没有公布属性清单")
             return
         }
-        auditCache.clear()
         activeListener?.onLog("属性体检开始：机身公布 ${codes.size} 项")
         for (code in codes) {
             if (!_isConnected.value) break
@@ -1251,7 +1138,6 @@ class NikonPtpClient {
             if (d == null) {
                 activeListener?.onLog("体检 0x%04X 机身没给描述".format(code))
             } else {
-                auditCache[code] = d
                 val pool = if (d.isEnum) d.enumValues.take(12).joinToString(",") { "${it.toUInt()}" }
                 else "范围${d.rangeMin.toUInt()}~${d.rangeMax.toUInt()}/${d.rangeStep}"
                 activeListener?.onLog(
@@ -1430,8 +1316,9 @@ suspend fun fetchCameraPhotos(startIdx: Int = 0, count: Int = 50, prepareTransfe
                 var thumb: ByteArray? = null
                 if (thumbFails < 6) {
                     val t = runCatching { operation(0x100A, intArrayOf(file.handle), expected = c) }.getOrNull()
-                    if (t != null && t.response.code == 0x2001 && t.data != null && t.data!!.isNotEmpty()) {
-                        thumb = t.data
+                    val thumbBytes = t?.data
+                    if (t != null && t.response.code == 0x2001 && thumbBytes != null && thumbBytes.isNotEmpty()) {
+                        thumb = thumbBytes
                         thumbFails = 0
                     } else {
                         thumbFails++
@@ -1452,20 +1339,6 @@ suspend fun fetchCameraPhotos(startIdx: Int = 0, count: Int = 50, prepareTransfe
         else if (storageStatus == "正在读取相机文件列表" || storageStatus == "正在启动尼康传输流程") storageStatus = "相机未返回可显示的文件"
         return@withContext resultList
     }
-    /** 读机身缩略图（GetThumb 0x100A）。 */
-    suspend fun fetchThumb(handle: Int): ByteArray? = withContext(Dispatchers.IO) {
-        val c = connection ?: return@withContext null
-        val r = runCatching { operation(0x100A, intArrayOf(handle), expected = c) }.getOrNull() ?: return@withContext null
-        if (r.response.code != 0x2001) null else r.data
-    }
-
-    /** 局部读取对象字节（GetPartialObject 0x101B），读 EXIF 头而不整张下载。 */
-    suspend fun readPartialObject(handle: Int, offset: Int = 0, size: Int = 32768): ByteArray? = withContext(Dispatchers.IO) {
-        val c = connection ?: return@withContext null
-        val r = runCatching { operation(0x101B, intArrayOf(handle, offset, size), expected = c) }.getOrNull() ?: return@withContext null
-        if (r.response.code == 0x2001) r.data else null
-    }
-
     /** 从 JPEG 头读一行 EXIF 摘要（光圈/快门/ISO/焦距）。 */
     private suspend fun readExifSummary(c: Connection, handle: Int): String? {
         val r = runCatching { operation(0x101B, intArrayOf(handle, 0, 32768), expected = c) }.getOrNull() ?: return null

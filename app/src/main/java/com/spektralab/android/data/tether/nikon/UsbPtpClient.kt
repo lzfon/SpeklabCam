@@ -20,14 +20,12 @@ class UsbPtpClient {
         private const val TAG = "UsbPtpClient"
 
         // PTP 容器类型 (USB)
-                private const val USB_CONTAINER_COMMAND: Short = 1
+        private const val USB_CONTAINER_COMMAND: Short = 1
         private const val USB_CONTAINER_DATA: Short = 2
         private const val USB_CONTAINER_RESPONSE: Short = 3
-        private const val USB_CONTAINER_EVENT: Short = 4
 
         // 标准与尼康 PTP 操作码
-                private const val OP_OPEN_SESSION: Short = 0x1002.toShort()
-        private const val OP_CLOSE_SESSION: Short = 0x1003.toShort()
+        private const val OP_OPEN_SESSION: Short = 0x1002.toShort()
         private const val OP_NIKON_DEVICE_READY: Short = 0x90C0.toShort()
         private const val OP_NIKON_AF_CAPTURE: Short = 0x9207.toShort()
         private const val OP_NIKON_START_LIVE_VIEW: Short = 0x9201.toShort()
@@ -69,7 +67,7 @@ class UsbPtpClient {
     private val bufferLock = Any()
 
     /**
-     * 连接 USB 相机并初始化 PTP 会话     */
+     * 连接 USB 相机并初始化 PTP 会话 */
     fun connectDevice(
         context: Context,
         device: UsbDevice,
@@ -185,7 +183,9 @@ class UsbPtpClient {
                 try {
                     usbInterface?.let { usbConnection?.releaseInterface(it) }
                     usbConnection?.close()
-                } catch (e: Exception) {}
+                } catch (e: Exception) {
+                    Log.d(TAG, "USB 閲婃斁鎺ュ彛/鍏抽棴杩炴帴澶辫触锛岀户缁竻鐞嗗紩鐢? ${e.message}")
+                }
                 usbConnection = null
                 usbInterface = null
                 bulkInEndpoint = null
@@ -197,7 +197,7 @@ class UsbPtpClient {
 
     /**
      * 开启 USB 超低延迟实时图传 LiveView
-     */
+ */
     fun startLiveView() {
         if (!_isConnected.value || _isLiveViewActive.value) return
         _isLiveViewActive.value = true
@@ -247,12 +247,14 @@ class UsbPtpClient {
             try {
                 sendPtpCommand(OP_NIKON_END_LIVE_VIEW)
                 readPtpResponse()
-            } catch (e: Exception) {}
+            } catch (e: Exception) {
+                Log.d(TAG, "USB 缁撴潫鍙栨櫙澶辫触锛堢姸鎬佸凡缃仠锛? ${e.message}")
+            }
         }
     }
 
     /**
-     * USB 线控快门拍摄     */
+     * USB 线控快门拍摄 */
     fun triggerCapture() {
         if (!_isConnected.value) return
         scope.launch(Dispatchers.IO) {
@@ -271,7 +273,7 @@ class UsbPtpClient {
     }
 
     /**
-     * USB 触发 AF 对焦     */
+     * USB 触发 AF 对焦 */
     fun triggerAf() {
         if (!_isConnected.value) return
         scope.launch(Dispatchers.IO) {
@@ -286,7 +288,7 @@ class UsbPtpClient {
     }
 
     /**
-     * USB 屏幕触控点对焦     */
+     * USB 屏幕触控点对焦 */
     fun setFocusPoint(normX: Float, normY: Float) {
         if (!_isConnected.value) return
         scope.launch(Dispatchers.IO) {
@@ -305,7 +307,7 @@ class UsbPtpClient {
     }
 
     /**
-     * USB 切换视频录制     */
+     * USB 切换视频录制 */
     fun toggleMovieRecord(startRecord: Boolean) {
         if (!_isConnected.value) return
         scope.launch(Dispatchers.IO) {
@@ -440,110 +442,13 @@ class UsbPtpClient {
         return fullData
     }
 
-    private fun sendPtpData(opCode: Short, params: IntArray, data: ByteArray) {
-        val conn = usbConnection ?: return
-        val outEp = bulkOutEndpoint ?: return
-        val transId = transactionId++
 
-        // 1. 发送 Command 容器
-                val cmdLength = 12 + params.size * 4
-        val cmdBuffer = ByteBuffer.allocate(cmdLength).order(ByteOrder.LITTLE_ENDIAN)
-        cmdBuffer.putInt(cmdLength)
-        cmdBuffer.putShort(USB_CONTAINER_COMMAND)
-        cmdBuffer.putShort(opCode)
-        cmdBuffer.putInt(transId)
-        for (p in params) cmdBuffer.putInt(p)
-        conn.bulkTransfer(outEp, cmdBuffer.array(), cmdLength, 3000)
+    // r51 清理：原先这里有一整块「相机属性读取/设置」实现（getDevicePropValue / setDevicePropValue /
+    // setDevicePropValueUint32/16/8 / syncAllDeviceProps 与四个 PROP_ 常量，共 78 行），全仓零调用。
+    // USB 档位下面板四项目前不走属性读写（NikonTether 只用 connectDevice / triggerCapture /
+    // startLiveView / stopLiveView / setFocusPoint / disconnect），要补 USB 参数读写时从
+    // tag checkpoint-20261202-r50 取回这段即可。
 
-        // 2. 发送 Data 容器
-                val dataLength = 12 + data.size
-        val dataBuffer = ByteBuffer.allocate(dataLength).order(ByteOrder.LITTLE_ENDIAN)
-        dataBuffer.putInt(dataLength)
-        dataBuffer.putShort(USB_CONTAINER_DATA)
-        dataBuffer.putShort(opCode)
-        dataBuffer.putInt(transId)
-        dataBuffer.put(data)
-        conn.bulkTransfer(outEp, dataBuffer.array(), dataLength, 3000)
-    }
-
-    // ========== 🎛️ 相机属性 读取/设置/描述 (PTP 标准操作码) ==========
-                private val PROP_SHUTTER_SPEED: Short = 0x500D.toShort()
-    private val PROP_FNUMBER: Short = 0x5007.toShort()
-    private val PROP_ISO: Short = 0x500F.toShort()
-    private val PROP_NIKON_AF_MODE: Short = 0xD161.toShort()
-
-    fun getDevicePropValue(propCode: Short): ByteArray? {
-        synchronized(bufferLock) {
-            try {
-                sendPtpCommand(0x1015.toShort(), intArrayOf(propCode.toInt() and 0xFFFF))
-                val dataPacket = readPtpDataStream()
-                if (dataPacket != null && dataPacket.size >= 12) {
-                    val buf = ByteBuffer.wrap(dataPacket).order(ByteOrder.LITTLE_ENDIAN)
-                    val containerType = buf.getShort(4)
-                    if (containerType == USB_CONTAINER_DATA && dataPacket.size > 12) {
-                        val length = dataPacket.size - 12
-                        val result = ByteArray(length)
-                        System.arraycopy(dataPacket, 12, result, 0, length)
-                        return result
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "USB Read Property Failed", e)
-            }
-            return null
-        }
-    }
-
-    fun setDevicePropValue(propCode: Short, valueBytes: ByteArray): Boolean {
-        synchronized(bufferLock) {
-            try {
-                sendPtpData(0x1016.toShort(), intArrayOf(propCode.toInt() and 0xFFFF), valueBytes)
-                val resp = readPtpResponse()
-                if (resp.size >= 12) {
-                    val buf = ByteBuffer.wrap(resp).order(ByteOrder.LITTLE_ENDIAN)
-                    val respCode = buf.getShort(6).toInt() and 0xFFFF
-                    return respCode == 0x2001 // OK
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "USB Set Property Failed", e)
-            }
-            return false
-        }
-    }
-
-    fun setDevicePropValueUint32(propCode: Short, value: Int): Boolean {
-        val buf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putInt(value)
-        return setDevicePropValue(propCode, buf.array())
-    }
-
-    fun setDevicePropValueUint16(propCode: Short, value: Short): Boolean {
-        val buf = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putShort(value)
-        return setDevicePropValue(propCode, buf.array())
-    }
-
-    fun setDevicePropValueUint8(propCode: Short, value: Byte): Boolean {
-        return setDevicePropValue(propCode, byteArrayOf(value))
-    }
-
-    fun syncAllDeviceProps(): Map<Short, Int> {
-        val result = mutableMapOf<Short, Int>()
-        val propsToSync = listOf(PROP_SHUTTER_SPEED, PROP_FNUMBER, PROP_ISO)
-        for (prop in propsToSync) {
-            try {
-                val bytes = getDevicePropValue(prop)
-                if (bytes != null && bytes.size >= 4) {
-                    val value = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(0)
-                    result[prop] = value
-                } else if (bytes != null && bytes.size >= 2) {
-                    val value = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getShort(0).toInt() and 0xFFFF
-                    result[prop] = value
-                }
-            } catch (e: Exception) {}
-        }
-        return result
-    }
 
     private fun findJpegMarker(bytes: ByteArray, b1: Byte, b2: Byte, offset: Int = 0): Int {
         for (i in offset until bytes.size - 1) {

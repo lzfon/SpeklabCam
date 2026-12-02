@@ -825,3 +825,96 @@ r48 那次提交里，计数行、状态文案、释放档名表都改到了，*
 1. 联机页三张卡间距是否已经齐平（连接状态↔计数↔参数）。
 2. 首页弹窗五项文案是否已无厂商名，置灰四项仍不可点。
 3. 联机页顶部的相机自报名（Nikon Z 50 · 固件）是否也要隐掉。
+
+
+---
+
+## R51（2026-12-02）：r50 存档快照 + 全面代码体检与清理（不改行为）
+
+### 一、先存档（用户要求「先给打包做个快照，存个档」）
+
+- git tag `checkpoint-20261202-r50` → commit `e963874`（r50 定案版），并已推到 revamp 的 remote（本地镜像 `C:\dev\speklabcam`）。
+- 存档目录 `C:\dev\archive\checkpoint-20261202-r50\`：
+  - `speklabcam-revamp-checkpoint-20261202-r50.bundle` — 83.80MB，`git bundle verify` 通过，含完整历史，可直接 `git clone` 恢复；
+  - `speklabcam-revamp-1.1.0-test-arm64-camlink-r50.apk` — 50.71MB（SHA16 `75211142CF3F7135`，就是本轮装在手机上那个包）；
+  - `camera-link-tether-log.md` — 台账副本；
+  - `ARCHIVE-INFO.md` — 本目录说明（恢复命令、r50 的四格面板口径、断连加固清单、已知未决问题）。
+- 对外仓库仍未推（GitHub 上还是 v1.1.0），本轮所有改动只在 revamp 线。
+
+### 二、体检口径（怎么判"无用"）
+
+用 PowerShell 对每个文件枚举顶层 `fun/val/var/const` 声明，再全仓 `Select-String` 统计 `\b名字\b` 出现次数：**count≤1 即只剩声明本身 = 零引用**。
+
+**踩到的坑（记下来，别再犯）**：位置传参不会写出参数名，所以"按名字数引用"会漏判 —— `CameraImportStore.receivedAt` 数出来是 1，看着像死字段，其实 `Item(name, uri, size, isRawName(name), added)` 是按位置传的。凡是准备删的成员，都必须再人工看一遍构造调用点；本轮 `receivedAt` 就是这么被保下来的（它跟着整块内存列表一起删才有意义，单独删会改坏构造函数）。
+
+同类坑还有一个：写脚本按标记串删函数时，**单行属性（`val metrics = _metrics.asStateFlow()`）没有大括号可配平，匹配器会一路吞到下一个函数的结尾**，一把误删了 `declaredProperties` / `liveViewBitmap` / `publishStage` 等一片活代码。因为动手前先把两个协议文件复制到了 `C:\dev\tmp\*.bak.kt`，整文件回滚重做，没有污染到已打的包。**教训：批量删代码只允许逐条 Edit + 每条 Grep 复核，脚本删除必须先备份、后 `git diff` 全量读一遍删除行。**
+
+### 三、删掉的死代码
+
+**整个文件（3 个，`git rm`）**
+- `nikon/NetworkUtils.kt`（104 行）——网络快照/选路工具，实际选路由 `NikonPtpClient` 自己用 `allNetworks` 做，没人调它。
+- `nikon/NikonDiscovery.kt`（56 行）——相机扫描发现，首页扫描入口早几轮就撤了。
+- `nikon/NikonIdentityRecovery.kt`——只被同样零引用的 `restorePairingIdentity` 使用，连带删除。
+
+**NikonPtpClient.kt 的成员**
+- `canControlCamera`、`sessionVersion`、`recordDiagnostic`、`restorePairingIdentity`；
+- `cameraIdentity` 及握手时给它的赋值 + 原始压缩值三件套 `rememberOriginalCompression / originalCompression / clearOriginalCompression`（这是早期"进联机页先把 NEF 压缩方式记下来、断开再还原"的方案，面板改版后没人调）；连带 `sessionFor` 失去全部调用者，一并删；
+- 属性便捷封装 `setDevicePropValueUint32 / Uint16 / Uint8`（写面板值走的是 `setPropRawValue`，按类型码定宽度，这三个从没被用过）；
+- `describeProp`、`dumpPanelDiag`（面板诊断，被「属性体检」取代）；
+- 零引用的 `PROP_EXPOSURE_BIAS`、`PROP_WHITE_BALANCE` 常量；
+- `fetchThumb`、`readPartialObject`（相机图库的缩略图走 `fetchCameraPhotos` 里直接发 `0x100A`，EXIF 走 `readExifSummary`，这两个通用封装是重复实现）；
+- `val metrics = _metrics.asStateFlow()` ——**只删对外的 Flow**，`_metrics` 与每秒一次的采样、`LIVE_METRICS` trace 行全部保留（trace 里那行是判断掉帧到底卡在收包还是解码的唯一依据）。
+- `PtpIpWire.pairingCode`（唯一的调用者是已删的 `beginPairing`）；`beginPairing` / `confirmPairing` 这套配对流程也没有任何入口调用。
+
+**NikonTether.kt**
+- `pullLatest`（"手动取回最新 10 张"）——r31 联机页改成「相机图库」二级页后，UI 走的是 `fetchCameraPhotos` + `downloadCameraFiles`，这个旧入口零引用；
+- `pollFull` / `pollLight` 两套轮询清单合并成一个 `pollCodes`：面板只剩四格以后这两组**内容完全相同**，只是顺序不同，取景时少读两项的原始目的（减负）已经由"整体只读 4 项 + 2.5 秒间隔 + 失败退避"达成，留两套只会让人误以为取景时读的东西不一样。
+
+**CameraImportStore.kt**
+- 整块「本次回传列表」内存 StateFlow：`items` / `refresh` / `delete` / `clearAll` / `uri` / `receivedAt` 与 `queryMediaStore()`。联机页改成「本次拍摄 / 已回传」计数之后没有任何界面读它，而 `refresh()` 在每次连接时都要全量扫一遍 MediaStore（纯开销）。落盘 `save()` 一条不动。
+
+**UsbPtpClient.kt**
+- 整块零引用的属性读写 API：`getDevicePropValue` / `setDevicePropValue` / `setDevicePropValueUint32/16/8` / `syncAllDeviceProps` + 四个 `PROP_` 常量（共 78 行）。USB 档下面板四项目前不走属性读写——`NikonTether` 对 USB 只用 `connectDevice / triggerCapture / startLiveView / stopLiveView / setFocusPoint / disconnect`。
+- 死常量 `OP_CLOSE_SESSION`、`USB_CONTAINER_EVENT`、`PROP_NIKON_AF_MODE`、`sendPtpData`（后两者连同只被它们用到的容器类型一起消失）。
+
+### 四、查出来的真问题（不只是"没用"）
+
+1. **`bindProcessToNetwork` 判断恒为真**（协议层，已修）
+   原来写的是 `runCatching { cm?.bindProcessToNetwork(wifi) != null }`。这个方法返回的是 `Boolean`/`Unit` 语义的成功标志，不是可空引用，`!= null` 永远成立 → 第二级绑定"永远成功"，第三级"回退系统默认路由"根本走不到，失败时日志还会谎报 `SOCKET_BIND process ok`，排查断连时会被带偏。
+   现在改成：先判 `cm == null` 直接记 failure，否则 `runCatching { cm.bindProcessToNetwork(wifi) }`，按 `isSuccess` 决定走哪级。**只在"单 socket 绑定失败"这条本来就走不通的分支上生效，正常路径一字未动。**
+2. **`t.data != null && t.data!!.isNotEmpty()`**（编译器直接报 "Condition is always 'true'"）——改成先取局部变量 `thumbBytes` 再判空，去掉 `!!` 和恒真条件。
+3. **`operation()` 里残留的 `code == 0x9428` 判断**——r49 已经不再发 `0x9428`，这个条件永远为假，清掉，取景帧结果日志只认 `0x9203`。
+4. **过时注释**：`focusAt` 头上挂着一段属于别处的 KDoc；轮询注释还写"取景中只读最关键的 5 项 / 每 2.5 秒"（现为固定四项、退避 2500→10000ms）；参数面板注释说"可写四项"（现为可调三项）。全部订正到与代码一致。
+5. **排版缺陷**：`NikonTether.persist()` 与 `EditorViewModel.softProof()` 的函数体和签名挤在同一行；`UsbPtpClient` 若干常量缩进错位（16 空格）、注释结尾一串空格再接 `*/`；`syncAllDeviceProps` 里 `} catch (e: Exception) {` 缩进错乱。已全部规整。
+6. **两处空 `catch (e: Exception) {}`**（`UsbPtpClient` 释放接口、结束取景）——吞掉异常会让 USB 侧"看起来成功、实际没关"无从判断，改成 `Log.d` 记一条（不改变控制流）。
+
+### 五、有意保留的东西（别当成漏删）
+
+- `LiveMetrics` 与 `_metrics` 的每秒采样、`LIVE_METRICS` trace 行：界面不消费，但帧率诊断靠它，开销可忽略。
+- `dumpPropertyAudit()` + `declaredProperties` + `lenientDesc()`：**属性体检是活的**，`NikonTether` 里连接后仍会调一次（`client.dumpPropertyAudit()`），日志里那行「体检 0x500D 可写 type=... 当前=... 取值=...」是判断机身到底放不放行属性读写的依据。（写的时候差点按"零引用"删掉——它的引用是 `client.` 跨类调用，按名字数引用数到了 2 才发现，这里记一笔。）
+- `WRITABLE_PANEL_CODES` 仍含 `0x5010`（曝光补偿）：面板不再显示也不会去写，留着是为了万一要恢复补偿功能时位宽与 int16 口径不用再查一遍；`pollOnce` 里原来的 0x5010 符号还原分支已随轮询清单收敛一起删（面板不读它，属于死分支）。
+- 各界段的"当初为什么这么改"注释：它们记录了 Z50 的实测结论（0x500D 描述位谎报只读、0x500A 四档被拒 0x200f、0x8011 是自拍不是静音），是防止下一轮又照着"标准 PTP 表"改错的护栏，保留；只删与现状矛盾的表述。
+- **画质 / 释放 / 对焦 / 测光 / 白平衡的实测码表从代码里删了，但台账里都有**（见 R46/R47/R48 各段：`0=JPEG基本、2=JPEG标准、4=JPEG精细、7=NEF(RAW)、8/10/12=NEF+JPEG 基本/标准/精细`；`1=单张、0x8011=自拍定时`；对焦 0x500A 四档全被拒 0x200f；测光 `2=中央重点、3=矩阵、4=点测光、0x8010=亮部重点`；曝光模式 `AUTO=0x8010、P=0x8011、S=0x8012、M=0x8052`）。代码删的是"硬编码在界面里当显示表"，实测数据本身一条没丢。
+
+### 六、性能上唯一没动的慢点（需要用户拍板）
+
+`fetchCameraPhotos` 给分页里**每个文件**都发一发 `GetThumb(0x100A)`，对 JPEG 还要再发 `GetPartialObject(0x101B)` 读 32KB 取 EXIF，`loadCameraFiles` 默认 `count=120` → 最多约 240 次 PTP 往返，这就是"读相机图库慢"的真正原因。加个 EXIF/缩略图数量上限能明显提速（比如只对前 40 张取缩略图与摘要），但会让第 N 张之后不显示缩略图和 F/快门/ISO——**属于可见行为变化，按"本轮不改功能"的口径留着没动**。要提速请给个数。
+
+### 七、验证与装机状态
+
+- `:app:compileReleaseKotlin --rerun-tasks` 全量重编：联机相关文件警告清零，只剩 `TetherService` 的 `WIFI_MODE_FULL_HIGH_PERF`（低延迟 Wi-Fi 锁，有意用）和 `MainActivity`/编辑器素材卡的 AndroidX 图标 deprecation（不属于联机模块，未动）。`allNetworks` 的 deprecation 已就地 `@Suppress` 并注明原因。
+- `assembleRelease`：BUILD SUCCESSFUL 51s，包 `speklabcam-revamp-1.1.0-test-arm64-camlink-r51.apk` 50.69MB（SHA16 `6158072E53D3C9F7`，比 r50 小 0.02MB；`versionName` 仍 1.1.0、`versionCode` 仍 1003——本轮没发新仓库版本，按口径不动号）。
+- **装机：本轮没装成。** 打完包后 `adb devices` 为空、`adb mdns services` 也没有广播，历史端点 `192.168.31.131:5555` / `:46375` 均连不上（手机不在同一网络或无线调试已关）。需要把手机连回同一个 Wi-Fi、重新打开「无线调试」后我再装。功能面本轮全是"删零引用代码"，理论上与 r50 等价，但**未装机验证前不算定稿**。
+
+### 八、本轮改动文件（10 个，代码净 -525 行）
+
+改：`NikonPtpClient.kt`、`NikonTether.kt`、`CameraImportStore.kt`、`UsbPtpClient.kt`、`PtpIpWire.kt`、`CameraLinkScreen.kt`、`EditorViewModel.kt`（仅排版）；
+删：`nikon/NetworkUtils.kt`（104 行）、`nikon/NikonDiscovery.kt`（56 行）、`nikon/NikonIdentityRecovery.kt`（51 行）。
+本轮改动已提交在 `revamp` 分支顶端并打了 tag **`checkpoint-20261202-r51`**（已推本地镜像 `C:\dev\speklabcam`）。
+整体统计 11 files changed, 164 insertions(+), 685 deletions(-)，其中台账 +92 行，纯代码为 +72 / -597。
+
+**下一轮要回报**
+1. 手机上线后装 r51，确认与 r50 完全一致：四格面板、断连仍显示「—」、卡片间距齐平、取景/快门/回传/相机图库正常。
+2. 相机图库枚举要不要给缩略图与 EXIF 加数量上限（纯性能，可见行为会变）。
+3. 联机页顶部机身自报名（`Nikon Z 50 · 固件号`）是否也隐掉。
+

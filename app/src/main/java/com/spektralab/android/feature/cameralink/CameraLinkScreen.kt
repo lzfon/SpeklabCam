@@ -610,15 +610,7 @@ private fun LinkBottomBar(
 private const val PROP_APERTURE = 0x5007
 private const val PROP_SHUTTER = 0x500D
 private const val PROP_ISO = 0x500F
-private const val PROP_BIAS = 0x5010
 private const val PROP_EXPOSURE_MODE = 0x500E
-private const val PROP_FOCUS_MODE = 0x500A
-private const val PROP_METERING = 0x500B
-private const val PROP_WB = 0x5005
-private const val PROP_QUALITY = 0x5004
-private const val PROP_IMAGE_SIZE = 0x5003
-private const val PROP_DRIVE = 0x5013
-private const val PROP_SELFTIMER = 0xD063
 
 /**
  * 面板固定四格，按用户口径一次定死：**曝光模式（只读，放最前）+ 光圈 / 快门 / 感光度（可调）**。
@@ -644,59 +636,21 @@ private val EDITABLE_CODES = setOf(PROP_APERTURE, PROP_SHUTTER, PROP_ISO)
 private fun editableCell(code: Int, prop: NikonTether.PanelProp?): Boolean =
     code in EDITABLE_CODES && prop != null
 
-/** 枚举类属性的显示文案：以本机实测（4=JPEG精细、7=NEF）与 MTP 规范次序为准，参考实现只当旁证。 */
+/**
+ * 只读回显格的档名表。**面板上目前只有「曝光模式」走这张表**，
+ * 其余属性（对焦 / 测光 / 白平衡 / 释放 / 画质）的实测对照值已全部挪进 `docs/camera-link-tether-log.md`
+ * （r50 之前的版本把它们硬编码在这里，是机型差异和错名的来源）。
+ * 曝光模式按 Z50 机身转盘逐档实测：AUTO=0x8010、P=0x8011、S=0x8012、M=0x8052（与参考实现给的
+ * M=1/P=2/A=3/S=4 一并认，换机型时不至于显示成裸数字）；认不出来的码返回 null → 界面显示「—」。
+ */
 private fun enumLabel(code: Int, raw: Long): String? = when (code) {
-    PROP_FOCUS_MODE -> when (raw) {
-        1L -> "MF"; 0x8010L -> "AF-S"; 0x8011L -> "AF-C"; 0x8012L -> "AF-A"; else -> null
-    }
-    PROP_METERING -> when (raw) {
-        2L -> "中央重点"; 3L -> "矩阵"; 4L -> "点测光"; 0x8010L -> "亮部重点"; else -> null
-    }
-    PROP_WB -> when (raw) {
-        2L -> "自动"; 4L -> "白炽灯"; 5L -> "荧光灯"; 6L -> "晴天"; 7L -> "闪光灯"
-        0x8010L -> "阴天"; 0x8011L -> "阴影"; 0x8012L -> "色温"; 0x8013L -> "预设"; 0x8016L -> "自然光自动"
-        else -> null
-    }
-    // 释放模式（0x5013）的档名**只留本机实测过的两条**：
-    //   1 = 单张；0x8011 = 自拍定时（本轮用户在 Z50 上一边拨机身释放档、一边看界面确认的）。
-    // 原来照 PTP/别家机型表写的 0x8011="静音"、0x8010="连拍 L"、0x8019="高速连拍(延长)" 在 Z50 上对不上号
-    // （机身上明明是自拍，我们却显示静音），说明这张表是别机型/别套规范搬来的。
-    // 按新口径：认不出的档名一律不贴，机身报到我们没记的码时「释放」格直接不显示，日志里仍打原始值，
-    // 等逐档实测（S / CL / CH / Q / 自拍 / 遥控）之后再补进表里。
-    PROP_DRIVE -> when (raw) {
-        1L -> "单张"; 0x8011L -> "自拍定时"; else -> null
-    }
-    PROP_SELFTIMER -> when (raw) {
-        0L -> "关"; 1L -> "2s"; 2L -> "5s"; 3L -> "10s"; 4L -> "20s"; else -> null
-    }
     PROP_EXPOSURE_MODE -> when (raw) {
-        // Z50 实测（机身转盘挨个试过）：自动 AUTO=0x8010、P=0x8011、S=0x8012、M=0x8052。
-        // 参考实现给的 M=1/P=2/A=3/S=4 是另一套写法，一并认，避免换机型时又显示成数字。
         1L -> "M"; 2L -> "P"; 3L -> "A"; 4L -> "S"
         0x8010L -> "AUTO"; 0x8011L -> "P"; 0x8012L -> "S"; 0x8052L -> "M"
         0x8050L -> "U1"; 0x8051L -> "U2"; else -> null
     }
-    PROP_QUALITY -> qualityName(raw)
     else -> null
 }
-
-/**
- * Z50 画质码 → 机身菜单名称（本轮在机身上逐档试出来的对照，不是推的）：
- * JPEG 一档加 2（0 基本、2 标准、4 精细），NEF 是 7，NEF+JPEG 同样加 2（8 基本、10 标准、12 精细）。
- * 这张表现在**只用于只读回显**：认得出的码显示菜单名，认不出的码整格不出现，
- * 换机型最多是「画质」这一格消失，界面上不会再出现「档位 N」或裸数字。
- */
-private val QUALITY_CODES = mapOf(
-    0L to "JPEG基本",
-    2L to "JPEG标准",
-    4L to "JPEG精细",
-    7L to "NEF(RAW)",
-    8L to "NEF(RAW)+JPEG基本",
-    10L to "NEF(RAW)+JPEG标准",
-    12L to "NEF(RAW)+JPEG精细",
-)
-
-private fun qualityName(raw: Long): String? = QUALITY_CODES[raw]
 
 /** 某格点开后要给的档位列表（值 + 文案）；只有可调的三项会走到这里。 */
 private fun choicesOf(code: Int, prop: NikonTether.PanelProp): List<Pair<Long, String>> =
@@ -707,7 +661,6 @@ private fun paramDisplay(code: Int, prop: NikonTether.PanelProp): String = when 
     PROP_SHUTTER -> shutterLabel(prop.current)
     PROP_APERTURE -> apertureLabel(prop.current)
     PROP_ISO -> if (prop.current == 0xFFFFFFFFL) "AUTO" else "${prop.current}"
-    PROP_BIAS -> biasLabel(prop.current)
     else -> enumLabel(code, prop.current) ?: "—"
 }
 
@@ -747,35 +700,7 @@ private fun trimNum(value: Double, decimals: Int): String {
 private fun apertureLabel(raw: Long): String =
     if (raw <= 0L) "—" else "F" + trimNum(raw / 100.0, 2)
 
-private fun biasLabel(raw: Long): String {
-    val ev = raw / 1000.0
-    val sign = if (ev < -0.0001) "" else "+"
-    return "$sign${trimNum(ev, 1)} EV"
-}
-
 private fun shutterOptions(): List<Long> = SHUTTER_LADDER.map { shutterRawOf(it.first) }.distinct().sorted()
-
-/** 曝光补偿一格 = 1/3 EV；机身要求的单位是毫EV，取整口径与参考实现一致（2/3 档写 666 不是 667）。 */
-private fun biasOptions(prop: NikonTether.PanelProp): List<Long> {
-    // 机身报的枚举先还原符号（按无符号读 -700 会变成 64836，看着就像"只有正档、范围还很大"），
-    // 再要求正负都有、跨度够，才拿来当档位表——各机型上限不同（Z50 ±5、Z8 可选 1/3 或 1/2 步长），
-    // 跟随机身枚举比写死一套表通用。
-    val cam = prop.options
-        .map { if (it > 0x7FFFL && it < 0xFFFFFL) it - 0x10000L else it }
-        .filter { it in -5000L..5000L }
-        .distinct()
-        .sorted()
-    if (cam.any { it < 0 } && cam.any { it > 0 } && cam.size >= 7) {
-        // 范围放到 ±5 EV：Z50 是 ±5，Z8/Z9 也是 ±5（可选 1/3 或 1/2 步长），
-        // 高端机型能给多少档就用多少档，低端机身自己只报 ±3 时这里自然就只有 ±3。
-        val capped = cam.filter { it in -5000L..5000L }
-        if (capped.count { it < 0 } >= 3 && capped.count { it > 0 } >= 3) return capped
-    }
-    // 机身只给单边（或压根没给枚举）时，退回 ±5 EV 的 1/3 档，正负各 15 档 + 0，共 31 格。
-    val out = ArrayList<Long>(31)
-    for (i in -15..15) out.add((i * 1000 / 3).toLong())
-    return out
-}
 
 /** ISO 阶梯（1/3 档）。Z50 的 0x500F 实测报的是真实 ISO（100/200/400…12800），不做对数换算。 */
 private val ISO_LADDER = listOf(
@@ -818,7 +743,6 @@ private fun rangeOptions(prop: NikonTether.PanelProp): List<Long> {
  * 只读回显的属性不再产生档位列表（手机上不能设，列出来没有意义）。
  */
 private fun optionsOf(code: Int, prop: NikonTether.PanelProp): List<Long> = when (code) {
-    PROP_BIAS -> biasOptions(prop)
     PROP_ISO -> isoOptions(prop)
     PROP_SHUTTER -> if (prop.options.isNotEmpty()) prop.options.sorted() else shutterOptions()
     PROP_APERTURE -> if (prop.options.isNotEmpty()) prop.options.sorted()
@@ -836,7 +760,6 @@ private fun valueLabel(code: Int, raw: Long, prop: NikonTether.PanelProp): Strin
     PROP_APERTURE -> apertureLabel(raw)
     PROP_SHUTTER -> shutterLabel(raw)
     PROP_ISO -> if (raw == 0xFFFFFFFFL) "AUTO" else "$raw"
-    PROP_BIAS -> biasLabel(raw)
     else -> "$raw"
 }
 
@@ -921,7 +844,7 @@ private fun ParamCell(
 ) {
     var open by remember(code) { mutableStateOf(false) }
     val current = prop?.current
-    // 只有可写四项弹菜单；只读回显格点开也只能拿到一条"被拒"，直接显示机身值。
+    // 只有可调三项（光圈 / 快门 / 感光度）弹档位菜单；曝光模式只读，直接显示机身档名。
     val editable = editableCell(code, prop)
     val choices = remember(code, current, prop?.options, prop?.min, prop?.max, prop?.step) {
         if (!editable) emptyList() else prop?.let { choicesOf(code, it) } ?: emptyList()
