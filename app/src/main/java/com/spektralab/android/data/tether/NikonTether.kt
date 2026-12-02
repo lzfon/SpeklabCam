@@ -205,6 +205,9 @@ object NikonTether {
         _log.value = (_log.value + message).takeLast(40)
     }
 
+    /** 给前台服务用的日志入口：WLAN 链路保住/丢失这类系统层事件也要出现在联机日志里。 */
+    fun logFromService(message: String) = note(message)
+
     /**
      * 心跳随连接起停，不跟界面走。原来只有参数页/连接页停留时才发属性包，
      * 用户返回主界面、切到别的 App、锁屏之后，命令通道可以几分钟没有任何流量，
@@ -600,8 +603,10 @@ object NikonTether {
             note("参数只读：$hex 只做机身回显，手机上不下发（可写的只有快门/光圈/ISO/补偿四项）")
             return
         }
-        if (!prop.writable || deniedUntil(code) > now()) {
-            note("参数只读：$hex 机身没开放远程修改（描述 getSet=${prop.writable}），请在机身上设置")
+        // 描述里的可写位只当参考，不再当门禁：Z50 把 0x500D 快门标成只读，
+        // 结果界面上快门直接锁死点不开。四项白名单内的属性一律放行写请求，机身收不收由响应码说。
+        if (deniedUntil(code) > now()) {
+            note("参数写入冷却中：$hex 刚被机身拒绝过，30 秒后再试（详情见上一条响应码）")
             return
         }
         // 乐观更新：立刻把界面上的值换掉，避免"设成功了但显示还是旧值"

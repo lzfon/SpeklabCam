@@ -70,7 +70,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.offset
 import kotlinx.coroutines.delay
@@ -285,32 +289,20 @@ private fun ConnectPane(
                 Text("连接状态", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    when {
-                        !connected && !linkOn -> "未连接 · 在底部点「连接」开始配对联机"
-                        !connected -> stage.ifBlank { "正在连接相机…" }
-                        else -> "${cameraLabel.ifBlank { "Nikon Z 50" }} · ${stage.ifBlank { "已联机" }}"
-                    },
+                    // 未连接时只给一句话，不再把断开原因（ECONNABORTED、0x200f 这类码）铺在界面上；
+                    // 详细原因仍然只写进联机日志，要查的时候去日志看。
+                    if (!connected) { if (linkOn) "正在连接相机…" else "未连接" }
+                    else "${cameraLabel.ifBlank { "Nikon Z 50" }} · ${stage.ifBlank { "已联机" }}",
                     fontSize = 13.sp,
                     color = if (connected) ink else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (transfer.isNotBlank()) {
+                if (connected && transfer.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(transfer, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionCard(Modifier.weight(1f), compact = true) {
-                    Text("本次拍摄", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                    Text("$shots 张", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                }
-                SectionCard(Modifier.weight(1f), compact = true) {
-                    Text("已回传", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                    Text("$savedTotal 个文件", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
+            CountLine(shots = shots, savedTotal = savedTotal, hold = false, held = 0)
 
             ParamSection(
                 connected = connected,
@@ -414,25 +406,7 @@ private fun ControlPane(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionCard(Modifier.weight(1f), compact = true) {
-                    Text("本次拍摄", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                    Text("$shots 张", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                }
-                SectionCard(Modifier.weight(1f), compact = true) {
-                    Text("已回传", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                    Text("$savedTotal 个文件", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                }
-                if (hold) {
-                    SectionCard(Modifier.weight(1f), compact = true) {
-                        Text("待回传", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(6.dp))
-                        Text("$held 张", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
+            CountLine(shots = shots, savedTotal = savedTotal, hold = hold, held = held)
 
             ParamSection(
                 connected = connected,
@@ -658,9 +632,13 @@ private val FOCUS_CELLS = listOf(
 /** 曝光模式按用户要求只读展示（机身转盘的回报），放在「释放」后面。 */
 private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_DRIVE to "释放", PROP_EXPOSURE_MODE to "曝光模式")
 
-/** 这一格能不能在手机上设：既要在四项白名单里，也要机身自己在描述里说它可写。 */
+/**
+ * 这一格能不能在手机上设：只看它在不在四项白名单里、机身有没有把这一位报上来。
+ * **不再拿描述里的可写位当门禁**——Z50 的 0x500D 描述位把快门标成只读，界面上就整个锁死点不开，
+ * 而快门明明是该能调的四项之一。可写位只作为参考，真正能不能写由机身对写请求的响应说了算。
+ */
 private fun editableCell(code: Int, prop: NikonTether.PanelProp?): Boolean =
-    code in EDITABLE_CODES && prop != null && prop.writable
+    code in EDITABLE_CODES && prop != null
 
 /**
  * 这一格要不要出现：
@@ -696,10 +674,14 @@ private fun enumLabel(code: Int, raw: Long): String? = when (code) {
         0x8010L -> "阴天"; 0x8011L -> "阴影"; 0x8012L -> "色温"; 0x8013L -> "预设"; 0x8016L -> "自然光自动"
         else -> null
     }
-    // 0x8019 两家参考资料说法不一致（我方记作"高速连拍(延长)"、参考实现记作"自拍定时"），
-    // 没有本机实测依据就不硬贴名字：机身真报这一档时「释放」格直接不显示，免得显示错名。
+    // 释放模式（0x5013）的档名**只留本机实测过的两条**：
+    //   1 = 单张；0x8011 = 自拍定时（本轮用户在 Z50 上一边拨机身释放档、一边看界面确认的）。
+    // 原来照 PTP/别家机型表写的 0x8011="静音"、0x8010="连拍 L"、0x8019="高速连拍(延长)" 在 Z50 上对不上号
+    // （机身上明明是自拍，我们却显示静音），说明这张表是别机型/别套规范搬来的。
+    // 按新口径：认不出的档名一律不贴，机身报到我们没记的码时「释放」格直接不显示，日志里仍打原始值，
+    // 等逐档实测（S / CL / CH / Q / 自拍 / 遥控）之后再补进表里。
     PROP_DRIVE -> when (raw) {
-        1L -> "单张"; 2L -> "连拍 H"; 0x8010L -> "连拍 L"; 0x8011L -> "静音"; else -> null
+        1L -> "单张"; 0x8011L -> "自拍定时"; else -> null
     }
     PROP_SELFTIMER -> when (raw) {
         0L -> "关"; 1L -> "2s"; 2L -> "5s"; 3L -> "10s"; 4L -> "20s"; else -> null
@@ -802,12 +784,14 @@ private fun biasOptions(prop: NikonTether.PanelProp): List<Long> {
         .distinct()
         .sorted()
     if (cam.any { it < 0 } && cam.any { it > 0 } && cam.size >= 7) {
-        val capped = cam.filter { it in -3000L..3000L }     // 用户要的范围：正负 3 EV 以内
+        // 范围放到 ±5 EV：Z50 是 ±5，Z8/Z9 也是 ±5（可选 1/3 或 1/2 步长），
+        // 高端机型能给多少档就用多少档，低端机身自己只报 ±3 时这里自然就只有 ±3。
+        val capped = cam.filter { it in -5000L..5000L }
         if (capped.count { it < 0 } >= 3 && capped.count { it > 0 } >= 3) return capped
     }
-    // 机身只给单边（或压根没给枚举）时，退回 ±3 EV 的 1/3 档，正负各 9 档 + 0，共 19 格。
-    val out = ArrayList<Long>(19)
-    for (i in -9..9) out.add((i * 1000 / 3).toLong())
+    // 机身只给单边（或压根没给枚举）时，退回 ±5 EV 的 1/3 档，正负各 15 档 + 0，共 31 格。
+    val out = ArrayList<Long>(31)
+    for (i in -15..15) out.add((i * 1000 / 3).toLong())
     return out
 }
 
@@ -874,6 +858,37 @@ private fun valueLabel(code: Int, raw: Long, prop: NikonTether.PanelProp): Strin
     else -> "$raw"
 }
 
+/**
+ * 计数行：本次拍摄 / 已回传（开连拍排队时再加待回传）**排在同一行**，
+ * 字号按用户要求跟"X 张 / X 个文件"这几个字一致（原来标题 11sp、数值 17sp 两行，现在统一一档）。
+ * 三项同排时收一档到 15sp，保证一行放得下、不换行也不裁字。
+ */
+@Composable
+private fun CountLine(shots: Int, savedTotal: Int, hold: Boolean, held: Int) {
+    val faint = MaterialTheme.colorScheme.onSurfaceVariant
+    SectionCard(compact = true) {
+        Text(
+            buildAnnotatedString {
+                fun piece(label: String, value: String) {
+                    withStyle(SpanStyle(color = faint)) { append(label) }
+                    append(' ')
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(value) }
+                }
+                piece("本次拍摄", "$shots 张")
+                append("    ")
+                piece("已回传", "$savedTotal 个文件")
+                if (hold) {
+                    append("    ")
+                    piece("待回传", "$held 张")
+                }
+            },
+            fontSize = if (hold) 15.sp else 17.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /** 参数面板：三行参数，机身值每秒级轮询往上追；「基本曝光」标题行按用户要求去掉。 */
 @Composable
 private fun ParamSection(
@@ -882,6 +897,8 @@ private fun ParamSection(
     ink: Color,
     onWriteProp: (Int, Long) -> Unit,
 ) {
+    // 没连上时不再摆一排"—"占位：断连状态只需要顶部那句"未连接"。
+    if (!connected) return
     SectionCard {
         ParamRow(BASIC_CELLS, props, ink, connected, onWriteProp)
         Spacer(Modifier.height(10.dp))

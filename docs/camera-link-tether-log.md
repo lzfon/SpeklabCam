@@ -705,5 +705,49 @@ r46 的 Wi-Fi 锁只压住本机基带省电，**没解决对端空闲回收**�
 - 心跳走的是 `operation()` 里的同一把锁，取景期间会与取帧排队；30 秒一发、包长 14 字节，实测若掉帧再改成取景期间暂停。
 - USB 通道仍然 `startPolling()` 直接 return（USB 侧属性读写未接），心跳只对无线生效。
 
+---
+
+## r48 · 快门解锁、补偿 ±5EV、计数同行、断连只显示"未连接"
+
+装机机型确认：**OPPO PLJ110，Android 17（ColorOS）**——这条对"锁屏断连"很关键，见第 5 条。
+
+### 1. 快门被锁死：错在拿描述的可写位当门禁
+`editableCell()` 原来是 `code in EDITABLE_CODES && prop != null && prop.writable`，而 Z50 在描述里把 **0x500D 快门的 getSet 位报成只读**，于是四项里最该能调的快门直接点不开。
+现在改成只看两件事：在不在四项白名单里、机身有没有把这一位报上来；描述的可写位降级为参考信息。
+`NikonTether.writeProp()` 同步撤掉 `!prop.writable` 拦截，只保留 0x200f 的 30 秒冷却——**能不能写由机身的响应码裁决，不由描述位裁决**。
+
+### 2. 曝光补偿放到 ±5 EV
+`biasOptions()` 的机身枚举截取从 ±3000 放到 ±5000 毫EV，兜底阶梯从 ±3EV/19 档改成 **±5EV/31 档**（1/3 档步进）。Z50 与 Z8/Z9 都是 ±5，高端机型给多少用多少；机身枚举只报到 ±3 时自然就只有 ±3。
+
+### 3. 释放模式：Z50 的档表和 Z30/PTP 通用表不一样（已按实测改）
+用户实测：机身释放档在**自拍**时，界面显示"静音"——说明原来那套 `1=单张 / 2=连拍H / 0x8010=连拍L / 0x8011=静音 / 0x8019=高速连拍(延长)` 是从 PTP 通用表和别家机型搬来的，**在 Z50 上对不上号**。
+本轮只保留两条有实测依据的：`1=单张`、`0x8011=自拍定时`；其余码一律不贴名字，机身报到我们没记的码时「释放」格不显示，日志里仍打原始值。
+待用户把 S / CL / CH / Q / 自拍 / 遥控 逐档拨一遍、把日志里的 `体检 0x5013 当前=…` 报回来，再补齐这张表（这比继续猜更安全）。
+
+### 4. 界面两处按口径改
+- **计数行合并成一行**：`本次拍摄 N 张   已回传 M 个文件（   待回传 K 张）` 排在同一张卡同一行里，字号按"张/个文件"这几个字的大小（17sp；开连拍排队三项同排时收到 15sp 保证一行放得下），原来"标题 11sp + 数值 17/18sp 两行"的版式删掉。新增 `CountLine()`，两个页签共用。
+- **断连只显示状态**：连接状态卡片在未连接时只给一句「未连接」（正在重连时给「正在连接相机…」），不再把 `ECONNABORTED`、`0x200f`、断开原因这类码铺在界面上；回传进度行也只在已连接时显示。没连上时参数卡整张不出现，不再摆一排"—"占位。原因文本仍然只进联机日志。
+
+### 5. 锁屏/切应用立即断连：三层原因，各补一道
+OPPO/ColorOS 上"锁屏秒断"往往不是 socket 的问题，是系统层把链路和应用一起冻了：
+1. **CPU 休眠** → 已有 PARTIAL WakeLock。
+2. **Wi-Fi 基带省电** → 已有 `WIFI_MODE_FULL_LOW_LATENCY` 锁。
+3. **这条 WLAN 没有互联网**（相机热点 192.168.1.1），灭屏后系统按"休眠时保持 WLAN 连接"的策略直接把它回收——**前两道锁都拦不住这一层**。本轮补：`TetherService` 起服务时常驻一条 `TRANSPORT_WIFI` 的 `NetworkRequest`（`requestNetwork` + callback），让框架认定这条网络仍在被使用；`onLost/onAvailable/onUnavailable` 全部写进联机日志，从此能分清掉线是"相机掐的"还是"系统收 WLAN 收掉的"。
+   顺带把命令通道 socket 打开 TCP keep-alive（`keepAlive = true`），不再等下一次轮询才发现链路早死了。
+4. **省电白名单**：manifest 补 `CHANGE_NETWORK_STATE` 与 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`；服务启动时检测 `isIgnoringBatteryOptimizations`，未放行时发一条可点的通知跳系统设置（只发一次，不弹框打断操作）。
+   装机后实测 `dumpsys deviceidle whitelist` 里**没有** `com.spektralabcam.revamp`，说明这台 OPPO 目前仍会冻它——本想用 adb 直接加白（`dumpsys deviceidle whitelist +…`、`cmd appops set … RUN_ANY_IN_BACKGROUND allow`），但 adb 两台通道都掉成 offline，需要手机侧重开无线调试或插 USB。手动路径：设置 → 电池 → 应用耗电管理 → SpeklabCam → 允许后台运行 / 关闭智能冻结。
+
+改动文件（5 个）：`CameraLinkScreen.kt`（`editableCell` 去门禁、`biasOptions` ±5EV、`enumLabel` 释放档只留实测两条、`CountLine`、状态文案与参数卡显示规则）、`NikonTether.kt`（`writeProp` 不再拦 getSet 只读位、新增 `logFromService`）、`TetherService.kt`（NetworkRequest 保 WLAN + 省电白名单提示）、`NikonPtpClient.kt`（命令通道 keep-alive）、`AndroidManifest.xml`（两条权限）+ 本台账。
+
+成功与否：BUILD SUCCESSFUL 1m35s（首轮三处编译错已修：`ServiceInfo` 未导入、`isKeepAlive` 在 Kotlin 里是 `keepAlive`、`TextOverflow.MiddleEllipsis` 这版 Compose 没有→改 `Ellipsis`）。包 `C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-camlink-r48.apk`（SHA16 09D558E8790FB09F），**已装机** 13:44:14 并启动。
+
+**下一轮要回报**
+1. 快门格现在能不能点开、选档后日志是"参数已写入并确认"还是"被拒 PTP 0x…"（若是 0x200f 并且只在 P/A 档出现，说明机身按曝光模式门控）。
+2. 补偿下拉是否 -5.0 … 0 … +5.0 两侧都有。
+3. 释放格在机身拨到自拍时是否显示"自拍定时"；顺带把 S/CL/CH/Q 各拨一遍，报日志里 `体检 0x5013 当前=` 的值。
+4. 计数是否已经并成一行、字号是否与"张/个文件"一致。
+5. 锁屏 1 分钟再看：联机日志里有没有出现「WLAN 链路丢失」——出现就是系统在收 WLAN（去开省电白名单/休眠保持连接），没出现而仍断连则是相机侧掐的，两种修法不同。
+
+
 
 

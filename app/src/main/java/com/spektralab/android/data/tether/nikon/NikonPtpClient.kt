@@ -209,6 +209,9 @@ class NikonPtpClient {
                 listener?.onLog("连接方式 $mode，目标 $cameraIp；${if (wifi != null) "使用 Wi-Fi 路由" else "使用系统本地路由"}")
                 trace?.note("${c.label} ROUTE selectedNetwork=$wifi mode=$mode target=$address:$PTP_PORT")
                 c.command.tcpNoDelay = true
+                // 开启 TCP keep-alive：锁屏后即使本机短暂停发，也由内核按时探活，
+                // 不至于等下一次属性轮询才发现链路早被相机侧回收了。
+                runCatching { c.command.keepAlive = true }
                 c.command.soTimeout = 6000
                 c.command.connect(InetSocketAddress(address, PTP_PORT), 5000)
                 trace?.note("${c.label} TCP_COMMAND_CONNECTED local=${c.command.localSocketAddress} remote=${c.command.remoteSocketAddress}")
