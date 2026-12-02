@@ -969,3 +969,53 @@ r48 那次提交里，计数行、状态文案、释放档名表都改到了，*
 3. 勾选若干张后继续滑动、再补预览，勾选是否还在（`remember(files)` 改动的验证点）。
 4. 取景页开着时进图库滑动画，确认没有把取景帧拖卡（`isLiveViewActive` 闸门）。
 
+## R53 · 相纸栏增加「数字反转 / 不套相纸 / 原片直通」三格
+
+代码 `d4a5d31`（tag `checkpoint-20261202-r53`，已推镜像 `C:\dev\speklabcam`）
+包装机 `C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-papermode-r53.apk` 50.71 MB，SHA256 前 16 位 `42AE9234658EE1D2`
+**已装机**：`adb -s 192.168.31.131:5555 install -r` → Success（16:14:45），`dumpsys` 复核 `versionName=1.1.0`
+
+### 一、先回答"引擎里带的有这些么"——有，且手机端可用
+
+引擎源码不在 APK 仓库里（`SPEKTRA_ENGINE_DIR` 指向的 `SpektraLab-Windows/engine` 本机不存在），实际读的是 `C:\dev\theia\engine`。
+
+**数字反转 = 引擎的 DI（Digital Intermediate，RFC-028）**，参数 `io.digital_intermediate`
+`src/core/params.cpp:147`，配套 `io.digital_intermediate_blue_compensation`（`:148`）。`digital_intermediate.hpp` 头注释写明原理：DI 替代相纸，按目标相纸的打印密度读显影后的负片，**逐波长减掉片基橙罩**（物理扫描仪做不到），在胶片自身的中性曲线上逐通道反相（灰在任何曝光下都准中性），一个 3×3 映射，写 Cineon log；反转斜率固定用 Cineon 负片 gamma 0.6，不是胶片自己的 gamma。
+激活条件 `src/pipeline/pipeline.cpp:350`：`di_active_ = io.digital_intermediate && !io.scan_film && !film.info.is_positive()`。
+`di_active_` 时 `print_spectral` 走 `node_digital_intermediate` 后直接 return，跳过 `node_enlarger_spectral` / `print_exposure` / `print_curves`；`print_linear`、`node_glare` 一并短路；EDR 条件（`:441`）要求 `!scan_film && !di_active_`，所以这两态下场景宽容度也自动失效。
+**Vulkan/手机端已实证可用**：`windows_unported.hpp` 的守卫函数签名是 `windows_unported_error(bool /*di*/, ...)`——显式忽略 di 位，只拦 contrast mask；`src/gpu/vulkan_gpu.cpp:127` 注册 `spk_di_encode`；APK 资源 `app/src/main/assets/engine/resources/vulkan/` 里已打包 `spk_di_encode` / `.bounded` / `.windowed-v3`、`spk_di_normalise*`、`spk_view_grade_di*`。
+注意：引擎旧文档 `PORT_COVERAGE.md:53/70` 仍写 DI「refused / unported」，**这条已过期，被代码与随包 spv 推翻**，以后别据它下结论。
+
+**不套相纸 = `io.scan_film`**，`src/core/params.cpp:85`
+`pipeline.cpp:533` 处 `if (!io.scan_film) node_count_ += 3`——整段冲印阶段跳过；光谱积分改用胶片自身的 viewing_illuminant（`:384` / `:796`）。
+**关键语义：彩色负片走这条不会反转**（`:1795` `if (scan_film && !is_positive) { out = in; }`，`:1654` 注释 "negative film scanned directly is not corrected"），也就是"扫片子不印"本就该保留负像。正片直扫的黑白校正在引擎里尚未实现（`:1322` / `:1648` 直接报错）。
+
+**第三种"原片直通"** 引擎不需要新参数——App 已有 `filmOff`（`EngineClient` 各分支据此走 `NativeSceneSession` 数字链，`ShootPanel.kt:40` 早有「启用胶片模拟」开关），只是没在相纸栏露出。
+
+**App 侧原有断点**：`baseJson` 只发过 `.put("scan_film", StockCatalog.isPositive(filmId))`，**从未发过 `digital_intermediate`**。`EngineClient.exportDi/renderDigitalIntermediate`、`ExportArtifact.DIGITAL_INTERMEDIATE`、EditorViewModel 的「DI TIFF」导出都还在，但 0.1.6「界面收纳」把入口撤了（`AboutScreen.kt:233` 自述）；历史上 DI 是当"伪相纸"做的，`StockCatalog.kt:44` 与 `EditorParams` 注释里还在处理"已撤掉的数字中间片伪相纸会报 no profile"。
+
+### 二、设计决定：不引入伪相纸 id
+
+`paperId` 永远保持真实相纸（引擎没有伪 profile，传伪 id 会报 no profile；保持真纸还能让 `StockCatalog.repair/canPrint`、配方链路、`extended_dynamic_range` 按纸判定黑白等逻辑零改动）。新增的是 `EditorParams.paperMode`：`stock | digital_inversion | no_paper_scan`，只切 io 开关。「原片直通」复用 `filmOff`，不造第二份状态，与「1.1 胶片模拟」总开关双向同步。
+`scan_film` 现按 `isPositive(filmId) || paperMode == "no_paper_scan"` 发；`digital_intermediate` 按 `paperMode == "digital_inversion" && !isPositive(filmId)` 发（正片强制 false，与引擎 `di_active_` 条件一致）。
+
+### 三、改动清单（6 文件，+152 −8）
+
+1. `core/model/EditorParams.kt` — 新增 `paperMode`（L37）并接入 `toJson`（L210）/ `fromJson`（L466）/ `copyAllFrom`（L354）；`baseJson` 改 `scan_film`（L649）、新增 `digital_intermediate`（L652）。
+2. `feature/editor/EditorViewModel.kt` — 重构 `selectPaper`（L1802）：选真实纸即回正常冲印，清 `paperMode` 与 `filmOff`；并把"纸名没变但模式变了也要重印"补进判定。新增 `selectPaperMode(mode)`（约 L1830+）：`direct→filmOff=true`；两个引擎模式 `→filmOff=false` + `paperMode=mode`；`else` 双清。走 `dirty=true; scheduleRender()`，**故意不走 `previewStockLut`**——模式格恰恰不用相纸，LUT 预览会给出一张无关的图。
+3. `feature/library/FilmStockScreen.kt` — `StockFilterPanel` 相纸 LazyRow 最前插三格；新增 `PaperModeItem`（复用材料卡尺寸：76dp×fontScale、88dp 图区、10sp 两行标签、选中边框与勾角标；图标 SwapVert / PhotoLibrary / Image）；`modeHint` 三行说明；计数文案改「3 种不打印 · N 款相纸」；新增 icons imports。
+4. `feature/editor/ui/EditorPreview.kt` — `EditorStockSelection` 用 `modeLabel` 覆盖纸名回显，选中三格时预览框显示「数字反转 / 不套相纸 / 原片直通」。
+5. `feature/editor/ui/panels/PrintPanel.kt` — `EnlargerContent` 首行加提示：不打印态下打印曝光与 Y/M 三项不参与成像（引擎跳过整段印相链），免得变成"拖了没反应"的疑案。
+6. `feature/editor/ui/HelpText.kt` — 「## 7、放大机」下新增 **6.4 相纸栏最前面的三格「不打印」**，逐条写原理、置灰条件、与胶片模拟总开关同状态。
+
+编译唯一报错：`PaperModeItem` 的 glyph 类型误写成 `androidx.compose.ui.graphics.ImageVector` → Unresolved reference；正确包名是 `androidx.compose.ui.graphics.vector.ImageVector`。另需注意 `StockArtwork.kt` 对未知 id 返回 null 且只画空 Box，所以模式卡必须自带图标，否则看着像加载失败。
+
+### 四、待实机验收清单
+
+1. 负片 + 选「数字反转」：画面是否从负像变正像，颗粒、染料云、halation 是否保留（DI 反的是曲线不是简单取反）。
+2. 负片 + 选「不套相纸」：画面应仍为负像——这是引擎语义（扫描件不校正），不是坏。若要负片直扫也出正像，得另议（引擎不做）。
+3. 彩色正片：「数字反转」格应置灰不可选；「不套相纸」应等同原"正片直扫"。
+4. 「原片直通」与拍摄页「启用胶片模拟」开关是否双向同步；切回任一真实纸是否恢复正常冲印。
+5. 放大机面板是否出现那行"不参与成像"提示；EDR 在两种模式下是否确实无变化。
+6. `paper_mode` 是否随 sidecar 落盘、重开工程仍在；配方导入导出对新模式的处理。
+
