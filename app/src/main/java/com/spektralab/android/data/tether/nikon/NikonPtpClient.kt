@@ -100,6 +100,10 @@ class NikonPtpClient {
     val isConnected = _isConnected.asStateFlow()
     private val _isLiveViewActive = MutableStateFlow(false)
     val isLiveViewActive = _isLiveViewActive.asStateFlow()
+
+    /** 机身在 GetDeviceInfo 里自己公布的属性清单；属性体检只走这份，不自己列清单。 */
+    @Volatile var declaredProperties: List<Int> = emptyList()
+        private set
     private val _liveViewBitmap = MutableStateFlow<Bitmap?>(null)
     val liveViewBitmap = _liveViewBitmap.asStateFlow()
 
@@ -233,6 +237,7 @@ class NikonPtpClient {
                     c.pollEvents = 0x90c7 in device.operations
                     trace?.note("${c.label} CAPABILITIES restricted=${c.restricted} operations=${device.operations.joinToString { "0x" + it.toString(16) }} properties=${device.properties.joinToString { "0x" + it.toString(16) }}")
                     _cameraLabel.value = "${device.model} · ${device.firmware}"
+                    declaredProperties = device.properties.sorted()
                     listener?.onLog("相机 ${device.model}，固件 ${device.firmware}，上报 ${device.operations.size} 个命令和 ${device.properties.size} 个属性")
                 }
                 withContext(Dispatchers.Main) {
@@ -1014,6 +1019,45 @@ class NikonPtpClient {
     }
 
     /**
+     * 机身把对焦/画质的类型码报成 0xFFFF，通用解析器在这种情况下要求"整段刚好读完"，
+     * 尼康末尾常带 padding，于是整条描述被丢掉；而且试解析按有符号读，0x8010 以上的档位
+     * （AF-S/AF-C/AF-A、RAW+JPEG）会变成负数，档位表就全认不出来了。
+     * 这里按"声明宽度未知时视作 2 字节 + 无符号 + 不要求读完"再解析一遍，把机身真正的
+     * 可写位、当前值、枚举表捞出来。
+     */
+    private fun lenientDesc(bytes: ByteArray): PropDesc? {
+        if (bytes.size < 6) return null
+        val type = (bytes[2].toInt() and 0xff) or ((bytes[3].toInt() and 0xff) shl 8)
+        // 可写位（getSet）紧跟在 code/type 之后，偏移固定，跟宽度无关，最可信。
+        val writable = (bytes[4].toInt() and 0xff) == 1
+        val size = ptpTypeSize(type).takeIf { it > 0 } ?: 2
+        if (size < 1 || bytes.size < 5 + size * 2 + 1) return null
+        var current = readLeRaw(bytes, 5 + size, size)
+        // 曝光补偿是 int16：宽松解析按无符号读会把 -700 变成 64836，这里还原符号。
+        val descCode = (bytes[0].toInt() and 0xff) or ((bytes[1].toInt() and 0xff) shl 8)
+        if (descCode == 0x5010 && size == 2 && current > 0x7FFF) current -= 0x10000
+        var values = LongArray(0)
+        var min = 0L
+        var max = 0L
+        var step = 0L
+        when (val form = bytes[5 + size * 2].toInt() and 0xff) {
+            1 -> {
+                min = readLeRaw(bytes, 5 + size * 2 + 1, size)
+                max = readLeRaw(bytes, 5 + size * 3 + 2, size)
+                step = readLeRaw(bytes, 5 + size * 4 + 3, size)
+            }
+            2 -> {
+                val at = 5 + size * 2 + 1
+                val count = (bytes[at].toInt() and 0xff) or ((bytes[at + 1].toInt() and 0xff) shl 8)
+                if (count in 1..1024 && bytes.size >= at + 2 + count * size) {
+                    values = LongArray(count) { readLeRaw(bytes, at + 2 + it * size, size) }
+                }
+            }
+        }
+        return PropDesc(type, writable, current, values, min, max, step)
+    }
+
+    /**
      * 拉取并解析设备属性描述（含枚举可选值与当前值）。     * DevicePropertyDesc dataset 布局（小端、字节紧凑）：     * u16 code / u16 dataType / u8 getSet / factoryValue(size) / currentValue(size) / u8 formFlag
      * formFlag=2(枚举): u16 count + N×value(size)；formFlag=1(范围): min/max/step 各 size
      */
@@ -1022,10 +1066,15 @@ class NikonPtpClient {
         return try {
             val d = PtpIpWire.numericProperty(bytes)
             if (d.code != (propCode.toInt() and 0xffff)) return null
-            PropDesc(d.type, d.writable, d.current, d.values, d.min, d.max, d.step)
+            val strict = PropDesc(d.type, d.writable, d.current, d.values, d.min, d.max, d.step)
+            // 类型码无效时通用解析按有符号试读，0x8010 以上的档位会成负数、整张档位表认不出来，
+            // 这种情况改用宽松解析的无符号结果。
+            val unusable = strict.enumValues.any { it < 0 } || strict.currentRaw < 0
+            if (unusable) lenientDesc(bytes) ?: strict else strict
         } catch (e: java.io.IOException) {
+            // 严格解析失败不等于机身没报档位：宽松再读一遍，能读到就用机身的。
             activeListener?.onLog("属性描述无效: ${e.message}")
-            null
+            lenientDesc(bytes)
         }
     }
 
@@ -1110,9 +1159,10 @@ class NikonPtpClient {
     }
 
     /**
-     * 对焦模式 0x500A、画质 0x5004 在 Z 系机身上把描述类型码报成 0xFFFF，描述解析不了。
-     * 对焦档按参考实现的固定枚举兜底；画质那组值没有参考依据，只作显示兜底，真实取值以下发的
-     * 机身枚举和日志里的 desc 为准。
+     * 对焦模式 0x500A、画质 0x5004 在 Z 系机身上把描述类型码报成 0xFFFF，通用解析会整条丢掉。
+     * 走到这里说明机身连描述都没给全：档位只能兜底，但**可写位必须问机身要**——描述正文前面
+     * 固定是 code(2)+type(2)+getSet(1)，getSet=1 才是"可读可写"，0 就是"只读"。
+     * Z50 的 0x500A 四个对焦值全部回 0x200f（PTP AccessDenied），就是按这里判定只读。
      */
     private suspend fun fallbackProp(code: Short): PropDesc? {
         // 类型码填 0xFFFE：日志里一眼能看出这组档位是兜底表，不是机身报的。
@@ -1121,13 +1171,16 @@ class NikonPtpClient {
             0x5004 -> Pair(0xFFFE, longArrayOf(2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L))
             else -> return null
         }
+        val desc = runCatching { getDevicePropDesc(code) }.getOrNull()
+        // 描述正文第 5 字节是可写位；拿不到描述再按"可写"处理，由写入结果去证伪。
+        val writable = if (desc != null && desc.size > 4) (desc[4].toInt() and 0xff) == 1 else true
         val bytes = runCatching { getDevicePropValue(code) }.getOrNull() ?: return null
         val current = when {
             bytes.size >= 2 -> (bytes[0].toInt() and 0xff) or ((bytes[1].toInt() and 0xff) shl 8)
             bytes.size == 1 -> bytes[0].toInt() and 0xff
             else -> -1
         }
-        return PropDesc(meta.first, true, current.toLong(), meta.second, 0L, 0L, 0L)
+        return PropDesc(meta.first, writable, current.toLong(), meta.second, 0L, 0L, 0L)
     }
 
     /** 一次面板属性写入的结果：响应码、实际下发宽度、写完回读到的原始值（读不到为 Long.MIN_VALUE）。 */
@@ -1164,6 +1217,54 @@ class NikonPtpClient {
             activeListener?.onLog("desc $text")
             delay(60)
         }
+    }
+
+    /**
+     * 属性体检：按机身自己在 GetDeviceInfo 里公布的属性清单逐条读描述，
+     * 一行一项打出「可写位 / 类型码 / 枚举表 / 当前值」。对焦、画质到底能不能写、
+     * 机身认为有哪几档，看这一段就够了，不用再靠猜。
+     */
+    suspend fun dumpPropertyAudit() {
+        val codes = declaredProperties.sorted()
+        if (codes.isEmpty()) {
+            activeListener?.onLog("属性体检：机身没有公布属性清单")
+            return
+        }
+        activeListener?.onLog("属性体检开始：机身公布 ${codes.size} 项")
+        for (code in codes) {
+            if (!_isConnected.value) break
+            val short = code.toShort()
+            val bytes = runCatching { getDevicePropDesc(short) }.getOrNull()
+            val d = bytes?.let { lenientDesc(it) }
+            if (d == null) {
+                activeListener?.onLog("体检 0x%04X 机身没给描述".format(code))
+            } else {
+                val pool = if (d.isEnum) d.enumValues.take(12).joinToString(",") { "${it.toUInt()}" }
+                else "范围${d.rangeMin.toUInt()}~${d.rangeMax.toUInt()}/${d.rangeStep}"
+                activeListener?.onLog(
+                    "体检 0x%04X %s type=0x%04X 当前=%s 取值=%s".format(
+                        code, if (d.writable) "可写" else "只读", d.dataType,
+                        d.currentRaw.toUInt().toString(), pool,
+                    )
+                )
+            }
+            delay(35)
+        }
+    }
+
+    /**
+     * 轻量轮询：只读当前值（0x1015），不重读描述。供参数面板按秒刷新机身改动用。
+     * 单项失败只是不更新那一项，整轮不报错。
+     */
+    suspend fun readPanelValues(codes: List<Int>, typeOf: (Int) -> Int): Map<Int, Long> {
+        val out = LinkedHashMap<Int, Long>()
+        for (code in codes) {
+            if (!_isConnected.value) break
+            val raw = runCatching { getPropRawValue(code.toShort(), typeOf(code)) }.getOrNull()
+            if (raw != null) out[code] = raw
+            delay(12)
+        }
+        return out
     }
 
     /**

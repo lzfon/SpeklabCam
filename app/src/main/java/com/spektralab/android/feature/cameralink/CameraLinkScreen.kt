@@ -145,6 +145,10 @@ internal fun CameraLinkScreen(
     LaunchedEffect(currentTab, connected) {
         if (connected && (currentTab == LinkTab.Control || currentTab == LinkTab.Connect)) {
             NikonTether.refreshProps()
+            // 机身拨盘改了参数要自己追上来：进这两个页才开始轮询，离开就停。
+            NikonTether.startPolling()
+        } else {
+            NikonTether.stopPolling()
         }
     }
 
@@ -658,9 +662,14 @@ private val FOCUS_CELLS = listOf(
     PROP_METERING to "测光模式",
     PROP_WB to "白平衡",
 )
-private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_DRIVE to "释放")
+/** 曝光模式按用户要求只读展示（机身转盘的回报），放在「释放」后面。 */
+private val IMAGE_CELLS = listOf(PROP_QUALITY to "画质", PROP_DRIVE to "释放", PROP_EXPOSURE_MODE to "曝光模式")
 
-/** 枚举类属性的显示文案（取妮妮在 Z30 上验过的口径）。 */
+/** 只读格：机身没开放修改的属性（曝光模式、被判定只读的对焦模式）只出数值，不弹菜单。 */
+private fun readOnlyCell(code: Int, prop: NikonTether.PanelProp?): Boolean =
+    prop == null || code == PROP_EXPOSURE_MODE || !prop.writable
+
+/** 枚举类属性的显示文案：以本机实测（4=JPEG精细、7=NEF）与 MTP 规范次序为准，参考实现只当旁证。 */
 private fun enumLabel(code: Int, raw: Long): String? = when (code) {
     PROP_FOCUS_MODE -> when (raw) {
         1L -> "MF"; 0x8010L -> "AF-S"; 0x8011L -> "AF-C"; 0x8012L -> "AF-A"; else -> null
@@ -683,12 +692,28 @@ private fun enumLabel(code: Int, raw: Long): String? = when (code) {
         1L -> "M"; 2L -> "P"; 3L -> "A"; 4L -> "S"; 0x8010L -> "AUTO"
         0x8050L -> "U1"; 0x8051L -> "U2"; 0x8052L -> "U3"; else -> null
     }
-    PROP_QUALITY -> when (raw) {
-        2L -> "基本"; 3L -> "标准"; 4L -> "精细"; 7L -> "RAW"
-        8L -> "RAW+基本"; 9L -> "RAW+标准"; 10L -> "RAW+精细"; else -> null
-    }
+    PROP_QUALITY -> qualityName(raw)
     else -> null
 }
+
+/**
+ * 机身「图像品质」菜单的 7 个分类，顺序就是 Z50 菜单自上而下的顺序（用户实拍截图）。
+ * 画质码 → 分类的对应里，4 = JPEG精细、7 = NEF(RAW) 是机身实测确认过的；
+ * RAW+JPEG 三档没有实测依据，按 Z 系「同组内质量越高码值越大」的规律排成 8/9/10，
+ * 机身枚举能读到时一律以枚举为准（qualityChoices 里按位置对位，锚点不符就退回码值表）。
+ */
+private val QUALITY_MENU = listOf(
+    "NEF(RAW)+JPEG精细", "NEF(RAW)+JPEG标准", "NEF(RAW)+JPEG基本",
+    "NEF(RAW)", "JPEG精细", "JPEG标准", "JPEG基本",
+)
+
+private val QUALITY_CODES = mapOf(
+    4L to "JPEG精细", 3L to "JPEG标准", 2L to "JPEG基本",
+    7L to "NEF(RAW)",
+    10L to "NEF(RAW)+JPEG精细", 9L to "NEF(RAW)+JPEG标准", 8L to "NEF(RAW)+JPEG基本",
+)
+
+private fun qualityName(raw: Long): String? = QUALITY_CODES[raw]
 
 /** 枚举类属性没有机身返回的取值表时，用手上确认过的档位兜底。 */
 private fun enumOptions(code: Int): List<Long> = when (code) {
@@ -698,16 +723,25 @@ private fun enumOptions(code: Int): List<Long> = when (code) {
     PROP_DRIVE -> listOf(1L, 2L, 0x8010L, 0x8011L, 0x8019L)
     PROP_SELFTIMER -> listOf(0L, 1L, 2L, 3L, 4L)
     PROP_EXPOSURE_MODE -> listOf(1L, 2L, 3L, 4L, 0x8010L, 0x8050L, 0x8051L, 0x8052L)
-    PROP_QUALITY -> listOf(0L, 1L, 2L, 4L, 0x8010L, 0x8011L, 0x8012L)
+    // 兜底顺序 = Z50 菜单自上而下的顺序，机身没报枚举时下拉里看着跟菜单一致。
+    PROP_QUALITY -> QUALITY_MENU.mapNotNull { name -> QUALITY_CODES.entries.firstOrNull { it.value == name }?.key }
     else -> emptyList()
 }
 
-/** 画质档位：机身报了枚举就只给枚举里认识的码；没报才用 Z 系实测的 4/7/10 兜底。 */
+/**
+ * 画质档位：机身报了 7 个枚举值就按 Z50 菜单顺序一一对位（菜单就是这 7 项），
+ * 对位结果与两个实测锚点（4=JPEG精细、7=NEF(RAW)）冲突时不采信位置，退回按码值命名；
+ * 机身报了别的条数、或压根没报，都按 QUALITY_CODES 码值表给全 7 档。
+ */
 private fun qualityChoices(prop: NikonTether.PanelProp): List<Pair<Long, String>> {
-    // Z 系实测：4 = 精细，7 = RAW，8/9/10 = RAW+基本/标准/精细（2 基本、3 标准）。
-    val fromCamera = prop.options.filter { enumLabel(PROP_QUALITY, it) != null }.distinct().sorted()
-    val values = if (fromCamera.isNotEmpty()) fromCamera else listOf(4L, 7L, 10L)
-    return values.map { it to (enumLabel(PROP_QUALITY, it) ?: "$it") }
+    val fromCamera = prop.options.distinct()
+    if (fromCamera.size == QUALITY_MENU.size) {
+        val zipped = fromCamera.mapIndexed { i, v -> v to QUALITY_MENU[i] }
+        val anchored = zipped.all { (v, name) -> QUALITY_CODES[v] == null || QUALITY_CODES[v] == name }
+        if (anchored) return zipped
+    }
+    val values = if (fromCamera.isNotEmpty()) fromCamera else enumOptions(PROP_QUALITY)
+    return values.distinct().map { it to (qualityName(it) ?: "档位 $it") }
 }
 
 /** 某格点开后要给的档位列表（值 + 文案）。 */
@@ -890,7 +924,7 @@ private fun defaultLabel(code: Int, prop: NikonTether.PanelProp): String = when 
     else -> "—"
 }
 
-/** 参数面板：一框四行；点某格 → 该格右侧弹出可滚动的档位菜单。 */
+/** 参数面板：三行参数，机身值每秒级轮询往上追；「基本曝光」标题行按用户要求去掉。 */
 @Composable
 private fun ParamSection(
     connected: Boolean,
@@ -899,65 +933,11 @@ private fun ParamSection(
     onWriteProp: (Int, Long) -> Unit,
 ) {
     SectionCard {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("基本曝光", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            ExposureModeChip(props[PROP_EXPOSURE_MODE], ink, connected, onWriteProp)
-        }
-        Spacer(Modifier.height(6.dp))
         ParamRow(BASIC_CELLS, props, ink, connected, onWriteProp)
         Spacer(Modifier.height(10.dp))
         ParamRow(FOCUS_CELLS, props, ink, connected, onWriteProp)
         Spacer(Modifier.height(10.dp))
         ParamRow(IMAGE_CELLS, props, ink, connected, onWriteProp)
-    }
-}
-
-/** 曝光模式四档（参考实现直接写 0x500E：M=1 / P=2 / A=3 / S=4）。 */
-private val EXPOSURE_MODE_CHOICES = listOf(1L to "M", 2L to "P", 3L to "A", 4L to "S")
-
-@Composable
-private fun ExposureModeChip(
-    prop: NikonTether.PanelProp?,
-    ink: Color,
-    connected: Boolean,
-    onWrite: (Int, Long) -> Unit,
-) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            Modifier.clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = prop != null && connected) { open = true }
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                prop?.let { enumLabel(PROP_EXPOSURE_MODE, it.current) ?: "${it.current}" } ?: "—",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = ink,
-            )
-            if (prop != null && connected) {
-                Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp), tint = ink)
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            EXPOSURE_MODE_CHOICES.forEach { (code, label) ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            label,
-                            fontSize = 13.sp,
-                            color = if (prop?.current == code) ink else MaterialTheme.colorScheme.onSurface,
-                        )
-                    },
-                    onClick = {
-                        onWrite(PROP_EXPOSURE_MODE, code)
-                        open = false
-                    },
-                )
-            }
-        }
     }
 }
 
@@ -1008,14 +988,16 @@ private fun ParamCell(
 ) {
     var open by remember(code) { mutableStateOf(false) }
     val current = prop?.current
+    // 只读格不弹菜单：机身没开放修改的属性，点开也只能拿到一条"被拒"，不如直接显示机身值。
+    val readOnly = readOnlyCell(code, prop)
     val choices = remember(code, current, prop?.options, prop?.min, prop?.max) {
-        prop?.let { choicesOf(code, it) } ?: emptyList()
+        if (readOnly) emptyList() else prop?.let { choicesOf(code, it) } ?: emptyList()
     }
     Box(modifier.fillMaxWidth()) {
         Column(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = prop != null) { open = true }
+                .clickable(enabled = !readOnly) { open = true }
                 .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1026,7 +1008,13 @@ private fun ParamCell(
                     if (prop == null) "—" else paramDisplay(code, prop),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (prop != null) ink else MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 曝光模式按用户要求做成只读回显，用主题绿，跟"能在机身上看"的状态对齐。
+                    color = when {
+                        prop == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                        code == PROP_EXPOSURE_MODE -> Color(0xFF3ED598)
+                        !prop.writable -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> ink
+                    },
                 )
             }
         }

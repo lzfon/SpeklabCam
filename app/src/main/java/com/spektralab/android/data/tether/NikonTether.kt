@@ -132,8 +132,18 @@ object NikonTether {
     @Volatile private var attemptSeq = 0
     /** 参数面板是否已为本轮连接读过了。 */
     @Volatile private var propsLoaded = false
-    /** 每轮连接只打一次属性描述原文，够定位问题又不刷屏。 */
+    /** 每轮连接只打一次属性体检，够定位问题又不刷屏。 */
     @Volatile private var panelDiagDone = false
+    /** 机身声明只读的属性码：写入前先问它，别再对着"拒绝访问"空转。 */
+    @Volatile private var deniedWrites = mutableSetOf<Int>()
+
+    // ---- 参数轮询：机身 dial 一转，手机要跟着改 ----
+    private var pollJob: Job? = null
+    private var pollFails = 0
+    private var pollBackoffMs = 2500L
+    /** 取景时每帧都在占通道，只查最关键的几项；空闲时整表回读。 */
+    private val pollFull = listOf(0x500E, 0x500D, 0x5007, 0x500F, 0x5010, 0x5004, 0x500A, 0x500B)
+    private val pollLight = listOf(0x500E, 0x500D, 0x5007, 0x500F, 0x5010)
 
     private var appContext: Context? = null
 
@@ -287,6 +297,9 @@ object NikonTether {
         reconnectJob?.cancel(); reconnectJob = null
         propsLoaded = false
         panelDiagDone = false
+        deniedWrites.clear()
+        pollFails = 0
+        pollBackoffMs = 2500L
         _cameraProps.value = emptyMap()
         lastContext = context.applicationContext
         lastIp = ip
@@ -474,21 +487,100 @@ object NikonTether {
                         " 值=" + (quality?.enumValues?.joinToString(",") ?: "无"))
                 if (!panelDiagDone) {
                     panelDiagDone = true
-                    client.dumpPanelDiag()   // desc 原始字节，定位类型码/宽度争议用
+                    // 机身自己公布的属性清单逐条体检：可写位、类型码、取值域一次看全。
+                    client.dumpPropertyAudit()
                 }
                 note(if (desc.isEmpty()) "相机没有放行任何拍摄参数（无线 profile 限制）" else "已读取 ${desc.size} 项拍摄参数")
             }.onFailure { note("读取拍摄参数失败：${it.message}") }
         }
     }
 
+    /**
+     * 机身拨盘一转，手机要跟着变：每 2.5 秒只读一轮当前值（0x1015），不重读描述。
+     * 取景中只读最关键的 5 项，别把帧通道的带宽吃光；连续失败三次自动退避到 10 秒。
+     */
+    fun startPolling() {
+        if (usingUsb || pollJob != null) return
+        pollJob = scope.launch {
+            while (true) {
+                if (connected.value) pollOnce() else pollFails++
+                delay(pollBackoffMs)
+            }
+        }
+    }
+
+    fun stopPolling() {
+        pollJob?.cancel()
+        pollJob = null
+    }
+
+    private suspend fun pollOnce() {
+        if (_downloading.value || _loadingFiles.value) return
+        val props = _cameraProps.value
+        if (props.isEmpty()) return
+        val codes = (if (client.isLiveViewActive.value) pollLight else pollFull).filter { props.containsKey(it) }
+        if (codes.isEmpty()) return
+        val values = runCatching {
+            client.readPanelValues(codes) { props[it]?.dataType ?: -1 }
+        }.getOrNull()
+        if (values.isNullOrEmpty()) {
+            pollFails++
+            if (pollFails >= 3) { pollBackoffMs = 10_000L; pollFails = 0 }
+            return
+        }
+        pollFails = 0
+        if (pollBackoffMs != 2500L) pollBackoffMs = 2500L
+        var next: Map<Int, PanelProp> = props
+        var changed: String? = null
+        for ((code, raw) in values) {
+            val prop = props[code] ?: continue
+            // 曝光补偿是 int16，按无符号读回来 64836 这种要还原成 -700。
+            val signed = if (code == 0x5010 && raw > 0x7FFF) raw - 0x10000 else raw
+            if (signed == prop.current) continue
+            next = next + (code to prop.copy(current = signed))
+            changed = "0x" + code.toString(16) + "：" + prop.current + " → " + signed
+        }
+        if (changed != null) {
+            _cameraProps.value = next
+            // 只在日志里留一条，免得机身抖动的时候刷屏。
+            note("机身同步 $changed")
+        }
+    }
+
+    /** 对焦档的四把码，用来在机身公布的属性里认出"哪一位其实是对焦模式"。 */
+    private val FOCUS_CODES = setOf(1L, 32784L, 32785L, 32786L)
+
+    /**
+     * 机身如果把 0x500A 报成只读，就改用它在别的属性位上公布的同一张对焦档表——
+     * 判定条件写死：可写 + 取值表里至少三档与对焦码重合，避免误抓到白平衡之类的位。
+     */
+    private fun focusAltCode(): Int? = _cameraProps.value.values.firstOrNull { p ->
+        p.code != 0x500A && p.writable && p.options.count { it in FOCUS_CODES } >= 3
+    }?.code
+
     /** 写回单个面板属性；机身回了什么码、写进去什么值，全部落到日志，失败再回滚显示。 */
     fun writeProp(code: Int, raw: Long) {
         val prop = _cameraProps.value[code] ?: return
+        val hex = "0x" + code.toString(16)
+        // 机身在描述里明说只读、或上一轮已经回过 0x200f 的属性，不再白发这一位。
+        var target = code
+        var targetProp = prop
+        if (!prop.writable || code in deniedWrites) {
+            val alt = if (code == 0x500A) focusAltCode() else null
+            if (alt == null) {
+                note("参数只读：$hex 机身没开放远程修改（描述 getSet=${prop.writable}），请在机身上设置")
+                return
+            }
+            target = alt
+            targetProp = _cameraProps.value[alt] ?: prop
+            note("对焦模式：0x500a 只读，改走机身公布的另一可写位 0x" + alt.toString(16))
+        }
+        val writeCode = target
+        val writeProp0 = targetProp
         // 乐观更新：立刻把界面上的值换掉，避免"设成功了但显示还是旧值"
         _cameraProps.value = _cameraProps.value + (code to prop.copy(current = raw))
-        val hex = "0x" + code.toString(16)
         scope.launch {
-            val result = runCatching { client.writePanelProp(code.toShort(), prop.dataType, raw) }
+            val result = runCatching { client.writePanelProp(writeCode.toShort(), writeProp0.dataType, raw) }
                 .getOrNull()
             if (result == null) {
                 note("参数写入异常：$hex = $raw")
@@ -496,9 +588,21 @@ object NikonTether {
                 return@launch
             }
             if (!result.accepted) {
-                note("参数写入被拒：$hex = $raw（${result.width}字节，PTP 0x" +
-                        Integer.toHexString(result.responseCode) + "）")
-                _cameraProps.value = _cameraProps.value + (code to prop)
+                // 0x200f = PTP AccessDenied：这一位机身根本不让你写，跟宽度、跟取值都无关。
+                val why = when (result.responseCode) {
+                    0x200f -> "拒绝访问，属于只读位"
+                    0x2015 -> "取值不在机身档位里"
+                    0x201c -> "机身不接受这个档位"
+                    0x2005 -> "机身不支持这条操作"
+                    else -> "PTP 0x" + Integer.toHexString(result.responseCode)
+                }
+                val rolled = if (result.responseCode == 0x200f) {
+                    // 一次 AccessDenied 就够定性：这一位标成只读，界面跟着变成只读显示。
+                    deniedWrites.add(writeCode)
+                    if (writeCode == code) prop.copy(writable = false) else prop
+                } else prop
+                note("参数写入被拒：0x" + writeCode.toString(16) + " = $raw（${result.width}字节，$why）")
+                _cameraProps.value = _cameraProps.value + (code to rolled)
                 return@launch
             }
             val back = result.readback
@@ -507,6 +611,16 @@ object NikonTether {
                 return@launch
             }
             if (back == raw) {
+                // 走的是替身位：再读一眼面板那一位，机身跟着变了就把显示换成机身真值。
+                if (writeCode != code) {
+                    val shown = runCatching { client.getPropRawValue(code.toShort(), prop.dataType) }.getOrNull()
+                    if (shown != null) {
+                        note("参数已写入并确认：0x" + writeCode.toString(16) + " = $raw，面板 0x" +
+                                code.toString(16) + " 回读 $shown")
+                        _cameraProps.value = _cameraProps.value + (code to prop.copy(current = shown))
+                        return@launch
+                    }
+                }
                 note("参数已写入并确认：$hex = $raw（${result.width}字节）")
                 return@launch
             }
