@@ -1019,3 +1019,41 @@ r48 那次提交里，计数行、状态文案、释放档名表都改到了，*
 5. 放大机面板是否出现那行"不参与成像"提示；EDR 在两种模式下是否确实无变化。
 6. `paper_mode` 是否随 sidecar 落盘、重开工程仍在；配方导入导出对新模式的处理。
 
+## R54 · 回滚 r53，基线重定为「r51 快照 + r52 改动」
+
+回滚提交 `94490a1`（`Revert "feat(r53): 相纸栏加数字反转/不套相纸/原片直通三格"`）
+包装机 `C:\dev\rel\speklabcam-revamp-1.1.0-test-arm64-r51plus-r52.apk` 50.69 MB，SHA256 前 16 位 `3AB3FC9FD8BB58FB`，16:29:00
+**已装机**：`adb -s 192.168.31.131:5555 install -r` → Success，16:32:01 起进程 pid 24378，`dumpsys` 复核 `versionName=1.1.0`
+
+### 一、决策
+
+用户判定「数字反转 / 不套相纸」在相纸栏里意义不大，r53 撤掉。同时明确：**不再以 r52 为退回目标**，改以 r51 作为可恢复基线（`checkpoint-20261202-r51` = `ad185fa`，15:23 的全面代码体检，零行为改动），r52 的改动叠加在其上。
+
+### 二、回滚方式与可恢复性
+
+用 `git revert --no-edit d4a5d31` 生成反向提交，**没有改写历史**：r53 的实现 `d4a5d31`（tag `checkpoint-20261202-r53`）与它的调研段（本文件 R53）都还在，日后若要重启该功能，`git revert 94490a1` 即可整块取回，不必重写。
+
+台账里 R53 段保留未删——引擎侧 DI / `scan_film` 的结论（含 `PORT_COVERAGE.md` 已过期这条）是独立于本需求的事实，后面查别的参数还要用。
+
+### 三、基线一致性核验（三条，均通过）
+
+1. `git diff --stat checkpoint-20261202-r52 HEAD -- app/src/main` → **空**，即回滚后代码与 r52 逐字节一致。
+2. `git diff --stat checkpoint-20261202-r51 checkpoint-20261202-r52 -- app/src/main` → 只有 `NikonTether.kt` / `NikonPtpClient.kt` / `CameraLinkScreen.kt` 三个文件、+96 −22，正是图库懒加载那批改动。
+   两条合起来 ⇒ 当前树 = **r51 快照 + r52 全部改动**，无 r53 残留，也没有漏掉 r52 的任何一块。
+3. 全仓关键字自检命中均为 0：`paperMode`、`PaperModeItem`、`digital_inversion`、`no_paper_scan`、`selectPaperMode`、`modeHint`。
+
+编译 `BUILD SUCCESSFUL in 53s`（16:29:00 产物），与 r52 的构建耗时同级。
+
+### 四、存档与快照
+
+`C:\dev\archive\checkpoint-20261202-r51-r52\`：bundle（含 revamp 全历史）、本次 APK、台账副本、`ARCHIVE-INFO.md`。
+tag：`baseline-20261202-r51-r52` 指向 `94490a1`。
+既有可恢复点：`checkpoint-20261202-r46`、`checkpoint-20261202-r50`（含 bundle 存档）、`ad185fa`(r51)、`709a568`(r52)、`d4a5d31`(r53 实现)、`94490a1`(当前基线)。
+
+### 五、遗留
+
+- r53 的 APK（`...papermode-r53.apk`，`42AE9234658EE1D2`）与 tag 未删除，留作取证；手机上已被基线包覆盖。
+- `EngineClient.exportDi / renderDigitalIntermediate`、`ExportArtifact.DIGITAL_INTERMEDIATE` 这套 DI 导出代码自 0.1.6 起就无入口，本轮未动（属既有状态，不是 r53 引入）。
+- 联机页顶部机身自报名（`Nikon Z 50 · 固件号`）是否隐掉——已问四次未获答复，仍按显示处理。
+- r51 / r52 / 本基线包均未推 GitHub、未发 Release；对外仍是 v1.1.0。
+
