@@ -31,6 +31,13 @@ class NikonPtpClient {
         const val PTP_PORT = 15740
         private val OP_NIKON_DEVICE_READY = 0x90C8.toShort()
         val defaultInstance = NikonPtpClient()
+
+        /**
+         * 允许从手机写机身的属性：光圈 0x5007、快门 0x500D、ISO 0x500F、曝光补偿 0x5010。
+         * 这四位的**单位与语义跨机型固定**（1/100s、100µs、机身枚举、毫EV），档位全部来自机身自己的枚举，
+         * 不需要任何按机型维护的名称表，因此最稳。其余属性一律只读回显，不做远程写入。
+         */
+        val WRITABLE_PANEL_CODES: Set<Int> = setOf(0x5007, 0x500D, 0x500F, 0x5010)
     }
     enum class ConnectionMode { CAMERA_AP, PHONE_HOTSPOT, ROUTER }
     data class LiveMetrics(val receiveFps: Double = 0.0, val decodeFps: Double = 0.0,
@@ -72,6 +79,8 @@ class NikonPtpClient {
         val seenPhotos = java.util.concurrent.ConcurrentHashMap<Int, Long>()
         val deliveredPhotos = LinkedHashSet<Int>()
         var pollEvents = false
+        /** 新照片事件轮询的间隔：失败就退避，成功恢复 2 秒，不再一次异常就永久关掉。 */
+        var pollDelayMs = 2_000L
         val mutex = Mutex()
         var transaction = 1
         @Volatile var restricted = false
@@ -229,7 +238,10 @@ class NikonPtpClient {
                     throw IOException("事件通道握手失败")
                 c.events.soTimeout = 0 // An idle event channel is normal; close() interrupts it.
                 val opened = operation(0x1002, intArrayOf(1), expected = c)
-                if (opened.response.code != 0x2001) throw CameraResponse(opened.response.code)
+                // 0x201E = SessionAlreadyOpen：上一次会话没退干净时机身直接回它，这条会话照样能用，
+                // 原来只认 0x2001，换机型或快速重连时会凭空冒出一条"连不上"。
+                if (opened.response.code != 0x2001 && opened.response.code != 0x201E)
+                    throw CameraResponse(opened.response.code)
                 val info = operation(0x1001, expected = c)
                 if (info.response.code == 0x2001) {
                     val device = PtpIpWire.deviceInfo(info.data)
@@ -443,22 +455,28 @@ class NikonPtpClient {
 
     private suspend fun pollPhotoEvents(c: Connection) {
         while (connection === c) {
-            delay(2000)
+            delay(c.pollDelayMs)
             val enabled = autoTransferJpeg
             if (c.pollEvents && !c.restricted) {
                 try {
                     val result = operation(0x90c7, expected = c)
                     if (result.response.code == 0x2001) {
+                        c.pollDelayMs = 2_000L
                         val events = NikonPhotoEvents.parse(result.data)
                         // Drain while disabled as well, so stale events do not accumulate.
                         if (enabled) events.forEach { photoEvent(c, it.first, it.second) }
-                    } else if (result.response.code != 0x2019) {
+                    } else if (result.response.code == 0x2005) {
+                        // 机身明确说这条命令没有，才真的停用，改由事件通道监听。
                         c.pollEvents = false
-                        activeListener?.onLog("新照片轮询不受支持：0x${result.response.code.toString(16)}，保留事件通道监听")
+                        activeListener?.onLog("新照片轮询不支持(0x2005)，改由事件通道监听")
+                    } else if (result.response.code != 0x2019) {
+                        // 其余响应码（0x200f 拒绝访问、0x2014 等）多半是当前状态的问题，
+                        // 退避后继续试；原来一次异常就永久置 false，之后离开参数页链路就再没包可发。
+                        c.pollDelayMs = (c.pollDelayMs * 2).coerceAtMost(20_000L)
                     }
                 } catch (e: CancellationException) { throw e
                 } catch (e: Exception) {
-                    c.pollEvents = false
+                    c.pollDelayMs = (c.pollDelayMs * 2).coerceAtMost(20_000L)
                     activeListener?.onTransferStatus("照片事件读取失败：${e.message}")
                 }
             }
@@ -866,19 +884,6 @@ class NikonPtpClient {
         if (result.response.code != 0x2001) throw CameraResponse(result.response.code)
         c.trace?.note("PAIR_SUBMIT_OK; waiting for user to finish wizard on camera; reconnect required")
     }
-    suspend fun readCompression(version: Long): Long {
-        val r = operation(0x1015, intArrayOf(0xd1bc), expected = sessionFor(version))
-        if (r.response.code != 0x2001) throw CameraResponse(r.response.code)
-        if (r.data.size != 1) throw IOException("压缩属性不是预期的单字节值")
-        return r.data[0].toLong() and 0xff
-    }
-    suspend fun writeCompression(version: Long, value: Long): Boolean {
-        require(value in 0..255)
-        val r = operation(0x1016, intArrayOf(0xd1bc), byteArrayOf(value.toByte()), sessionFor(version))
-        lastResponseCode = r.response.code
-        return r.response.code == 0x2001
-    }
-
     // ========== 🎛️ 相机属性 读取/设置/描述 (PTP 标准操作码) ==========
     // PTP 属性码常量表 (定义为顶层常量，避免 companion object 冲突)
     private val PROP_SHUTTER_SPEED: Short = 0x500D.toShort()
@@ -887,33 +892,35 @@ class NikonPtpClient {
     private val PROP_EXPOSURE_PROGRAM: Short = 0x500E.toShort()
     private val PROP_EXPOSURE_BIAS: Short = 0x5010.toShort()  // 曝光补偿，int16
     private val PROP_WHITE_BALANCE: Short = 0x5005.toShort()
-    // 尼康专用属性码
-    private val PROP_NIKON_AF_MODE: Short = 0xD161.toShort()  // AF-S / AF-C / MF
 
-    /** 对焦四档的标准码（MF=1、AF-S/AF-C/AF-A=0x8010/11/12），用来在机身公布的属性里认对焦档表。 */
-    private val AF_MODE_CODES = setOf(1L, 32784L, 32785L, 32786L)
-
-    /** 本轮会话里已经试通的对焦写法（属性码），记住就不再逐项撞一遍。 */
-    @Volatile private var rememberedFocusTarget: Int? = null
-
-
-    /** 联机参数面板可读的属性：曝光四项 + 曝光模式 + 对焦/测光/白平衡 + 画质/尺寸/释放/定时。 */
+    /**
+     * 面板要读的属性：只留「跨机型语义稳定」的十项。
+     * 对焦区域那类私有位（0xD0F0/0xD0F3/0xD056）是按猜的，各机型落在不同位上、认不出来也说不清是什么，
+     * 已从面板与读取清单里删掉；图像尺寸 0x5003、自拍定时 0xD063 同样不再占轮询包。
+     */
     val PANEL_PROPERTIES: List<Short> = listOf(
-        PROP_FNUMBER, PROP_SHUTTER_SPEED, PROP_ISO, PROP_EXPOSURE_BIAS, PROP_EXPOSURE_PROGRAM,
-        0x500A.toShort(),   // 对焦模式
-        0x500B.toShort(),   // 测光模式
-        0x5005.toShort(),   // 白平衡
-        0x5004.toShort(),   // 图像品质/压缩
-        0x5003.toShort(),   // 图像尺寸
-        0x5013.toShort(),   // 释放/驱动模式
-        0xD063.toShort(),   // 自拍定时
-        0xD0F0.toShort(),   // 对焦区域（候选位 1）
-        0xD0F3.toShort(),   // 对焦区域（候选位 2）
-        0xD056.toShort(),   // 对焦区域（候选位 3）
-
-
-
+        PROP_FNUMBER, PROP_SHUTTER_SPEED, PROP_ISO, PROP_EXPOSURE_BIAS,   // 手机上唯一可下发的四项
+        PROP_EXPOSURE_PROGRAM,                                            // 曝光模式（只读回显）
+        0x500A.toShort(),                                                 // 对焦模式（只读回显）
+        0x500B.toShort(),                                                 // 测光模式（只读回显）
+        0x5005.toShort(),                                                 // 白平衡（只读回显）
+        0x5004.toShort(),                                                 // 图像品质（只读回显）
+        0x5013.toShort(),                                                 // 释放/驱动模式（只读回显）
     )
+
+    /** 空闲心跳用的属性/命令位；可写白名单见 companion 里的 WRITABLE_PANEL_CODES。 */
+
+    /**
+     * 空闲心跳：只发一发 GetDeviceInfo(0x1001)，让链路两端都知道这条会话还在。
+     * 参考实现（妮妮）连上会话就无条件每 30 秒发一次，全生命周期不断；
+     * 我方原来只在参数页停留时才发属性包，离开页面后命令通道可以长时间零流量，
+     * 相机热点那条链路上的空闲 TCP 就会被回收，表现就是锁屏/切后台后 Software caused connection abort。
+     */
+    suspend fun keepAlive(): Boolean {
+        val c = connection ?: return false
+        if (c.command.isClosed || !_isConnected.value) return false
+        return runCatching { operation(0x1001, expected = c).response.code == 0x2001 }.getOrDefault(false)
+    }
 
     /**
      * 📖 从相机读取指定属性的当前值 (GetDevicePropValue, OpCode 0x1015)
@@ -1038,25 +1045,35 @@ class NikonPtpClient {
         val writable = (bytes[4].toInt() and 0xff) == 1
         val size = ptpTypeSize(type).takeIf { it > 0 } ?: 2
         if (size < 1 || bytes.size < 5 + size * 2 + 1) return null
-        var current = readLeRaw(bytes, 5 + size, size)
-        // 曝光补偿是 int16：宽松解析按无符号读会把 -700 变成 64836，这里还原符号。
         val descCode = (bytes[0].toInt() and 0xff) or ((bytes[1].toInt() and 0xff) shl 8)
-        if (descCode == 0x5010 && size == 2 && current > 0x7FFF) current -= 0x10000
+        // 有符号语义：机身声明 INT16 的按有符号读；曝光补偿 0x5010 一定是 INT16，
+        // 按无符号读会把 -700 变成 64836 —— 这正是补偿下拉「只有正向、范围还很大」的真正原因，
+        // 不是机身只给了正档。
+        val signed = (size == 2 && (type == 0x0003 || descCode == 0x5010)) ||
+            (size == 4 && type == 0x0005) || (size == 1 && type == 0x0001)
+        fun decode(v: Long): Long = when {
+            !signed -> v
+            size == 2 && v > 0x7FFFL -> v - 0x10000L
+            size == 4 && v > 0x7FFFFFFFL -> v - 0x100000000L
+            size == 1 && v > 0x7FL -> v - 0x100L
+            else -> v
+        }
+        var current = decode(readLeRaw(bytes, 5 + size, size))
         var values = LongArray(0)
         var min = 0L
         var max = 0L
         var step = 0L
         when (val form = bytes[5 + size * 2].toInt() and 0xff) {
             1 -> {
-                min = readLeRaw(bytes, 5 + size * 2 + 1, size)
-                max = readLeRaw(bytes, 5 + size * 3 + 2, size)
-                step = readLeRaw(bytes, 5 + size * 4 + 3, size)
+                min = decode(readLeRaw(bytes, 5 + size * 2 + 1, size))
+                max = decode(readLeRaw(bytes, 5 + size * 3 + 2, size))
+                step = decode(readLeRaw(bytes, 5 + size * 4 + 3, size))
             }
             2 -> {
                 val at = 5 + size * 2 + 1
                 val count = (bytes[at].toInt() and 0xff) or ((bytes[at + 1].toInt() and 0xff) shl 8)
                 if (count in 1..1024 && bytes.size >= at + 2 + count * size) {
-                    values = LongArray(count) { readLeRaw(bytes, at + 2 + it * size, size) }
+                    values = LongArray(count) { decode(readLeRaw(bytes, at + 2 + it * size, size)) }
                 }
             }
         }
@@ -1073,10 +1090,11 @@ class NikonPtpClient {
             val d = PtpIpWire.numericProperty(bytes)
             if (d.code != (propCode.toInt() and 0xffff)) return null
             val strict = PropDesc(d.type, d.writable, d.current, d.values, d.min, d.max, d.step)
-            // 类型码无效时通用解析按有符号试读，0x8010 以上的档位会成负数、整张档位表认不出来，
-            // 这种情况改用宽松解析的无符号结果。
-            val unusable = strict.enumValues.any { it < 0 } || strict.currentRaw < 0
-            if (unusable) lenientDesc(bytes) ?: strict else strict
+            // 机身声明了合法数据类型就一律采信严格解析的结果——负值是合法的（曝光补偿的负档就是 INT16 负数），
+            // 原来这里用「出现负数就算解析坏了」判，把负补偿当成乱码丢进宽松无符号解析，于是界面上只剩正档。
+            if (ptpTypeSize(d.type) > 0) return strict
+            // 类型码无效（Z 系把对焦/画质报成 0xFFFF）才按宽松解析试一遍。
+            lenientDesc(bytes) ?: strict
         } catch (e: java.io.IOException) {
             // 严格解析失败不等于机身没报档位：宽松再读一遍，能读到就用机身的。
             activeListener?.onLog("属性描述无效: ${e.message}")
@@ -1130,13 +1148,6 @@ class NikonPtpClient {
         "0x%04X type=0x%04X(%d) getSet=%d form=%d len=%d hex=%s".format(code, type, size, getSet, form, bytes.size, hex)
     }
 
-    /** 读取曝光模式码 (0x500E): 1=手动M, 2=程序自动P, 3=光圈优先A, 4=快门优先S；null=读取失败 */
-    suspend fun getExposureProgram(): Int? {
-        val bytes = getDevicePropValue(PROP_EXPOSURE_PROGRAM) ?: return null
-        if (bytes.isEmpty()) return null
-        return (bytes[0].toInt() and 0xFF)
-    }
-
     /**
      * 🔄 连接成功后同步相机当前参数值 (快门/光圈/ISO)
      * @return Map<propCode, rawValue> 
@@ -1165,29 +1176,24 @@ class NikonPtpClient {
     }
 
     /**
-     * 对焦模式 0x500A、画质 0x5004 在 Z 系机身上把描述类型码报成 0xFFFF，通用解析会整条丢掉。
-     * 走到这里说明机身连描述都没给全：档位只能兜底，但**可写位必须问机身要**——描述正文前面
-     * 固定是 code(2)+type(2)+getSet(1)，getSet=1 才是"可读可写"，0 就是"只读"。
-     * Z50 的 0x500A 四个对焦值全部回 0x200f（拒绝访问），就是按这里判定只读。
-     * 画质的兜底表用的是本轮在机身上逐档试出来的 7 个码（0/2/4/7/8/10/12）。
+     * 描述解析失败时的最后手段：**只把当前值捞回来，不再编造档位表**。
+     * 原先这里写着 0x500A 四档、0x5004 七个码，全是按 Z50 一台机身凑出来的，换机型就是错的；
+     * 而这些属性现在一律只做只读回显，界面按静态名称表认档，认不出就不显示这一格，
+     * 所以没必要再向机身"替它申报"一组档位。
      */
     private suspend fun fallbackProp(code: Short): PropDesc? {
-        // 类型码填 0xFFFE：日志里一眼能看出这组档位是兜底表，不是机身报的。
-        val meta = when (code.toInt() and 0xffff) {
-            0x500A -> Pair(0xFFFE, longArrayOf(1L, 32784L, 32785L, 32786L))
-            0x5004 -> Pair(0xFFFE, longArrayOf(0L, 2L, 4L, 7L, 8L, 10L, 12L))
-            else -> return null
-        }
         val desc = runCatching { getDevicePropDesc(code) }.getOrNull()
-        // 描述正文第 5 字节是可写位；拿不到描述再按"可写"处理，由写入结果去证伪。
-        val writable = if (desc != null && desc.size > 4) (desc[4].toInt() and 0xff) == 1 else true
+        // 描述正文第 5 字节是可写位；拿不到描述就按只读处理——不确定时宁可少给一次写入机会。
+        val writable = desc != null && desc.size > 4 && (desc[4].toInt() and 0xff) == 1
         val bytes = runCatching { getDevicePropValue(code) }.getOrNull() ?: return null
-        val current = when {
-            bytes.size >= 2 -> (bytes[0].toInt() and 0xff) or ((bytes[1].toInt() and 0xff) shl 8)
-            bytes.size == 1 -> bytes[0].toInt() and 0xff
-            else -> -1
-        }
-        return PropDesc(meta.first, writable, current.toLong(), meta.second, 0L, 0L, 0L)
+        val declaredType = if (desc != null && desc.size > 4)
+            (desc[2].toInt() and 0xff) or ((desc[3].toInt() and 0xff) shl 8) else 0
+        val size = ptpTypeSize(declaredType).takeIf { it > 0 } ?: 2
+        var current = readLeRaw(bytes, 0, size.coerceAtMost(bytes.size))
+        if ((code.toInt() and 0xffff) == 0x5010 && size == 2 && current > 0x7FFFL) current -= 0x10000L
+        // 类型码沿用机身声明的值（报 0xFFFF 时记 0xFFFE），日志里能看出这一项只拿到当前值、档位是空表。
+        val reportedType = if (ptpTypeSize(declaredType) > 0) declaredType else 0xFFFE
+        return PropDesc(reportedType, writable, current, LongArray(0), 0L, 0L, 0L)
     }
 
     /** 一次面板属性写入的结果：响应码、实际下发宽度、写完回读到的原始值（读不到为 Long.MIN_VALUE）。 */
@@ -1258,63 +1264,6 @@ class NikonPtpClient {
             }
             delay(35)
         }
-    }
-
-    /**
-     * 机身里"取值表和对焦四档重合"的可写属性码——对焦模式在 Z 系机身上常挂在私有位上，
-     * 0x500A 被拒的时候按这份表找替身位，而不是继续猜 0xD161。
-     */
-    fun focusMirrorCodes(): List<Int> = auditCache
-        .filter { (code, d) -> code != 0x500A && d.writable && d.enumValues.count { it in AF_MODE_CODES } >= 3 }
-        .keys.sorted()
-
-    /** 对焦模式这一位到底能不能写：机身说 0x500A 可写，或者存在替身位，就算能写。 */
-    fun focusWritable(): Boolean =
-        auditCache[0x500A]?.writable == true || focusMirrorCodes().isNotEmpty()
-
-    /**
-     * 对焦模式专用写入：先写 0x500A，机身拒绝（Z50 回 0x200f）就换机身自己公布的替身位，
-     * 替身位再按描述位宽、2 字节、4 字节各试一次；成功一次就把这条路线记下来，本会话不再撞墙。
-     * 每次尝试的码、宽度、响应码都写日志，一眼能看出是哪一位把门打开了。
-     */
-    suspend fun writeFocusMode(raw: Long, note: (String) -> Unit): Boolean {
-        rememberedFocusTarget?.let { if (tryFocusTarget(it, raw, note)) return true }
-        for (target in buildList {
-                add(0x500A)
-                addAll(focusMirrorCodes())
-            }.distinct()) {
-            if (tryFocusTarget(target, raw, note)) {
-                rememberedFocusTarget = target
-                return true
-            }
-        }
-        note("对焦模式：0x500a 与机身公布的替身位都写不进，这一位只能机身自己设")
-        return false
-    }
-
-    private suspend fun tryFocusTarget(target: Int, raw: Long, note: (String) -> Unit): Boolean {
-        val hex = "0x" + target.toString(16)
-        val declared = auditCache[target]?.dataType ?: -1
-        val widths = listOf(if (declared > 0) ptpTypeSize(declared) else 0, 2, 4).filter { it > 0 }.distinct()
-        for (width in widths) {
-            if (!_isConnected.value) return false
-            val code = runCatching { setPropRawValue(target.toShort(), declared, raw, width) }.getOrDefault(-1)
-            if (code == 0x2001) {
-                val type = if (declared > 0) declared else 0x0004
-                val back = runCatching { getPropRawValue(target.toShort(), type) }.getOrNull()
-                if (back == null || back == raw || back == (raw and 0xFFFF)) {
-                    note("对焦模式：写 $hex（${width}字节）机身已接受" +
-                            if (back == null) "（回读失败）" else "，回读 $back")
-                    return true
-                }
-                note("对焦模式：$hex（${width}字节）收下了但机身没挪值（回读 $back），换下一种写法")
-                return false
-            }
-            note("对焦模式：$hex（${width}字节）被拒 PTP 0x" + Integer.toHexString(code))
-            // 机身说不支持这一位就换位；拒绝访问、取值非法这类还值得换个宽度再试一次。
-            if (code == 0x2005) return false
-        }
-        return false
     }
 
     /**

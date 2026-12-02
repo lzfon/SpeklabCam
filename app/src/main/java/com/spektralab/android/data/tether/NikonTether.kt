@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import com.spektralab.android.data.tether.nikon.NikonPtpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -134,16 +135,25 @@ object NikonTether {
     @Volatile private var propsLoaded = false
     /** 每轮连接只打一次属性体检，够定位问题又不刷屏。 */
     @Volatile private var panelDiagDone = false
-    /** 机身声明只读的属性码：写入前先问它，别再对着"拒绝访问"空转。 */
-    @Volatile private var deniedWrites = mutableSetOf<Int>()
+    /** 被 0x200f 拒绝过的属性码 → 冷却截止时间。只冷却 30 秒，不再一次失败就永久拉黑。 */
+    private val deniedWrites = HashMap<Int, Long>()
+    private fun deniedUntil(code: Int): Long = deniedWrites[code] ?: 0L
+    private fun denyWrites(code: Int) { deniedWrites[code] = SystemClock.elapsedRealtime() + 30_000L }
 
     // ---- 参数轮询：机身 dial 一转，手机要跟着改 ----
     private var pollJob: Job? = null
     private var pollFails = 0
     private var pollBackoffMs = 2500L
-    /** 取景时每帧都在占通道，只查最关键的几项；空闲时整表回读。 */
-    private val pollFull = listOf(0x500E, 0x500D, 0x5007, 0x500F, 0x5010, 0x5004, 0x500A, 0x500B)
+    /** 取景时每帧都在占通道，只查最关键的几项；空闲时整表回读（含只读回显的档位）。 */
+    private val pollFull = listOf(
+        0x500D, 0x5007, 0x500F, 0x5010,           // 四项可写
+        0x500E, 0x5004, 0x500A, 0x500B, 0x5005, 0x5013,  // 曝光模式/画质/对焦/测光/白平衡/释放：只回显机身
+    )
     private val pollLight = listOf(0x500E, 0x500D, 0x5007, 0x500F, 0x5010)
+
+    /** 空闲心跳：只要连着，30 秒发一发 GetDeviceInfo，不让命令通道长时间零流量。 */
+    private var heartbeatJob: Job? = null
+    private fun now(): Long = SystemClock.elapsedRealtime()
 
     private var appContext: Context? = null
 
@@ -160,11 +170,17 @@ object NikonTether {
             deviceInfoLogged = true
             scope.launch { runCatching { client.dumpDeviceInfo() } }
         }
-            everConnected = true
-            note("相机已连接")
+        everConnected = true
+        note("相机已连接")
+        startHeartbeat()
+        // 轮询跟着连接走，不跟页签走：离开参数页、切到别的 App、锁屏以后链路上仍然有包，
+        // 相机热点那条空闲 TCP 就不会被回收。
+        startPolling()
         }
         override fun onDisconnected(reason: String) {
             note("连接断开：$reason")
+            stopHeartbeat()
+            stopPolling()
             scheduleReconnect()
         }
         override fun onLog(msg: String) = note(msg)
@@ -187,6 +203,29 @@ object NikonTether {
 
     private fun note(message: String) {
         _log.value = (_log.value + message).takeLast(40)
+    }
+
+    /**
+     * 心跳随连接起停，不跟界面走。原来只有参数页/连接页停留时才发属性包，
+     * 用户返回主界面、切到别的 App、锁屏之后，命令通道可以几分钟没有任何流量，
+     * 相机热点上的空闲 TCP 就被回收，回来一看是 `Software caused connection abort`。
+     */
+    private fun startHeartbeat() {
+        if (heartbeatJob?.isActive == true) return
+        heartbeatJob = scope.launch {
+            while (true) {
+                if (connected.value) {
+                    val alive = runCatching { client.keepAlive() }.getOrDefault(false)
+                    if (!alive && connected.value) note("心跳没得到回应，等重连")
+                }
+                delay(30_000)
+            }
+        }
+    }
+
+    private fun stopHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
     }
 
 
@@ -295,6 +334,7 @@ object NikonTether {
         everConnected = false
         attemptSeq++
         reconnectJob?.cancel(); reconnectJob = null
+        stopHeartbeat()
         propsLoaded = false
         panelDiagDone = false
         deniedWrites.clear()
@@ -320,6 +360,7 @@ object NikonTether {
         if (usingUsb) { runCatching { usbClient.disconnect() }; usingUsb = false }
         manualStop = true
         attemptSeq++
+        stopHeartbeat()
         reconnectJob?.cancel(); reconnectJob = null
         client.stopNikonWatch()
         propsLoaded = false
@@ -500,10 +541,10 @@ object NikonTether {
      * 取景中只读最关键的 5 项，别把帧通道的带宽吃光；连续失败三次自动退避到 10 秒。
      */
     fun startPolling() {
-        if (usingUsb || pollJob != null) return
+        if (usingUsb || pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (true) {
-                if (connected.value) pollOnce() else pollFails++
+                if (connected.value) pollOnce()
                 delay(pollBackoffMs)
             }
         }
@@ -547,31 +588,19 @@ object NikonTether {
         }
     }
 
-    /** 对焦模式能不能在手机上设：机身说 0x500A 可写，或者它公布了装着同一张对焦档表的可写位。 */
-    fun focusWritable(): Boolean =
-        _cameraProps.value[0x500A]?.writable == true || client.focusWritable()
-
-    /** 写回单个面板属性；机身回了什么码、写进去什么值，全部落到日志，失败再回滚显示。 */
+    /**
+     * 写回单个面板属性；机身回了什么码、写进去什么值，全部落到日志，失败再回滚显示。
+     * 白名单之外的属性一律不下发——对焦、画质、测光、白平衡、释放、曝光模式这些位在 Z 系各型号上
+     * 要么被拒（Z50 一代 0x500A 四档全回 0x200f），要么档位名各机型不一样，只回显最稳。
+     */
     fun writeProp(code: Int, raw: Long) {
         val prop = _cameraProps.value[code] ?: return
         val hex = "0x" + code.toString(16)
-        if (code == 0x500A) {
-            _cameraProps.value = _cameraProps.value + (code to prop.copy(current = raw))
-            scope.launch {
-                val ok = runCatching { client.writeFocusMode(raw) { note(it) } }.getOrDefault(false)
-                if (!ok) _cameraProps.value = _cameraProps.value + (code to prop)
-                // 以机身自己的回读为准，写到位了界面就会跟着机身显示。
-                runCatching {
-                    val back = client.getPropRawValue(0x500A.toShort(), prop.dataType)
-                    if (back != null && back != raw) {
-                        note("对焦模式：机身回读 $back，界面按机身值显示")
-                        _cameraProps.value = _cameraProps.value + (code to prop.copy(current = back))
-                    }
-                }
-            }
+        if (code !in NikonPtpClient.WRITABLE_PANEL_CODES) {
+            note("参数只读：$hex 只做机身回显，手机上不下发（可写的只有快门/光圈/ISO/补偿四项）")
             return
         }
-        if (!prop.writable || code in deniedWrites) {
+        if (!prop.writable || deniedUntil(code) > now()) {
             note("参数只读：$hex 机身没开放远程修改（描述 getSet=${prop.writable}），请在机身上设置")
             return
         }
@@ -595,9 +624,11 @@ object NikonTether {
                     else -> "PTP 0x" + Integer.toHexString(result.responseCode)
                 }
                 val rolled = if (result.responseCode == 0x200f) {
-                    // 一次 AccessDenied 就够定性：这一位标成只读，界面跟着变成只读显示。
-                    deniedWrites.add(code)
-                    prop.copy(writable = false)
+                    // 一次 AccessDenied 不再永久拉黑这一位：Z50 一代在很多状态下（机身忙、转盘锁着）
+                    // 都会先回一发 0x200f，永久标只读会把本来能写的档位焊死。
+                    // 改成 30 秒冷却，冷却期内提示只读，过后允许再试一次，界面上的可写位也跟着保留。
+                    denyWrites(code)
+                    prop
                 } else prop
                 note("参数写入被拒：$hex = $raw（${result.width}字节，$why）")
                 _cameraProps.value = _cameraProps.value + (code to rolled)
