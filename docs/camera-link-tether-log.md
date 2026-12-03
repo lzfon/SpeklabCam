@@ -1563,3 +1563,76 @@ C 档只有 USB 与 Wi-Fi 两条真通道（CCAPI 不区分机身热点还是局
 6. 机身菜单需引导切到「USB → PC Remote」，文案已写入状态卡；是否再加一次性弹窗待定。
 7. C 档/S 档何时折回 main 出正式 Release 仍未定（需一次性 GitHub PAT，本机无写凭据）。
 8. 尼康遗留不变：正式版 1.2.0 联机未实测、r52 图库懒加载待实机验收、VirusTotal 未复检。
+
+---
+
+## R60（2026-12-03）日期后背液晶改真七段 + 默认关闭
+
+本轮不是联机改动，记在此处只为保持轮次连续：印字样式与一个默认值。
+
+### 一、用户报的现象
+
+同一张梧桐叶（EASTMAN 5207），两张调参·日期截图对比：**加片边时日期是真七段液晶，不加片边时是普通等宽数字**。
+附带要求：日期后背默认关闭。
+
+### 二、根因（分流规则，不是字体文件问题）
+
+| 条件 | 谁印日期 | 用哪套字形 |
+| --- | --- | --- |
+| 开片边且非全景画幅 | 引擎 | 真七段液晶 |
+| 未开片边 / 全景画幅（135_xpan、120_6x12、120_6x17） | App `DateImprintPaint` | 旧版 = `MONOSPACE + BOLD`，**假液晶** |
+
+- `EditorParams.imprintInFrame = dateImprintActive && (!overscanActive || overscanFormat in PANORAMIC_FORMATS)`；
+  送引擎的 `date_imprint_active = dateImprintActive && !imprintInFrame && !filmOff`（两边同时开会印两份，故二选一）。
+- `DateImprintPaint.textPaint()` 里 `style=="lcd"` 只是 `Typeface.create(MONOSPACE, BOLD) + letterSpacing 0.04`；
+  同文件的 `dots` 反倒有一整套栅格化自绘——这就是「点阵看着是自绘、液晶看着像字体」的原因。
+
+### 三、修法（App 侧自绘七段，引擎不动）
+
+- 新增段码表（标准 `gfedcba` 位序）+ `hBar` / `vBar` / `glyphPath`：段两端 45° 斜切、段间留缝。
+- 撇号 `'`、小数点 `.`、斜杠 `/` 用专用斜条；段码拼不出的字符退回等宽，保证「打印拍摄参数」那行仍可读。
+- 辉光（BlurMaskFilter）只在 `size >= 26px` 时加：小字号加 blur 会把段缝填死，整串糊成点。
+- 位图高度沿用 `size * 1.30f`，切角落不跳位；`apply()` 与 `overlay()` 两个入口共用同一处渲染，预览与导出不分叉。
+- 本版**未修改引擎 C++/Vulkan 源码**，与 CHANGELOG 头部的声明一致。
+
+### 四、装机前踩的两个真错（都是截图暴露的）
+
+1. `inset = bevel + gap` 把段长扣了两遍：水平段只剩 `0.56-0.135-2*0.143 ≈ 0.14` 个字高，
+   预览里每个数字碎成一堆菱形点，被误当成「点阵没改过来」。→ `inset` 只留 `gap`，斜角是段自身的形状。
+2. 左列 `bit4/bit5` 与段码表约定接反：`2`（a,b,g,e,d）画成了带左上竖 f 的字形。
+
+> 排查方式改掉「看图猜」：按七个段的中心各采一次样，把点亮位读回来与段码表逐位比对。
+> 0-9 全部对上才装机（写成点亮段的字母，位序 a b c d e f g）：
+> `0=abcdef 1=bc 2=abdeg 3=abcdg 4=bcfg 5=acdfg 6=acdefg 7=abc 8=abcdefg 9=abcdfg`。
+
+### 五、默认关闭的两处落点
+
+- `EditorParams.dateImprintActive` 默认 `true → false`；
+- sidecar 读回的兜底 `json.optBoolean("date_imprint_active", true) → false`（缺字段的新数据才受影响；
+  **已存照片里显式写了 `true` 的仍然生效**，不改写用户已存的编辑）。
+- 顺带的收益：`ExportRenderCache` 在 `dateImprintActive` 为真时绕过渲染缓存，默认关之后少一截绕行。
+- `HelpText` 9.1 补「这颗开关默认关闭」；9.2 补「开片边引擎印、无片边 App 印，两边同一套七段字形」。
+
+### 六、夹带的编译门禁修复
+
+`SonyPtpIpClient.request` 返回 internal 的 `PtpIpWire.Result` 却是 public 成员，`compileReleaseKotlin` 直接报错（r59 提交里就带着）。改 `internal`，同模块调用不受影响，联机行为未动。
+
+### 七、版本与产物
+
+- 测试线 `versionCode 1009 / versionName 1.3.4`。
+- APK `C:\dev\rel\speklabcam-revamp-1.3.4-arm64-release-signed.apk`，53,533,620 B，
+  SHA-256 `5B5DD38F692286F2C30887ED5C71785544634EA67AFD1947A624BFC979FD46D7`，
+  证书 SHA-256 `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`（同一把签名），
+  badging `com.spektralabcam.revamp 1009 1.3.4 minSdk 26 targetSdk 36`。
+- 装机：PLJ110（ColorOS）`adb -s 192.168.31.131:5555 install -r -g` 成功，机上 `versionCode=1009`。
+  实测无片边路径的日期已是七段液晶（段码与段缝都在）。
+- 提交：`c54b0f0`（r60），改动 5 个文件：`DateImprintPaint.kt`、`EditorParams.kt`、`HelpText.kt`、
+  `SonyPtpIpClient.kt`、`app/build.gradle.kts`。
+
+### 八、遗留（不粉饰）
+
+1. `dots`（点阵）与 `data`（拍摄数据）两种样式仍是「引擎一套、App 一套」的分叉，本轮只按用户点名的液晶修，要不要一并对齐待定。
+2. 本轮验证只覆盖**无片边**这一条路径；「加片边仍由引擎印」没重新拍图对比（该路径代码未动）。
+3. 装机过程中我误触了这台机的两个日期后背参数（`大小` 变成 0.94、`曝光` 变成 +4.9），
+   不确定是你自设还是我拖的，**没有代你改回**——要恢复请按需要手动拖回。
+4. 索尼真机仍未接过，r59 那批未决项不变。
