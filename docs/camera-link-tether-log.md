@@ -1503,9 +1503,44 @@ r56–r60 五轮里，正式线唯一需要的东西是日期印字。逐文件�
   已显式存「开」的照片仍照常印日期（默认关不覆盖用户已存选择）。
 - **未验**：新导入照片的默认关（要动用户图库数据，没做）；`dots` / `data` 两种样式在无片边下的字形；
   开片边那一路未重拍对照（代码未动）。
-- 未做：推送 GitHub 与建 Release（本机无写凭据，需一次性 PAT）、VirusTotal 复检。
+- 未做（写作当时）：推送 GitHub 与建 Release（本机无写凭据）、VirusTotal 复检。前者已在下面第七节完成，后者仍未做。
 
 ### 六、后续分工（本轮定下的口径）
 
 - **正式线（main）**：只放 bug 修复与小步默认值调整，PATCH 号递增，用户在此继续修其他小 bug。
 - **测试线（revamp）**：佳能、索尼联机与后续大功能都在这里，攒够再一次性折回正式线。
+
+### 七、发布结果（2026-12-04 00:13 北京，已完成）
+
+用户提供了细粒度 PAT（账号 `lzfon`，对本仓 `push=true`、`admin=true`），本轮把 1.2.1 正式上线。
+
+- **推送**：main 快进 `9749707..f9e19ac`（两个提交：`ed6e863` 台账补 R58 文档、`f9e19ac` 1.2.1 剥离轮），非强推；
+  注解 tag `v1.2.1` 新建并指向 `f9e19ac`。推后**匿名**读 `/repos/lzfon/SpeklabCam/commits/main` 复核 = `f9e19ac`，
+  `raw/refs/tags/v1.2.1/app/build.gradle.kts` 回读 = versionCode 1010 / versionName 1.2.1。
+- **Release**：id **468008486**，标题「SpekLab相机 1.2.1（SpeklabCam）」，`draft=false`、`prerelease=false`、
+  `target_commitish=main`，`published_at 2026-12-03T16:13:47Z`（北京 12-04 00:13:47）。正文取
+  `docs/release-notes-v1.2.1.md` 原文 83 行（含上游署名与 GPL / CC BY-SA 声明），未另写。
+  地址 <https://github.com/lzfon/SpeklabCam/releases/tag/v1.2.1>；`releases/latest` 已由 v1.2.0 切到 **v1.2.1**。
+- **三个附件**（沿用 1.2.0 的命名与 content-type）：
+  `speklabcam-1.2.1-arm64-release-signed.apk` id 827962789 / 53,152,102 B / `application/vnd.android.package-archive`；
+  `speklabcam-recipes.json` id 827962677 / 31,580 B；`speklabcam-recipes-guide-zh.md` id 827962572 / 19,323 B。
+- **上传踩坑**：REST 建 release 返回的 `upload_url` 带 `{?name,label}` 模板，直接拼 `?name=` 会变成非法 URL，
+  服务端报 `400 Multipart form data required`（三次都栽在这）。把模板段 `-replace '\{[^}]*\}','' 剥掉后一次过。
+- **配方口径（重点自证）**：上传的是 HEAD 提交版（git blob `a641ce0ca8d5c7982d0d89b7c2d236a866379eb7`）。
+  三方逐字节对齐：main 提交版 = `C:\dev\rel\speklabcam-recipes.json` = GitHub 上 v1.2.0 的旧附件，
+  SHA-256 同为 `891a7de4b5ad9e4de590bfda9917efd9ebdaf3b30f99f210d7d585ab4b198151`——印证本版「配方未改」不是嘴上说的。
+  你工作区那份 47,891 B（blob `6bf68f3b…`，比 HEAD 多 520 行，装的是 GR3 与蓝凤凰实验配方）**既没提交也没上传**，
+  仍留在工作区等你自己定。另外提醒：`git show HEAD:path | Out-File` 会把 LF 与编码改掉（导出 30,534 B ≠ 31,580 B），
+  比对字节要用 `git hash-object` 或 `cmd` 重定向，别用 PowerShell 文本管道。
+- **端到端字节校验**：GitHub 回的 `digest` 与本地 `Get-FileHash` 三份全对；随后**不带任何凭据**从
+  `github.com/lzfon/SpeklabCam/releases/download/v1.2.1/` 重下三份（APK 53,152,102 B 用时 5s），
+  逐个 SHA-256 与 `C:\dev\rel\` 源文件完全一致：APK `6080760b…d14b`、配方 `891a7de4…8151`、指南 `b9fc8ed1…970e`。
+- **未混入大功能（已核对）**：远端 `main` 上 `SonyPtpIpClient.kt` 等索尼、佳能联机路径 404；
+  测试线 `C:\dev\speklabcam-revamp` 仍在 `192efdb`（1.3.4 / 1009），分支与装机包都没被这次发布带动。
+- **凭据处理**：token 只存在于单条命令的内存变量里，推送用一次性 URL，未写进 `.gitconfig`、仓库 remote、
+  任何仓库文件，命令回显统一 `-replace` 脱敏成 `***TOKEN***`。**用完请立刻到 GitHub 撤销该 PAT。**
+- **仍未做（如实）**：VirusTotal 复检（发布说明按「尚未上传」表述，未在本轮改动）；
+  新导入照片「默认关闭」的正面实测；`dots` / `data` 两种样式在无片边路径的字形对齐；
+  正式包连 Z50 的取景 / 回传 / 相机图库懒加载实测（本轮只做到覆盖安装、启动与无片边日期印字取证）。
+- **本次发布后 main 与 tag 的关系**：这条发布记录本身是一个新的文档提交，在 `v1.2.1` **之后**，
+  与 1.2.0 轮次同样处理（tag 永远指在构建提交上，文档追记不进 tag）。

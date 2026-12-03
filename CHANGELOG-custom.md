@@ -485,4 +485,11 @@ PATCH 版，只动「日期后背」一处功能。改动全部落在 App 侧 Ko
   签名证书 SHA-256 `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`（与前五版同一把），
   badging `com.spektralabcam.android 1010 1.2.1 minSdk 26 targetSdk 36 arm64-v8a`。
   逐条用户向说明见 `docs/release-notes-v1.2.1.md`。
-- 尚未做：VirusTotal 复检；本版**未推送 GitHub**（本机无写凭据，需一次性 PAT）。
+- **已发布（2026-12-04 00:13 北京）**：main 快进 `9749707..f9e19ac`，注解 tag `v1.2.1` 上线。
+  Release **id 468008486**「SpekLab相机 1.2.1（SpeklabCam）」，`draft=false`、`prerelease=false`、`target_commitish=main`，
+  `published_at 2026-12-03T16:13:47Z`，地址 <https://github.com/lzfon/SpeklabCam/releases/tag/v1.2.1>，`releases/latest` 已指向本版。
+  三项附件沿用 1.2.0 的命名与类型：APK 53,152,102 B、`speklabcam-recipes.json` 31,580 B、`speklabcam-recipes-guide-zh.md` 19,323 B。
+  其中配方经三方逐字节比对（main 提交版 = 本地发布副本 = 线上 v1.2.0 旧附件，SHA-256 `891a7de4…`），坐实「配方未改」；
+  工作区那份含 GR3 / 蓝凤凰实验配方的 47,891 B 版本**未提交也未上传**。
+  零凭据重下三份附件逐个算 SHA-256，全部与本地源文件一致；过程与遗留明细见台账 R61 第七节。
+- 尚未做：VirusTotal 复检。
