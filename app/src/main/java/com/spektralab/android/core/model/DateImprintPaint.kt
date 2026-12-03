@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import kotlin.math.ceil
 import kotlin.math.max
@@ -153,14 +154,192 @@ internal object DateImprintPaint {
     }
 
     private fun textPaint(size: Float, style: String, color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = if (style == "lcd") Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else Typeface.MONOSPACE
+        typeface = Typeface.MONOSPACE
         textSize = size
         this.color = color
         letterSpacing = if (style == "lcd") 0.04f else 0.02f
     }
 
+    // ── 七段液晶 ─────────────────────────────────────────────────────────────
+    // 液晶样式以前只是「等宽 + 加粗」，那不是七段。开了片边时日期由引擎印（真七段），
+    // 没片边或全景画幅时由这里印，两边必须同一个字形，否则开关片边会顺带换个字体。
+    // 所以这里按段码自己拼字形，不依赖任何字体文件。
+
+    /** 段位：bit0=a(上) 1=b(右上) 2=c(右下) 3=d(下) 4=e(左下) 5=f(左上) 6=g(中)。 */
+    private const val SEG_BLANK = 0
+    private const val SEG_FALLBACK = -1   // 段码拼不出这个字符，退回等宽
+    private const val SEG_APOS = -2       // '  后背里的年份撇号
+    private const val SEG_DOT = -3        // .
+    private const val SEG_SLASH = -4      // /
+
+    private fun segmentsOf(raw: Char): Int = when (raw) {
+        ' ' -> SEG_BLANK
+        '\'' -> SEG_APOS
+        '.' -> SEG_DOT
+        '/' -> SEG_SLASH
+        '-' -> 0b1000000
+        '=' -> 0b1001000
+        '0' -> 0b0111111
+        '1' -> 0b0000110
+        '2' -> 0b1011011
+        '3' -> 0b1001111
+        '4' -> 0b1100110
+        '5' -> 0b1101101
+        '6' -> 0b1111101
+        '7' -> 0b0000111
+        '8' -> 0b1111111
+        '9' -> 0b1101111
+        else -> when (raw.uppercaseChar()) {
+            'A' -> 0b1110111
+            'B', 'b' -> 0b1111100
+            'C', 'c' -> 0b0111001
+            'D', 'd' -> 0b1011110
+            'E', 'e' -> 0b1111001
+            'F', 'f' -> 0b1110001
+            'H', 'h' -> 0b1110110
+            'I', 'i' -> 0b0000110
+            'J', 'j' -> 0b0011110
+            'L', 'l' -> 0b0111000
+            'O', 'o' -> 0b0111111
+            'P', 'p' -> 0b1110011
+            'Q', 'q' -> 0b1100111
+            'R', 'r' -> 0b1001000
+            'S', 's' -> 0b1101101
+            'T', 't' -> 0b1111000
+            'U', 'u' -> 0b0111110
+            'Y', 'y' -> 0b1101110
+            'Z', 'z' -> 0b1011011
+            else -> SEG_FALLBACK
+        }
+    }
+
+    /** 一段水平条：两端 45° 切角，中间留缝，才像真的液晶段而不是一根线。 */
+    private fun hBar(path: Path, cx0: Float, cx1: Float, cy: Float, thick: Float, bevel: Float) {
+        val half = thick / 2f
+        path.moveTo(cx0, cy)
+        path.lineTo(cx0 + bevel, cy - half)
+        path.lineTo(cx1 - bevel, cy - half)
+        path.lineTo(cx1, cy)
+        path.lineTo(cx1 - bevel, cy + half)
+        path.lineTo(cx0 + bevel, cy + half)
+        path.close()
+    }
+
+    /** 一段垂直条。 */
+    private fun vBar(path: Path, cy0: Float, cy1: Float, cx: Float, thick: Float, bevel: Float) {
+        val half = thick / 2f
+        path.moveTo(cx, cy0)
+        path.lineTo(cx + half, cy0 + bevel)
+        path.lineTo(cx + half, cy1 - bevel)
+        path.lineTo(cx, cy1)
+        path.lineTo(cx - half, cy1 - bevel)
+        path.lineTo(cx - half, cy0 + bevel)
+        path.close()
+    }
+
+    /** 一个字符的点亮段拼成一个 Path；段码为 0（空格）返回 null。 */
+    private fun glyphPath(bits: Int, left: Float, top: Float, w: Float, h: Float, thick: Float, gap: Float): Path? {
+        if (bits == SEG_BLANK) return null
+        val bevel = thick * 0.5f
+        val path = Path()
+        val xL = left + thick * 0.5f
+        val xR = left + w - thick * 0.5f
+        val yT = top + thick * 0.5f
+        val yM = top + h * 0.5f
+        val yB = top + h - thick * 0.5f
+        // bevel 是段自身两端的斜角，不能再从长度里扣一遍，扣两遍段会被削成小菱形。
+        val inset = gap
+        if (bits and 0b0000001 != 0) hBar(path, xL + inset, xR - inset, yT, thick, bevel)
+        if (bits and 0b01000000 != 0) hBar(path, xL + inset, xR - inset, yM, thick, bevel)
+        if (bits and 0b00001000 != 0) hBar(path, xL + inset, xR - inset, yB, thick, bevel)
+        if (bits and 0b0000010 != 0) vBar(path, yT + inset, yM - inset, xR, thick, bevel)
+        if (bits and 0b0000100 != 0) vBar(path, yM + inset, yB - inset, xR, thick, bevel)
+        // 左列：bit5=f 在上、bit4=e 在下（段位按标准 gfedcba 排，接反会把 2 画成带左上竖的字）。
+        if (bits and 0b0010000 != 0) vBar(path, yM + inset, yB - inset, xL, thick, bevel)
+        if (bits and 0b0100000 != 0) vBar(path, yT + inset, yM - inset, xL, thick, bevel)
+        return path
+    }
+
+    /** 斜条（撇号与斜杠都用它）：一个平行四边形，方向 slant 决定往哪边倒。 */
+    private fun slantBar(
+        path: Path, x: Float, y: Float, dx: Float, dy: Float, width: Float, rise: Boolean
+    ): Path {
+        val topX = if (rise) x + dx else x
+        val bottomX = if (rise) x else x + dx
+        path.moveTo(topX, y)
+        path.lineTo(topX + width, y)
+        path.lineTo(bottomX + width, y + dy)
+        path.lineTo(bottomX, y + dy)
+        path.close()
+        return path
+    }
+
+    /** 七段液晶：按段码自己拼字形，只在字够大时才补一点橙色辉光。 */
+    private fun renderLcd(text: String, size: Float, color: Int): Bitmap {
+        val thick = size * 0.135f            // 段厚
+        val charW = size * 0.56f             // 字符宽（液晶数字瘦高）
+        val advance = charW + size * 0.30f   // 字距
+        val gap = thick * 0.30f              // 段间缝
+        val pad = ceil(size * 0.15f)
+        val outW = ceil(text.length * advance + pad * 2).toInt().coerceIn(1, 4096)
+        val outH = ceil(size * 1.30f).toInt().coerceIn(1, 2048)   // 与字体版行高一致，切角落位置不跳
+        val top = (outH - size) / 2f
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        val shapes = ArrayList<Path>(text.length)
+        val inks = ArrayList<Pair<String, Float>>(text.length)   // 段码画不出来的字符
+        var left = pad
+        for (ch in text) {
+            val bits = segmentsOf(ch)
+            when {
+                bits >= SEG_BLANK -> glyphPath(bits, left, top, charW, size, thick, gap)?.let { shapes += it }
+                bits == SEG_APOS -> shapes += slantBar(
+                    Path(), left + charW * 0.52f, top + size * 0.02f,
+                    thick * 1.15f, size * 0.30f, thick * 0.72f, rise = false
+                )
+                bits == SEG_DOT -> shapes += slantBar(
+                    Path(), left + charW * 0.62f, top + size * 0.84f,
+                    0f, thick * 1.1f, thick * 1.1f, rise = false
+                )
+                bits == SEG_SLASH -> shapes += slantBar(
+                    Path(), left + charW * 0.14f, top, charW * 0.72f, size, thick * 0.72f, rise = true
+                )
+                else -> inks += ch.toString() to left
+            }
+            left += advance
+        }
+
+        val ink = Color.argb(
+            (Color.alpha(color) * 0.24f).toInt().coerceAtLeast(8), ARGB_R, ARGB_G, ARGB_B
+        )
+        val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = ink
+            // 字小的时候辉光会把段缝填死，只剩大字号才加。
+            if (size >= 26f) {
+                maskFilter = android.graphics.BlurMaskFilter(
+                    size * 0.05f, android.graphics.BlurMaskFilter.Blur.NORMAL
+                )
+            }
+        }
+        val solid = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+        shapes.forEach { canvas.drawPath(it, glow) }
+        shapes.forEach { canvas.drawPath(it, solid) }
+
+        if (inks.isNotEmpty()) {
+            val fallback = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.MONOSPACE
+                textSize = size * 0.86f
+                this.color = color
+            }
+            inks.forEach { (glyph, x) -> canvas.drawText(glyph, x, top + size * 0.92f, fallback) }
+        }
+        return out
+    }
+
     /** 点阵样式：小字号栅格化后再按点距铺圆点，得到老式后背的点阵观感。 */
     private fun render(text: String, size: Float, params: EditorParams, color: Int): Bitmap {
+        if (params.dateImprintStyle == "lcd") return renderLcd(text, size, color)
         if (params.dateImprintStyle != "dots") {
             val paint = textPaint(size, params.dateImprintStyle, color)
             val w = ceil(paint.measureText(text)).toInt().coerceIn(1, 4096)

@@ -230,7 +230,7 @@ class SonyPtpIpClient(
      * 就吃这种空/短数据段，相位本身不能省。
      */
     @Synchronized
-    fun request(
+    internal fun request(
         opcode: Int,
         params: IntArray = IntArray(0),
         outgoing: ByteArray? = null,
