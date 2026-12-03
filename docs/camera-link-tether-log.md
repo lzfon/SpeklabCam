@@ -1706,3 +1706,38 @@ Compose 的 `BackHandler` 是**后组合的（子级）覆盖先组合的（父�
 `CHANGELOG-custom.md`、本台账。**没有 `git add -A`**；测试线工作区本轮除这六个文件外无其他改动。
 不推 GitHub（测试线 origin 指向本地发布库目录，正式仓库只收 main）。
 正式线 `C:\dev\speklabcam` 与 tag `v1.2.1`、GitHub 发布结果一律未动。
+
+### 七、装机补记与我自己的两处误判（同日 00:44 之后）
+
+手机后来上线了，但不是原来那个地址：`192.168.31.131:5555` 仍然超时（ping 也不通），
+`adb devices` 却直接列出了 mDNS 传输名 `adb-3B161K00ZXU00000-x3ABUd._adb-tls-connect._tcp` 且状态是 `device`，
+用它就能下命令。所以这台机的可用通道是 **mDNS 传输名**，不是固定 IP:5555——和之前记的口径正好反过来，
+以后先试 `adb devices` 列出来的名字，别再死磕 131。
+
+- **装机**：`install -r -g` 成功，`versionCode=1011 / versionName=1.3.5`，`lastUpdateTime 2026-12-04 00:44:19`，
+  `firstInstallTime` 仍是 2026-12-02 20:45:54（覆盖升级，数据没动）；正式线包 `1010 / 1.2.1` 不受影响。
+- **三列已真机取证**（`uiautomator dump` 节点几何，比肉眼看截图硬）：可见 19 格，格宽一律 **320 物理像素**，
+  左边缘只有 **42 / 380 / 718** 三个值，列间缝 18px（= 6dp，密度 3.0），最右 1038；
+  高度按原片比例错落（横构图 214px、方图 320px、竖构图更高），证实只改列数没碰间距与错落。
+  截图裁片存档 `C:\dev\tmp\r62_cols.png`（顶部 1080x720 裁切）。
+
+两处误判，都是**我这边的取证手段不可靠**，不是功能问题：
+
+1. **`input swipe x y x y 1000` 在这台 ColorOS 上等于单击**。第一次用它做「长按」，结果 App 进了编辑页
+   （dump 里出现「调参 · 片边」「暗房 / 导出」），我再按返回，看到的是「编辑页返回首页」——
+   我却把它读成「返回没取消勾选」。零位移 swipe 没有被识别成 long press，这条别再当长按用。
+2. **`motionevent DOWN` 与 `UP` 拆成两条命令**确实触发了长按（dump 抓到「已选1张，点击取消」，
+   位置 x[380-701] y[1810-1863]，即悬浮那行），但紧接着 `topResumedActivity` 变成 `com.android.launcher/.Launcher`，
+   我据此以为「返回把 App 退到桌面」。实际去查：进程还活着（`ps -A` 有 `com.spektralabcam.revamp` pid 22674，状态 S），
+   `logcat` 无 `FATAL EXCEPTION` / 无 ANR / 无 `has died`，dropbox 也没有本包崩溃记录——**没崩**。
+   前台换人是因为那几十秒里你正在手机上手动试返回键，人和自动化在抢同一台设备。
+   教训：**取证期间前台包名会因用户手动操作而漂移，不能单独拿来判功能，必须与「有没有崩溃记录」一起看。**
+
+- **结论以用户实测为准**：「勾选态按返回键 / 手势返回先取消选择」由你在机上手动试过确认可用，
+  本节上一稿写的「未验」「可能退到桌面」据此更正；代码侧的让位条件（抽屉、参数说明覆盖层、两张 BottomSheet）
+  仍是静态推算，没有逐项构造场景验证过。
+- 顺手发现的一个旧缺陷（仍未改，等你定）：首页打开「参数说明」覆盖层时没有任何 `BackHandler` 接管，
+  `HomeShell` 只在抽屉开着时接管、`TheiaRoot` 只在非首页接管，所以那时候按返回会直接退出 App。
+  编辑页有这条处理（`EditorScreen.kt:121` 把 `paramHelpVisible` 算进 `enabled`），首页漏了。
+  要补就是在首页那个 `BackHandler` 里加一级 `if (helpVisible) helpVisible = false else picked = emptySet()`，
+  `enabled` 放宽成 `picked.isNotEmpty() || helpVisible`。
