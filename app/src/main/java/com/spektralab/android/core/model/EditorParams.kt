@@ -165,7 +165,7 @@ class EditorParams {
     var overscanFog by mutableFloatStateOf(1f)          // 0..4 边缘雾化
     var overscanLeaks by mutableFloatStateOf(0f)        // 0..4 漏光
     var overscanFNumber by mutableFloatStateOf(0f)      // 0=未知（按 f/5.6），门边光晕
-    var dateImprintActive by mutableStateOf(true)       // 日期后背（默认开）
+    var dateImprintActive by mutableStateOf(false)      // 日期后背（默认关，开了才印）
     var dateImprintText by mutableStateOf("")           // 空 = 自动当前日期
     var dateImprintStyle by mutableStateOf("lcd")       // lcd 七段 / dots 点阵 / data 拍摄数据
     var dateImprintPlacement by mutableStateOf("frame") // frame / rebate
@@ -575,7 +575,7 @@ class EditorParams {
             p.overscanFog = json.optDouble("overscan_fog", 1.0).toFloat()
             p.overscanLeaks = json.optDouble("overscan_leaks", 0.0).toFloat()
             p.overscanFNumber = json.optDouble("overscan_f_number", 0.0).toFloat()
-            p.dateImprintActive = json.optBoolean("date_imprint_active", true)
+            p.dateImprintActive = json.optBoolean("date_imprint_active", false)
             p.dateImprintText = json.optString("date_imprint_text", "")
             p.dateImprintStyle = json.optString("date_imprint_style", "lcd")
             p.dateImprintPlacement = json.optString("date_imprint_placement", "frame")
