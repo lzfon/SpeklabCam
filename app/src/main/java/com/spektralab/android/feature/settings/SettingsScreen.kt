@@ -159,8 +159,8 @@ internal fun SettingsBody(controller: SettingsController,
         Section("首页")
         Choice("首页显示", listOf(HOME_PREVIEW_MODE to "预览框 · 当前照片", HOME_GRID_MODE to "宫格 · 图库照片"),
             UiPrefs.homeViewMode, true) { UiPrefs.updateHomeViewMode(it) }
-        Text("预览框显示上次打开的照片，点一下继续显影；宫格把图库里的照片两列平铺，只放缩略图，" +
-            "不带星级 / 色标 / 相册分组，可以一直往下滑。",
+        Text("预览框显示上次打开的照片，点一下继续显影；宫格把图库里的照片三列平铺，只放缩略图，" +
+            "不带星级 / 色标 / 相册分组，可以一直往下滑。长按勾选后，返回键或手势返回先取消勾选。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         Section("预览")

@@ -33,7 +33,7 @@ object UiPrefs {
     var workbenchHideSeconds by mutableStateOf(3)
         private set
 
-    /** 首页预览区显示方式：preview = 当前照片预览框（默认）；grid = 图库照片两列宫格。 */
+    /** 首页预览区显示方式：preview = 当前照片预览框（默认）；grid = 图库照片三列宫格。 */
     var homeViewMode by mutableStateOf(HOME_PREVIEW)
         private set
 

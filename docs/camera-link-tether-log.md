@@ -1636,3 +1636,73 @@ C 档只有 USB 与 Wi-Fi 两条真通道（CCAPI 不区分机身热点还是局
 3. 装机过程中我误触了这台机的两个日期后背参数（`大小` 变成 0.94、`曝光` 变成 +4.9），
    不确定是你自设还是我拖的，**没有代你改回**——要恢复请按需要手动拖回。
 4. 索尼真机仍未接过，r59 那批未决项不变。
+
+## R62（2026-12-04）首页宫格三列 + 勾选态返回取消选择（测试线 1.3.5 / 1011）
+
+### 一、需求
+
+用户点名两条，都只动测试线（`com.spektralabcam.revamp`），不碰刚发布出去的 1.2.1：
+
+1. 首页宫格（瀑布流）从两列改成三列；
+2. 首页长按多选后，返回键或手势返回先取消选择，而不是直接退出首页。
+
+### 二、改动（4 个源文件 + 版本号）
+
+| 位置 | 改动 |
+|---|---|
+| `feature/home/HomeScreen.kt` L716 | `StaggeredGridCells.Fixed(2)` → `Fixed(3)`，仅此一个参数 |
+| `feature/home/HomeScreen.kt` L143-151 | 新增 `BackHandler`：`picked` 非空且当前没有抽屉 / 覆盖层 / 弹层时，返回先 `picked = emptySet()` |
+| `feature/home/HomeScreen.kt` L5 | 补 `import androidx.activity.compose.BackHandler` |
+| `feature/home/HomeScreen.kt` L113 / L678-679 | 版式注释「两列」→「三列」，并注明勾选态返回的语义 |
+| `feature/settings/SettingsScreen.kt` L162-164 | 设置里「首页显示」说明改三列，并补一句「返回键或手势返回先取消勾选」 |
+| `ui/components/UiPrefs.kt` L36 | 字段注释「两列宫格」→「三列宫格」 |
+| `app/build.gradle.kts` L34/L37 | `versionCode` 1009 → **1011**、`versionName` 1.3.4 → **1.3.5**，并写明 1010 已被正式线占用 |
+
+排版为什么不用改别的：每格是 `Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.45f, 2.4f))`，
+宽度由网格等分、高度由原片比例决定，所以列数一改错落自然成立；`horizontalArrangement = spacedBy(6.dp)`、
+`verticalItemSpacing = 6.dp`、`contentPadding = top 2 / bottom 74`（给右下悬浮按钮让位）全部保持不变。
+
+### 三、返回优先级的实测前推算（这轮的真正风险点）
+
+Compose 的 `BackHandler` 是**后组合的（子级）覆盖先组合的（父级）**，首页这条链上有四个处理者：
+
+1. `TheiaRoot.kt:193` `BackHandler(enabled = route != AppRoute.Home)`——在首页时它是关的，不冲突；
+2. `TheiaRoot.kt:320` `BackHandler(enabled = vm.busy || isExporting || isBatchExporting) { }`——空实现，
+   冲印 / 导出进行中直接吞掉返回，这条优先于勾选取消是对的（不能让返回打断导出）；
+3. `HomeShell.kt:57` `BackHandler(enabled = panel != PANEL_NONE)`——抽屉（图库 / 观片台）开着先收抽屉。
+   它是**父级**，会被我新加的子级处理者盖过去，所以我用 `activePanel == null` 把自己关掉：
+   抽屉开着时返回先收抽屉，不会在看不见的宫格里偷偷清勾选；
+4. 本轮新增的首页勾选处理者——只在宫格可见、有勾选时生效。
+
+另外两处显式让位：`smartVisible` / `recipesVisible` 是 `ModalBottomSheet`，它们内部自带返回处理，
+且组合位置在我之后，本来就能盖过我；`helpVisible`（参数说明）是整块覆盖层，我在 `enabled` 条件里
+把它排掉，避免返回先把勾选清了却把说明页留在屏幕上。
+
+### 四、发现的一处旧缺陷（本轮没顺手改，等你定）
+
+`ParamHelpScreen`（齿轮菜单里的「参数说明」）在**首页**打开时没有任何 `BackHandler`：
+`HomeShell` 在 `panel == NONE` 时不接管，`TheiaRoot` 只在非首页接管，于是这时候按返回会**直接退出 App**
+而不是关掉说明页。编辑页有这条处理（`EditorScreen.kt:121` 把 `paramHelpVisible` 算进 `enabled`），
+首页漏了。要补就在同一个 `BackHandler` 里加一级：`if (helpVisible) helpVisible = false else picked = emptySet()`，
+并把 `enabled` 条件放宽成 `picked.isNotEmpty() || helpVisible`。你说改我就改。
+
+### 五、验证到哪一步（不粉饰）
+
+- 已做：`compileReleaseKotlin` 通过，`BUILD SUCCESSFUL in 1m48s`；产物
+  `C:\dev\rel\speklabcam-revamp-1.3.5-arm64-release-signed.apk`，53,533,609 B，
+  SHA-256 `DA2AA7BD09E2CCDA6E9962C301B881FCECEC16FB9B79C91BAA8C0346827F7FEB`；
+  `aapt2 dump badging` = `com.spektralabcam.revamp 1011 1.3.5 minSdk 26 targetSdk 36 arm64-v8a`，
+  label `SpeklabCam`；`apksigner verify` v2+v3 通过，证书仍是 `a11fc44c…3cc34b`（与前五版同一把）。
+- **未做**：装机与两项取证。手机现在不可达——`adb connect 192.168.31.131:5555` 超时，
+  ping 131 不通，把 192.168.31.0/24 全段扫一遍 5555 端口也没有任何设备应答，
+  `adb mdns services` 空。所以「三列的实际观感」和「返回真的能取消勾选而不退桌面」**都没在真机上验证**，
+  本条只到静态推算 + 编译通过。
+- 待装机后要看的三点：三列下竖幅照片是否显得过窄（`aspectRatio` 下限 0.45 会把它截到 0.45，
+  可能出现上下留白）、六条一屏时悬浮胶囊是否压到第三列格子、长按进入勾选后返回是否只清勾选。
+
+### 六、提交
+
+逐文件 add：`HomeScreen.kt`、`SettingsScreen.kt`、`UiPrefs.kt`、`app/build.gradle.kts`、
+`CHANGELOG-custom.md`、本台账。**没有 `git add -A`**；测试线工作区本轮除这六个文件外无其他改动。
+不推 GitHub（测试线 origin 指向本地发布库目录，正式仓库只收 main）。
+正式线 `C:\dev\speklabcam` 与 tag `v1.2.1`、GitHub 发布结果一律未动。

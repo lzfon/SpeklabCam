@@ -2,6 +2,7 @@ package com.spektralab.android.feature.home
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -109,7 +110,7 @@ import com.spektralab.android.ui.theme.TheiaShapes
  *  - 顶栏只剩标题 + 齿轮（中断的任务 / 设置 / 关于 / 参数说明，与编辑页齿轮同一层级）；副标题栏已删。
  *  - 中间一整块显示区，从顶栏下面一直铺到底栏上边缘，两种形式（齿轮设置「首页」那一节切换）：
  *    当前照片的预览框（照片只在上半部分居中显示，参数条压在预览框下部、悬浮按钮正上方，
- *    30% 黑底白字），或图库照片的两列瀑布流。
+ *    30% 黑底白字），或图库照片的三列瀑布流。
  *  - 瀑布流长按勾选；勾选后底栏三格缓慢换成两格「上次工作台 / 加入工作台」。
  *  - 右下悬浮一列（左边缘对齐）：已选数量、智能配方（带所选配方全名与状态）、导入 / 拍摄胶囊，半透明主题绿底白字，按下谁谁翻成白底绿字。
  *
@@ -139,6 +140,15 @@ internal fun HomeScreen(
     var picked by rememberSaveable { mutableStateOf(setOf<String>()) }
     // 预览框形式里没有勾选入口，切换显示形式时把勾选丢掉，免得底栏停在两格「幽灵勾选」态。
     LaunchedEffect(UiPrefs.homeShowLibraryGrid) { picked = emptySet() }
+    // 勾选态下按返回键或手势返回，先取消勾选，不退出首页；与点「已选 N 张」那行是同一个出口。
+    // 三种情况不抢返回：左右抽屉面板开着（该先收面板）、参数说明页开着（它是整块覆盖层，
+    // 返回应该先关它）、智能配方与配方两张弹层开着（ModalBottomSheet 自己管返回）。
+    BackHandler(
+        enabled = picked.isNotEmpty() && activePanel == null &&
+            !helpVisible && !smartVisible && !recipesVisible
+    ) {
+        picked = emptySet()
+    }
     val preview = vm.rendered ?: vm.sourceBitmap
     val busy = vm.busy || vm.isExporting || vm.isBatchExporting
 
@@ -665,8 +675,8 @@ private fun HomeSessionPane(
 }
 
 /**
- * 瀑布流形式：图库照片两列错落铺开（每格保持原片比例，参照 Lightroom），只显示缩略图本身。
- * 单击进编辑页，长按进入勾选。
+ * 瀑布流形式：图库照片三列错落铺开（每格保持原片比例，参照 Lightroom），只显示缩略图本身。
+ * 单击进编辑页，长按进入勾选；勾选态下返回键与手势返回先清空勾选。
  */
 @Composable
 private fun HomeLibraryWaterfall(
@@ -703,7 +713,7 @@ private fun HomeLibraryWaterfall(
     }
 
     LazyVerticalStaggeredGrid(
-        columns = StaggeredGridCells.Fixed(2),
+        columns = StaggeredGridCells.Fixed(3),
         modifier = Modifier.fillMaxSize(),
         state = state,
         contentPadding = PaddingValues(top = 2.dp, bottom = 74.dp),
