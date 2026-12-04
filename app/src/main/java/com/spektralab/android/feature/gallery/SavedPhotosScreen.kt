@@ -74,7 +74,8 @@ private const val GALLERY_GRID_COLUMNS = 3
 
 /**
  * 图库页。两种显示形式，顶栏那个按钮切换，选完记住：
- *  - 列表（默认）：一行一张，名字、「继续显影」、星级/色标就地编辑、右侧「⋮」五项菜单；
+ *  - 列表（默认）：一行一张，缩略图 + 星级/色标/相册就地编辑 + 右侧「⋮」五项菜单；
+ *    照片名只在勾选（多选）态出现，浏览态不显示（走 contentDescription 朗读）；
  *  - 三列宫格：只有画面本身，不摆打星打色那组控件（164dp 宽的两行控件塞不进 107dp 的格子），
  *    单击进工作台、长按进勾选，底栏与列表完全一致。
  * 两种形式共用的部分一件没分家：筛选条、计数、多选吸顶行、底栏 PhotoSelectionBar、
@@ -261,26 +262,24 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                                 // 上下各 6dp：行高由右侧那三行控件决定（86dp），不再被文字撑高。
                                 .padding(vertical = if (selection.active) 8.dp else 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(if (selection.active) 8.dp else 12.dp)) {
+                                // 多选态名字列自带 weight(1f)，间距照旧 8dp；浏览态没有任何占位控件，
+                                // 靠 SpaceBetween 把「缩略图靠左、星级/色标/相册靠右」撑出来。
+                                horizontalArrangement = if (selection.active) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween) {
                                 if (selection.active) Checkbox(checked = photo.assetId in selection.selected, onCheckedChange = null,
                                     modifier = Modifier.size(48.dp))
                                 GalleryThumb(controller, photo, verified = photo.sourceSha256 != null)
                                 if (selection.active) {
-                                    // 多选态右边没有打星打色那一列，名字和只读星色都有地方摆。
+                                    // 只有勾选态才摆照片名 + 只读星色：这时候右侧没有打星打色那一列，地方是空的。
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(photo.name, style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         PhotoMarks(photo.rating, photo.label)
                                     }
-                                } else {
-                                    // 浏览态不摆名字/「继续显影」/只读星色：360dp 宽的机器上
-                                    // 「缩略图 92 + 间距 + 打星打色 164 + ⋮ 48」已经把 320dp 占满，
-                                    // 那个 weight(1f) 的文字列被挤成 0 宽，照片名一字一行竖排，
-                                    // 整行高度从 86dp 撑到 145dp——就是「图片显示框过高」的根因。
-                                    // 名字继续走 contentDescription，原片校验标在缩略图角上。
-                                    Spacer(Modifier.weight(1f))
                                 }
-                                // 星级 / 色标 / 我的相册分行就地展示，点一下就能改。
+                                // 浏览态不摆名字、「继续显影」和只读星色，一行就是缩略图 + 可点的星级/色标/相册。
+                                // 原来那个文字列在 360dp 宽的机器上被挤成 0 宽、照片名一字一行竖排，
+                                // 行高从 86dp 撑到 145dp（434px），就是「图片显示框过高」的根因；
+                                // 名字改走 contentDescription，原片校验标贴在缩略图角上。
                                 if (!selection.active) InlineOrganizer(photo, controller, canAct)
                               }
                               if (!selection.active) GalleryRowMenu(photo, controller, enabled, canAct,

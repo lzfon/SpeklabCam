@@ -2177,3 +2177,25 @@ r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条�
 - 宫格空态「导入照片」真机点击仍未取证；androidTest 套件仍未真机跑（签名不一致）。
 - r63/r64 旧账未动：`大小 0.94`、`曝光 +4.9`、`dots`/`data` 两套印字实现、lcd 下 ISO 画成像「150」、
   正式线 `v1.2.1` 未推送未建 Release。
+
+### 七、同轮补充（你拍板后）：删掉浏览态的名字占位代码
+
+- 你在上一条消息里确认「图四那样不显示照片名就是我要的」，接着要求把占位的那些代码删掉。
+  核对下来 r65 之后**浏览态已经没有任何名字/「继续显影」/只读星色的渲染**，唯一的残留就是
+  那行 `Spacer(Modifier.weight(1f))`——纯占位，用来把星级/色标/相册顶到右边。
+- 改法（`SavedPhotosScreen.kt` 列表行）：
+  - 删掉 `else { Spacer(Modifier.weight(1f)) }` 分支，名字列只在 `selection.active` 时渲染；
+  - 内层 Row 的 `horizontalArrangement` 改成 `if (selection.active) spacedBy(8.dp) else SpaceBetween`，
+    用两端对齐替掉占位控件。多选态里名字列自带 `weight(1f)`，会把多余空间吃掉，
+    `SpaceBetween` 与 `spacedBy` 在那一态等价，所以只在浏览态换算法。
+  - 全文件已无 `Spacer` 引用（layout 是通配导入，不用动 import）。
+- 等价性核对（360dp 宽机器，density3）：浏览态内层可用宽约 260dp
+  （320dp 容器 − ⋮ 48dp 及留白），子项 84（缩略图）+ 164（星色相册）= 248dp，
+  余量约 12dp，正好等于原来 `spacedBy(12.dp)` 的缝——两端对齐后缝就是这块余量，观感不变；
+  行高仍由右侧三行控件决定（86dp 内容 + 上下各 6dp padding）。
+- 文件头「列表（默认）」的说明同步改成实际口径：浏览态不显示照片名（走 `contentDescription`
+  朗读），只有勾选态显示名字 + 只读星色。
+- 版本沿用 `1.3.9 / 1015`（同一版补装一次，不占新版本号），新包 SHA-256
+  `0FF75C6FFEF1A916565EFB8A33C94BF5E1CCAF9F52289A0E4E5D37720329EC04`，`install -r` 成功。
+- 取证仍欠：装机后 `mCurrentFocus` 依旧是 `com.ss.android.ugc.aweme`（你在刷抖音），
+  本轮没抢屏幕。待发落后要验三件——行高仍 330px 且控件靠右、折叠不跨次保留、跟删收口后张数立刻变。
