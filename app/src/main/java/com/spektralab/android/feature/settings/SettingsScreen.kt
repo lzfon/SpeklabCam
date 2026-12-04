@@ -26,9 +26,10 @@ import com.spektralab.android.ui.components.ToggleRow
 import com.spektralab.android.ui.components.UiPrefs
 import kotlinx.coroutines.*
 
-// 首页显示方式的两个取值，与 UiPrefs.homeViewMode 对齐。
+// 首页显示方式的三个取值，与 UiPrefs.homeViewMode 对齐（"grid" 是老存档值，UiPrefs 里归一化成 grid3）。
 private const val HOME_PREVIEW_MODE = "preview"
-private const val HOME_GRID_MODE = "grid"
+private const val HOME_GRID_2_MODE = "grid2"
+private const val HOME_GRID_3_MODE = "grid3"
 
 /**
  * 全局设置（预览质量 / 界面与工作台 / 缓存预算 / 诊断）：持久化 + 立即生效缓存预算。
@@ -155,12 +156,17 @@ internal fun SettingsBody(controller: SettingsController,
         controller.message?.let { Text(it, color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.bodyMedium) }
 
-        // 首页显示方式放在最上面：齿轮设置的第一个选项位。
+        // 首页显示方式放在最上面：齿轮设置的第一个选项位。宫格分两列与三列两个档位。
         Section("首页")
-        Choice("首页显示", listOf(HOME_PREVIEW_MODE to "预览框 · 当前照片", HOME_GRID_MODE to "宫格 · 图库照片"),
+        Choice("首页显示", listOf(
+            HOME_PREVIEW_MODE to "预览框 · 当前照片",
+            HOME_GRID_2_MODE to "宫格 · 图库照片 2 列",
+            HOME_GRID_3_MODE to "宫格 · 图库照片 3 列"),
             UiPrefs.homeViewMode, true) { UiPrefs.updateHomeViewMode(it) }
-        Text("预览框显示上次打开的照片，点一下继续显影；宫格把图库里的照片三列平铺，只放缩略图，" +
-            "不带星级 / 色标 / 相册分组，可以一直往下滑。长按勾选后，返回键或手势返回先取消勾选。",
+        Text("预览框显示上次打开的照片，点一下继续显影；宫格把图库里的照片平铺成瀑布流，只放缩略图，" +
+            "不带星级 / 色标 / 相册分组，可以一直往下滑。长按勾选后，返回键或手势返回先取消勾选；" +
+            "参数说明页开着时，返回先关参数说明页。宫格区净宽 996 物理像素：两列单格 489、三列单格 320，" +
+            "列缝 6dp。效果图缩略图长边 512，两列下几乎一比一显示，三列下等比缩小，都不会更糊。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         Section("预览")

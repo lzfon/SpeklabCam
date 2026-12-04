@@ -1741,3 +1741,133 @@ Compose 的 `BackHandler` 是**后组合的（子级）覆盖先组合的（父�
   编辑页有这条处理（`EditorScreen.kt:121` 把 `paramHelpVisible` 算进 `enabled`），首页漏了。
   要补就是在首页那个 `BackHandler` 里加一级 `if (helpVisible) helpVisible = false else picked = emptySet()`，
   `enabled` 放宽成 `picked.isNotEmpty() || helpVisible`。
+
+## R63 · 首页显示三档化 + 参数说明页接管返回（2026-12-04，测试线 1.3.6 / 1012）
+
+四条指令的分工：① 参数说明页的返回处理——动手；② 「抽屉里的图库页是哪一页、改三列星标色标还放不放得下」——只答；
+③ 保留两列代码、把列数做进设置——动手（按你写的三档口径做成一个下拉的三个取值）；
+④ 缩略图「一次生成永久复用、参数变了才重建、随删除清理、不被系统清垃圾干掉」——先答现状与差距，等你点再动。
+
+### 一、代码落点（行号按提交后的实际文件）
+
+| 文件 | 位置 | 改了什么 |
+| --- | --- | --- |
+| `feature/home/HomeScreen.kt` | L147-152 | `BackHandler` 的 `enabled` 放宽成 `(picked.isNotEmpty() || helpVisible) && activePanel == null && !smartVisible && !recipesVisible`；回调 `if (helpVisible) helpVisible = false else picked = emptySet()`——先关说明页，再清勾选 |
+| 同上 | L717 | `StaggeredGridCells.Fixed(3)` → `Fixed(UiPrefs.homeGridColumns)` |
+| 同上 | L113、L679 | 两处版式注释里写死的「三列」改成「列数取 UiPrefs.homeGridColumns，2 或 3 列」 |
+| `ui/components/UiPrefs.kt` | L19-21 | 取值常量拆成 `HOME_GRID_LEGACY = "grid"` / `HOME_GRID_2` / `HOME_GRID_3` |
+| 同上 | L40、L44、L54 | `homeViewMode` 存三值；列数改为**派生只读** `homeGridColumns`（`grid2`→2，其余→3）；`homeShowLibraryGrid` 认两档宫格 |
+| 同上 | L95-99 | `normalizeHomeView()` 把老存档的 `"grid"` 归一成 `grid3`——升级后仍是三列，不会突然变两列 |
+| `feature/settings/SettingsScreen.kt` | L30-32、L160-167 | 「首页显示」由两项变三项：预览框 · 当前照片 / 宫格 · 图库照片 2 列 / 宫格 · 图库照片 3 列；说明文字补返回行为与实测像素口径 |
+| `data/cache/EffectThumbnailStore.kt` | L18 | 注释里「宫格单格约 531」改成实测「两列 489、三列 320」 |
+| `app/build.gradle.kts` | L34-38 | 1011 → **1012**、1.3.5 → **1.3.6**，注释记清 1010 正式线 / 1011 r62 / 1012 r63，下一版正式线取 1013 |
+
+中途我先做过「首页显示 + 独立宫格列数」两行的版本，也在机上验过两列三列来回切；
+读完你原话「设置-首页显示-预览框·当前照片、宫格·图库照片 2 列、宫格图库·照片 3 列」后按字面重构成
+一个下拉三档，并删掉多余的 `KEY_HOME_GRID_COLUMNS` 持久化键——列数从显示方式派生，
+免得出现「预览框 + 两列」这种没意义又互相矛盾的组合。下面全部取证都在重构后的终包上重跑过。
+
+### 二、构建与装机
+
+- 终包 `C:\dev\rel\speklabcam-revamp-1.3.6-arm64-release-signed.apk`：53,533,617 B，
+  SHA-256 `E95D352FCC1614A84BAA5F4547BA92BBD74E1D90E700E62B8644441E75F52F83`，
+  `aapt2 dump badging` = `com.spektralabcam.revamp 1012 1.3.6 minSdk 26 targetSdk 36 arm64-v8a`，label `SpeklabCam`，
+  证书仍是 `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`；
+- 中间两包 `B7BA2FB1…`（1012 首版，写死三列改偏好版）与 `C2F9B81F…`（两行开关版）已被覆盖，不再有效；
+- 装机通道 mDNS 传输名 `adb-3B161K00ZXU00000-x3ABUd._adb-tls-connect._tcp`，`install -r -g` Success，
+  `dumpsys package` 回读 1012 / 1.3.6；
+- 过程记录：中途手机两次进 Dozing + 锁屏（`mWakefulness=Dozing`、`isKeyguardShowing=true`、
+  `mDreamingLockscreen=true`），`wm dismiss-keyguard` 无效，`input keyevent 224` + `am start -n …/MainActivity` 才拉回前台；
+  另外 `exec-out screencap -p > 文件` 这种 PowerShell 重定向会把 PNG 首字节 `89` 写成 `EF BF BD`（文件已废），
+  改回 `screencap -p /sdcard/…` + `adb pull` 才是合法 PNG，两条都记下来别再踩。
+
+### 三、取证（节点几何与文本，全部终包）
+
+| 档位 | 可见格 | 左边缘 | 格宽 | 右边缘 | 列缝 |
+| --- | --- | --- | --- | --- | --- |
+| 三列（默认；老值 `grid` 升级后） | 18 | 42 / 380 / 718 | 320 | 362 / 700 / 1038 | 18px = 6dp |
+| 两列（设置切档后） | 7 | 42 / 549 | 489 | 531 / 1038 | 18px = 6dp |
+
+- 宫格区净宽 996 物理像素（左右各内缩 42），两列 (996−18)/2 = 489、三列 (996−2×18)/3 = 320，实测与算式一致；
+- 设置页实读：「首页显示」当前值显示「宫格 · 图库照片 3 列」；展开下拉三项
+  「预览框 · 当前照片」x[96-454] y[755-816]、「宫格 · 图库照片 2 列」y[899-960]、「宫格 · 图库照片 3 列」y[1043-1104]；
+- 持久化：切两列后 `am force-stop` 再冷启动仍是两列（42 / 549、格宽 489）；切回三列同理；
+- 返回链：长按第一格 → 出「已选1张，点击取消」x[380-701] y[1810-1863] → 齿轮 →「参数说明」→
+  标题「SpekLab 相机 · 参数说明」x[72-917] y[678-784] → **第一次返回**：说明页节点消失、勾选仍在、前台仍 revamp
+  → **第二次返回**：勾选清空、首页宫格 18 格复现。单独只开说明页按一次返回同样落回首页
+  （这条就是本轮新增的行为，改之前是一按就退出 App）；
+- 全程 `mCurrentFocus` 恒为 `com.spektralabcam.revamp/com.spektralab.android.MainActivity`，
+  `ps -A` 进程在（pid 29481，状态 S），logcat 无 `FATAL EXCEPTION` / 无 ANR；
+- 作废记录：有一轮跑到后半段前台被正式版 `com.spektralabcam.android` 拿走，那轮结论整轮丢弃，上表是重跑的干净一轮；
+- 截图：整屏 `C:\dev\tmp\r63z_two.png` / `r63z_three.png`（1080×2374），顶部 860px 裁片
+  `r63z_two_crop.png` / `r63z_three_crop.png`。
+
+### 四、问题 2 的回答：那页是 `SavedPhotosScreen`，它本来不是宫格
+
+你指的应该就是底栏中间「图库」进去的那页——能就地打星标与色标的就是它（`PhotoMarks` 展示 + `InlineOrganizer` 编辑，
+数据在 `photo_marks` 表：`rating 0..5`、`label none/red/yellow/green/blue/purple`）。
+**先给结论：这页跟首页宫格是两套版式，不是「把 2 列改成 3 列」的关系，而是「行式列表 vs 网格」的关系。**
+
+- `SavedPhotosScreen.kt` L181-253 是 `LazyColumn` 一行一张：多选框（只在多选态出现）+ 缩略图
+  （正常 92×76dp、多选态 72dp）+ 名字列（含 `PhotoMarks`）+ `InlineOrganizer` + 右侧「⋮」五项菜单
+  （移除 / 版本 / 整理 / 校验原片 / 重链原片）；
+- 编辑标记那组控件在 `PhotoLibraryOrganizationUi.kt`：`InlineOrganizer` 是 `Column(Modifier.width(164.dp))` 两行，
+  「星级」标签 34dp + 5 个 26dp 圆点（单击设值、双击清零），「色标」标签 34dp + 5 个色点；
+  而展示态的 `PhotoMarks` 只有 14dp 星 + 数字、8dp 色点 + 文字，很省地方；
+- 所以你那句「改成 3 列，星标和色标是不是无法放置」成立，而且不是尺寸微调能救的：
+  1080 宽（density 3、屏宽 360dp）下三列单格只有 107dp，**164dp 宽的两行控件塞不进格子**，两列（163dp）也塞不进；
+  真要上宫格，只能把编辑收进详情页或长按菜单，格子上只留只读角标；
+- 我建议的形态（等你点头，本轮没动）：这页保留列表；如果你要「一屏看更多又能扫标记」，
+  更划算的是给**首页宫格**叠只读角标（星数 + 色点），打标仍然在这页列表里就地做——
+  两头好处都拿到，代价只是首页格子多一层叠加绘制，不改动数据层。
+
+### 五、问题 4 的回答：机制已经是你想的一半，缺的是「存哪」「跟删」「预生成」
+
+现状（逐条核过代码，不是印象）：
+
+- **落盘与复用已经存在**：`data/cache/EffectThumbnailStore.kt`。编辑页每渲染出一帧成品，
+  按 `assetId + 参数修订号` 落一张长边 512 的 WebP（质量 85）。首页宫格、图库列表、观片台取缩略图都是
+  「先读这张，读到就是调过参数的画面；读不到才解原图」（`SavedPhotosController.kt` L140、L358-363，
+  行上修订号没命中还会按库里最新那条再试一次）。键里的 `revision` 取自 `edits` 表
+  （`SavedPhotoRepository.kt` L283 `UPDATE edits SET params=?,revision=revision+1`），
+  **星标 / 色标改的是 `photo_marks.revision`，不触发缩略图重建**；
+- **我们自己不会清它**：`TheiaApplication.kt:26` 启动跑的 `CacheMaintenance.pruneStale(cacheDir)` 只按白名单正则
+  回收 24 小时以上的 `raw_*` / `export_*` / `export-fd-*` / `table-export-*` / `Theia-viewing-*`，
+  `effect-thumbs-512-v1` 目录不在名单里；
+- **内存只留 16 张**：`SavedPhotosController.trimThumbnails()` L180-188，正在显示的不淘汰。
+  所以「再打开不等待」只能保证到磁盘级：滚回来是一次 WebP 解码（几毫秒到几十毫秒），不重跑引擎。
+
+三处真实差距（也就是你要我补的三件事）：
+
+1. **目录在 `cacheDir`**：`directory() = File(context.cacheDir, DIR)`（L27）。手机管家「清理加速」、
+   系统「清除缓存」、存储紧张时的自动回收，都能整目录清掉；一清就退回原图路径，
+   要等那张照片再进一次编辑页才会重新落盘。**改法：换到私有持久目录 `filesDir`（建议 `noBackupFilesDir`，
+   顺带躲开 Auto Backup），一次性把老目录的文件搬过去，上限从 64MB 抬到 96MB，LRU 逻辑不动。**
+2. **删照片不清对应缩略图**：`removeOtherRevisions()` 只在写新图时清同一 assetId 的旧版；
+   移除 / 删除都不碰缩略图文件。`assetId` 是 UUID 不复用，所以不会串图，只是白占额度把有用的挤掉。
+   **改法：加 `EffectThumbnailStore.removeAsset(assetId)`，在 `EditStore.hidePhotosByUri()`
+   （`EditStore.kt` L147）这一处收口即可**——库内「移除」、「从手机相册删除」的收口、
+   以及相册里查无此片时的清理，三条路最终都走它。
+   一个必须说清的细节：「移除」在我们库里是**隐藏**不是删档（`SavedPhotoRepository.hide()` L154-165 只插
+   `hidden_photos`，原片、版本、相册、工作台引用都不动），而重新导入会 `restoreImported()` 把隐藏解掉——
+   那时缩略图已被清，画面会先退回原图，进一次编辑页才恢复效果图。我认为可接受（你要的就是「移走就别占地方」），
+   但这是这条改动唯一的可见副作用，先摆在这。
+3. **从没进过编辑页的照片根本没有效果图**：落盘只挂在编辑页静帧回调上
+   （`EditorViewModel.kt` L1115-1137 `rememberDevelopedPreview()` → `queueEffectThumbnail()`，
+   队列每张间隔 350ms 写盘）。新导入的照片在宫格里每进视口都要现场解原图（RAW 还要过 LibRaw），
+   **这才是你感觉「每次都在重新加载」的主因**。你设想的「第一次加载完成后切换不再等」要真成立，
+   得再加一条**批量预生成**：把可见但没有效果图的 assetId 排进后台队列，用现成渲染链跑一张 512 落盘，
+   做完就地替换画面（不出现空位）。这条动的是渲染调度，风险和工作量都比前两条大一档，
+   中端机首次补齐数百张会有十几到几十秒的持续低负载，建议单独一轮做。
+
+按你的诉求，我建议本轮之后先做 1+2（防丢 + 跟删，改动小、当天可装机验证），3 单独立项。要不要动手等你一句话。
+
+### 六、遗留
+
+- 首页宫格两列 vs 三列的观感差异请看 `r63z_*_crop.png`；6dp 列缝在两列下是否收窄，仍未表态。
+- 抽屉「图库」页要不要做「宫格 + 只读角标」形态（第四节建议），等你定。
+- 缩略图三件事（第五节）等你点头：先做 1+2，还是一次做齐 1+2+3。
+- `dots` / `data` 两种日期印字样式仍是引擎与 App 两套实现；lcd 样式下 `ISO` 画成像「150」未特殊处理。
+- 这轮取证只在首页宫格长按第一格做勾选，没有再改任何照片参数；上一轮留下的 `大小 0.94`、`曝光 +4.9` 仍未复原。
+- 正式线未动：`C:\dev\speklabcam` 仍在 `be7b03d`，tag `v1.2.1` → `f9e19ac`，versionCode 1010。
+  本轮测试线用掉 1012，正式线下一版应取 1013。

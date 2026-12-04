@@ -15,7 +15,7 @@ import java.io.File
  *  任何一次读写失败都当作未命中静默处理，不向用户报错。
  */
 internal object EffectThumbnailStore {
-    /** 长边目标：1080 宽机器上宫格单格约 531 物理像素，512 已经贴住实际显示尺寸。 */
+    /** 长边目标：1080 宽机器上首页宫格两列单格 489 物理像素、三列 320，512 已贴住两列的实际显示尺寸。 */
     const val MAX_EDGE = 512
 
     /** 有损 WebP 在 Android 9 上只能走已废弃但可用的 WEBP 常量，不能用 API 30 才有的 WEBP_LOSSY。 */

@@ -15,7 +15,10 @@ object UiPrefs {
     private const val KEY_HOME_VIEW = "home_view_mode"
     private const val KEY_SKIP_GALLERY_DELETE_PROMPT = "skip_gallery_delete_prompt"
     private const val HOME_PREVIEW = "preview"
-    private const val HOME_GRID = "grid"
+    /** 老存档里的宫格值，等价于 grid3，读进来时归一化掉。 */
+    private const val HOME_GRID_LEGACY = "grid"
+    private const val HOME_GRID_2 = "grid2"
+    private const val HOME_GRID_3 = "grid3"
     /** 出厂默认改过一次（工作台不再自动收起），用这个号决定要不要把老设备的存档对齐到新一套默认。 */
     private const val DEFAULTS_SYNC = 1
     private const val KEY_DEFAULTS_SYNCED = "ui_defaults_synced"
@@ -33,9 +36,12 @@ object UiPrefs {
     var workbenchHideSeconds by mutableStateOf(3)
         private set
 
-    /** 首页预览区显示方式：preview = 当前照片预览框（默认）；grid = 图库照片三列宫格。 */
+    /** 首页预览区显示方式：preview = 当前照片预览框（默认）；grid2 / grid3 = 图库照片宫格，两列或三列。 */
     var homeViewMode by mutableStateOf(HOME_PREVIEW)
         private set
+
+    /** 首页宫格的列数：选宫格两列时是 2，其余一律 3。 */
+    val homeGridColumns: Int get() = if (homeViewMode == HOME_GRID_2) 2 else 3
 
     /**
      * 图库「从手机相册删除」的 App 内二次确认是否跳过。默认不跳。
@@ -44,8 +50,8 @@ object UiPrefs {
     var skipGalleryDeletePrompt by mutableStateOf(false)
         private set
 
-    /** 首页预览区走的是不是图库宫格。 */
-    val homeShowLibraryGrid: Boolean get() = homeViewMode == HOME_GRID
+    /** 首页预览区走的是不是图库宫格（两列或三列都算宫格）。 */
+    val homeShowLibraryGrid: Boolean get() = homeViewMode == HOME_GRID_2 || homeViewMode == HOME_GRID_3
 
     fun attach(context: Context) {
         if (prefs != null) return
@@ -86,8 +92,12 @@ object UiPrefs {
         prefs?.edit()?.putString(KEY_HOME_VIEW, homeViewMode)?.apply()
     }
 
-    private fun normalizeHomeView(value: String?): String =
-        if (value == HOME_GRID) HOME_GRID else HOME_PREVIEW
+    private fun normalizeHomeView(value: String?): String = when (value) {
+        HOME_GRID_2 -> HOME_GRID_2
+        // 老存档里宫格只有一个 "grid"，r62 起它就是三列，照三列认。
+        HOME_GRID_3, HOME_GRID_LEGACY -> HOME_GRID_3
+        else -> HOME_PREVIEW
+    }
 
     fun updateWorkbenchHideSeconds(value: Int) {
         workbenchHideSeconds = value.coerceIn(3, 10)
