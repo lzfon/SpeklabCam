@@ -489,3 +489,77 @@ EXIF 的日期时间字符串本身不带时区标记，媒体库会按 UTC 记�
   所以"回收"只在日志层面备好；宫格态没有"⋮"菜单，移除/版本/整理/校验原片/重链原片五项
   在宫格下无入口（要不要补长按菜单等你定）；androidTest 源集仍有 30 处编译错，
   集中在本轮未触碰的 9 个审计文件，属 r63 之前就存在的旧账。
+
+### r65（2026-12-04）切日期闪退根因、日期栏折叠+张数+整日全选、列表行高、宫格空态导入、androidTest 清零
+
+- **切日期排序偶发闪退（根因定位）**：`logcat -b crash` 抓到 4 次同一句
+  `java.lang.IllegalArgumentException: Key "day-7月17日-true" was already used`，栈顶
+  `LazyStaggeredGridMeasureKt.measureStaggeredGrid` → `LayoutNodeSubcompositionsState.subcompose`。
+  r64 宫格日期分隔条的 Lazy key 用的是「显示标签 + byCapture」，同一天一旦被劈成不连续的两段
+  （拍摄日期后台回填、分页追加后顺序与标签不再一致）就会撞 key 直接崩，这就是"偶发"的来源。
+  两层修：① key 换成当天零点毫秒（`libraryRowKey()`），不再依赖显示文案；
+  ② `libraryRows()` 从"路过一天插一条"改成先用 `linkedMapOf` 按天并段，一天只出一段，
+  从源头杜绝重复 key，顺带把 O(n²) 的当日计数省掉。
+- **日期栏（图库列表 / 图库宫格 / 首页宫格三处共用新封装 `LibraryDayLine()`）**：
+  日期右侧加该日张数「N 张」；浏览态最右是 34dp 折叠按钮（ExpandLess/ExpandMore，
+  无障碍名「收起 X月X日 / 展开 X月X日」）；长按多选态整条换成「已选 N/M 张」+ TextButton
+  「全选本日 / 取消本日」。折叠态放 `LibraryDayCollapse`（`mutableStateMapOf`，本次运行内有效、
+  不进 prefs，图库与首页分 scope）；整日勾选口径：本日已全选中就整日取消，否则只补齐未选的，
+  不动别的日子（`dayPhotos()` + `selectDay()`）。
+- **宫格空态「导入照片」失效**：宫格分支里 `EmptyLibrary(controller, enabled, {})` 把 onImport
+  传成了空 lambda（r64 遗留项），已把 onImport 作为参数透进 `StaggeredGridBranch` 接回真实导入回调。
+  首页宫格空态本来只有文案没有按钮，靠右下悬浮簇导入，不受这条影响。
+- **列表每行过高**：434px（145dp）的真凶是中间那个名称列——浏览态下 92dp 缩略图 + 16dp 缝 +
+  164dp 就地整理条 + 48dp「⋮」已经超过 320dp 可用宽，名称列被挤成 0 宽，照片名一字一行竖排
+  把整行撑高（你截图里看不见照片名就是这个原因）。改法：浏览态该列换成 `Spacer(weight(1f))`，
+  行内上下 padding 12→6dp、横向缝 16→12dp，缩略图 76→84dp 与右侧三行控件齐高，
+  「原片已核对」改贴缩略图左下角小标（`GalleryThumb` 新增 `verified` 形参，复用既有
+  `photos_source_verified`，没新增字符串）；多选态保留名称列（maxLines=1）与只读星色。
+- **androidTest 源集 30 处编译错清零**：离线 `:app:compileDebugAndroidTestKotlin --offline` 完整复现
+  同样 30 条 `e:`；`git log --oneline -1 -- <file>` 显示这 9 个文件最后一次改动都在初始导入提交
+  `97d28c7`，r64 只碰过其中一行 → 结论是上游 Theia 测试没跟上本项目 API 演进的旧账，
+  **与电脑卡死掉线无关**（掉线没写坏任何文件）。逐类对齐的真实 API 现状：`EditorScreen(...)` 末位
+  新增必填 `settingsController`（无默认值）；`EditorTab` 已无 `Print`，剩 Adjust/Darkroom/Grade/Export/Gallery；
+  `panels/PrintPanel.kt` 里 `PrintPanel` 已拆成 `EnlargerContent`/`EmulsionContent`/`OverscanContent`/
+  `DateImprintContent`；二级标签为「日期」「放大机」「乳剂暗房反应」；`EditPresetStore.save` 多一个
+  `note` 形参（补 `""` 共 7 处）；`TableExportSession.publish` 已 suspend（包 `runBlocking` 4 处）；
+  `captureClock` 不存在，改用 `captureReadouts`/`captureDay`，断言改成「拍摄时间」含 `16:42`；
+  `LaunchSplash` 整体已删（启动即进主界面），`TheiaBrandAudit` 去掉该 import 与开屏两行，
+  导出名仍是 `Theia_` 前缀所以其余断言不动。修后 `BUILD SUCCESSFUL in 1m 3s`，30 处清零。
+  **套件没在真机跑起来**：测试包是 debug key、装机版是 release key，`am instrument` 被系统直接
+  `SecurityException: ... does not have a signature matching the target` 拒掉；要跑得把
+  `testBuildType` 指到 release 或让 debug 也用同一把签名，这一步等你点头再做。
+- **跟删真机闭环（按你点名的 IMG20261204103727.JPG）**：先把系统相册侧那条 MediaStore 记录
+  （_id=21911）连文件一起删掉，模拟"相册里已经没了"；App 侧长按勾选 → 底栏「相册删除」→ 确认，
+  日志一次打全：`SpekDelete: sel: start 选中 1 张` → `换不出标准相册 uri：content://media/external/images/media/21911`
+  → `SpekEffect: 跟删清图 152a44c1-9743-4aa1-a146-cc44d9713a1b 共 1 个小图文件`
+  → `sel: 失效空位 1 条，已清掉 App 记录` → `sel: 全是失效空位，收口`。杀进程重启后图库
+  36 张/共 36 张，日期段只剩 7月17日(21) 与 5月25日(15)，这张不再回来 ✓。原片已用备份
+  `adb push` 放回 `DCIM/Camera` 并 `content call --method scan_volume` 重扫，系统相册里它以
+  新 _id=21978 复位（文件名大小写变成 `.JPG`，内容字节一致）。
+  **两个要注意的点**：① 这条链只在 App 自己发起「相册删除」时收口——App 不监听相册变化，
+  在系统相册里删掉照片后，App 图库不会自动少一张，得走一次「相册删除」才会清；
+  ② 收口那一刻界面仍显示 37 张（列表没即时刷新），重启才对，这条列为可改进项。
+- 版本：`versionCode` 1013 → **1014**，`versionName` 1.3.7 → **1.3.8**；
+  APK `speklabcam-revamp-1.3.8-arm64-release-signed.apk`，53,567,754 字节，
+  SHA-256 `2716F7FACA98C7FB6BAE7CFCE6BF815EB314C0BE22C9C304FE795A443F2F498F`，签名仍是同一把密钥
+  （`a11fc44c…3cc34b`）。测试线用掉 1014，**下一版正式线取 1015**。
+- 验证（PLJ110 / Android 17，1.3.8 覆盖装机，versionName 实测 1.3.8）：
+  日期栏张数 12月4日「1 张」+ 7月17日「21 张」+ 5月25日「15 张」= 37，与实际张数一致；
+  点「收起 7月17日」→ 该 21 张整段消失、按钮文案变「展开 7月17日」、5月25日 上移，
+  再点还原；切档、切宫格/列表、来回滚动后折叠态仍保住。整日勾选实测：勾选态下 7月17日
+  「已选 0/21 张」点「全选本日」→「已选 21/21 张」且按钮变「取消本日」，同屏 12月4日 仍是
+  「已选 1/1 张」没被牵连；首页宫格同样实测（「已选 0/1 张」→「全选本日」→「已选 1/1 张」）。
+  行高实测：列表首行容器 `[60,894][876,1224]` = **330px**，比改版前 434px 降 104px，
+  缩略图 / 星级 / 色标 / 相册三行控件全部完整可见。
+  切日期排序压力回归实测：同一进程（PID 3914）连续 **42 次切档**（默认↔日期↑↔日期↓ 循环）+
+  84 次上下滚动 + 28 次列表↔宫格来回切换，**0 次异常**，`logcat -b crash` 与 dropbox 里
+  再没有 `Key ... was already used`，全程 `mCurrentFocus` 都是本应用——装机前那 4 次必崩的
+  同一条路径已经压不出问题。跟删闭环日志与重启后 36 张见上面那条。
+- 未做 / 遗留：宫格「⋮」长按菜单（移除/版本/整理/校验原片/重链原片）与宫格只读星数+色点角标
+  按你的口径都不做，宫格仍只放画面；宫格空态导入按钮改的是回调接线，真机没造得出"空库"
+  （库里 37 张，删干净才能进那个态），所以只做了代码级取证；多选态的筛选条是 compact 版，
+  按钮坐标与浏览态不同口径；折叠态目前是内存态（杀进程重置），要不要持久化等你定；
+  跟删收口后列表即时刷新没跟上（上面第 ② 点）；r63/r64 旧账未动：`大小 0.94`、`曝光 +4.9`
+  两处参数未复原，`dots`/`data` 日期印字仍是两套实现，lcd 下 ISO 画成像「150」，
+  正式线 v1.2.1 仍未推送未建 Release。

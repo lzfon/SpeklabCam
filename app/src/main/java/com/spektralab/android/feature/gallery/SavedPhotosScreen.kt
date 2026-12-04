@@ -57,12 +57,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.spektralab.android.R
 import com.spektralab.android.ui.components.DragSelectState
-import com.spektralab.android.ui.components.LibraryDayDivider
+import com.spektralab.android.ui.components.LibraryDayLine
 import com.spektralab.android.ui.components.LibraryRow
+import com.spektralab.android.ui.components.LibraryDayCollapse
 import com.spektralab.android.ui.components.UiPrefs
 import com.spektralab.android.ui.components.dragMultiSelect
 import com.spektralab.android.ui.components.dragSelectContainer
 import com.spektralab.android.ui.components.dragSelectTarget
+import com.spektralab.android.ui.components.libraryRowKey
 import com.spektralab.android.ui.components.libraryRows
 import com.spektralab.android.ui.components.rememberDragSelectState
 import com.spektralab.android.ui.theme.TheiaShapes
@@ -98,8 +100,10 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
     val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     val grid = UiPrefs.galleryShowGrid
     val drag = rememberDragSelectState()
-    // 摊平一次：默认排列时就是照片本身；按日期排列时每天前头插一条日期分隔。
-    val rows = libraryRows(controller.photos, controller.filter.sort.byDate)
+    // 摊平一次：默认排列时就是照片本身；按日期排列时每天前头插一条日期分隔（带张数、可折叠）。
+    // 折叠是本次运行内的状态，图库与首页各一份；切列表/宫格不会把折叠丢掉，也不会串到首页。
+    val collapsedDays = LibraryDayCollapse.collapsed(LibraryDayCollapse.GALLERY)
+    val rows = libraryRows(controller.photos, controller.filter.sort.byDate, collapsedDays)
     fun back() { if (selection.active) selection.clear() else onBack() }
     BackHandler(enabled = selection.active || selection.pending) { if (!selection.pending) selection.clear() }
     var checkTarget by remember { mutableStateOf<SavedPhoto?>(null) }
@@ -184,7 +188,7 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                     .background(Color.Black.copy(alpha = .55f), RoundedCornerShape(11.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.labelSmall, color = Color.White)
-            if (grid) StaggeredGridBranch(controller, rows, canAct, enabled, drag, onOpen, onRestore, onAddAllToWorkbench)
+            if (grid) StaggeredGridBranch(controller, rows, canAct, enabled, drag, onImport, onOpen, onRestore, onAddAllToWorkbench)
             else LazyColumn(Modifier.widthIn(max = 860.dp).fillMaxSize().navigationBarsPadding(),
                 state = listState,
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -228,14 +232,14 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                 if (controller.photos.isEmpty() && !controller.loading && controller.error == null) item {
                     EmptyLibrary(controller, enabled, onImport)
                 }
-                items(rows, key = { row ->
+                items(rows, key = ::libraryRowKey) { row ->
                     when (row) {
-                        is LibraryRow.Photo -> row.photo.assetId
-                        is LibraryRow.Day -> "day-${row.label}-${row.byCapture}"
-                    }
-                }) { row ->
-                    when (row) {
-                        is LibraryRow.Day -> LibraryDayDivider(row)
+                        is LibraryRow.Day -> LibraryDayLine(
+                            row = row, allPhotos = controller.photos, scope = LibraryDayCollapse.GALLERY,
+                            selecting = selection.active,
+                            isSelected = { it.assetId in selection.selected },
+                            onSelectDay = { selectDay(selection, it) },
+                        )
                         is LibraryRow.Photo -> {
                             val photo = row.photo
                             val label = stringResource(if (selection.active) R.string.photos_select_photo else R.string.photos_open, photo.name)
@@ -253,18 +257,27 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                                         toggleableState = ToggleableState(photo.assetId in selection.selected)
                                     }
                                 }
-                                .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(if (selection.active) 8.dp else 16.dp)) {
+                                // 上下各 6dp：行高由右侧那三行控件决定（86dp），不再被文字撑高。
+                                .padding(vertical = if (selection.active) 8.dp else 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(if (selection.active) 8.dp else 12.dp)) {
                                 if (selection.active) Checkbox(checked = photo.assetId in selection.selected, onCheckedChange = null,
                                     modifier = Modifier.size(48.dp))
-                                GalleryThumb(controller, photo)
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(photo.name, style = MaterialTheme.typography.titleSmall,
-                                        maxLines = if (selection.active) 1 else 2, overflow = TextOverflow.Ellipsis)
-                                    if (!selection.active) Text(stringResource(R.string.photos_continue), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                                    PhotoMarks(photo.rating, photo.label)
-                                    if (photo.sourceSha256 != null) Text(stringResource(R.string.photos_source_verified),
-                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                GalleryThumb(controller, photo, verified = photo.sourceSha256 != null)
+                                if (selection.active) {
+                                    // 多选态右边没有打星打色那一列，名字和只读星色都有地方摆。
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(photo.name, style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        PhotoMarks(photo.rating, photo.label)
+                                    }
+                                } else {
+                                    // 浏览态不摆名字/「继续显影」/只读星色：360dp 宽的机器上
+                                    // 「缩略图 92 + 间距 + 打星打色 164 + ⋮ 48」已经把 320dp 占满，
+                                    // 那个 weight(1f) 的文字列被挤成 0 宽，照片名一字一行竖排，
+                                    // 整行高度从 86dp 撑到 145dp——就是「图片显示框过高」的根因。
+                                    // 名字继续走 contentDescription，原片校验标在缩略图角上。
+                                    Spacer(Modifier.weight(1f))
                                 }
                                 // 星级 / 色标 / 我的相册分行就地展示，点一下就能改。
                                 if (!selection.active) InlineOrganizer(photo, controller, canAct)
@@ -340,6 +353,20 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
     }
 }
 
+/**
+ * 整日勾选：这一天已经全选中就整日取消，否则把没选上的补齐（不动别的日子已有的勾选）。
+ * 只在多选态被日期栏那个按钮调用，browse 态那个位置是折叠按钮。
+ */
+private fun selectDay(selection: PhotoSelectionController, group: List<SavedPhoto>) {
+    if (group.isEmpty()) return
+    val allIn = group.all { it.assetId in selection.selected }
+    if (!selection.active) selection.begin()
+    group.forEach { photo ->
+        if (allIn) selection.toggle(photo)
+        else if (photo.assetId !in selection.selected) selection.toggle(photo)
+    }
+}
+
 /** 列表/宫格都要用的空态。 */
 @Composable
 private fun EmptyLibrary(controller: SavedPhotosController, enabled: Boolean, onImport: () -> Unit) {
@@ -354,11 +381,16 @@ private fun EmptyLibrary(controller: SavedPhotosController, enabled: Boolean, on
     }
 }
 
-/** 列表行左边那张小图：进视口就取，滚走就登记取消，两种显示形式共用。 */
+/**
+ * 列表行左边那张小图：进视口就取，滚走就登记取消，两种显示形式共用。
+ * 高度 84dp 是给浏览态那一列控件（星级/色标/相册 三行 = 86dp）配的，两边齐高，行里不留空白。
+ * 「原片已校验」原来是一行文字，被挤在 0 宽的文字列里根本画不出来，现在贴在缩略图左下角。
+ */
 @Composable
 private fun GalleryThumb(controller: SavedPhotosController, photo: SavedPhoto,
-                        size: androidx.compose.ui.unit.Dp = if (controller.selection.active) 72.dp else 92.dp,
-                        height: androidx.compose.ui.unit.Dp = 76.dp) {
+                         verified: Boolean = false,
+                         size: androidx.compose.ui.unit.Dp = if (controller.selection.active) 72.dp else 92.dp,
+                         height: androidx.compose.ui.unit.Dp = if (controller.selection.active) 76.dp else 84.dp) {
     DisposableEffect(photo.assetId, photo.uri) {
         controller.thumbnail(photo)
         onDispose { controller.cancelThumbnail(photo.assetId) }
@@ -368,6 +400,11 @@ private fun GalleryThumb(controller: SavedPhotosController, photo: SavedPhoto,
         val bitmap = controller.thumbnails[photo.assetId]
         if (bitmap != null) Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         else Icon(Icons.Rounded.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (verified) Text(stringResource(R.string.photos_source_verified),
+            Modifier.align(Alignment.BottomStart).padding(3.dp)
+                .background(Color.Black.copy(alpha = .62f), RoundedCornerShape(4.dp))
+                .padding(horizontal = 4.dp, vertical = 1.dp),
+            style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = Color.White)
     }
 }
 
@@ -396,6 +433,7 @@ private fun GalleryRowMenu(photo: SavedPhoto, controller: SavedPhotosController,
 @Composable
 private fun StaggeredGridBranch(controller: SavedPhotosController, rows: List<LibraryRow>,
                                 canAct: Boolean, enabled: Boolean, drag: DragSelectState,
+                                onImport: () -> Unit,
                                 onOpen: (Uri) -> Unit, onRestore: (SavedEditSession) -> Unit,
                                 onAddAllToWorkbench: (List<Uri>) -> Unit) {
     val selection = controller.selection
@@ -432,20 +470,20 @@ private fun StaggeredGridBranch(controller: SavedPhotosController, rows: List<Li
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         if (controller.photos.isEmpty() && !controller.loading && controller.error == null)
-            item(span = StaggeredGridItemSpan.FullLine) { EmptyLibrary(controller, enabled, {}) }
-        items(rows, key = { row ->
-            when (row) {
-                is LibraryRow.Photo -> row.photo.assetId
-                is LibraryRow.Day -> "day-${row.label}-${row.byCapture}"
-            }
-        }, span = { row ->
+            item(span = StaggeredGridItemSpan.FullLine) { EmptyLibrary(controller, enabled, onImport) }
+        items(rows, key = ::libraryRowKey, span = { row ->
             when (row) {
                 is LibraryRow.Day -> StaggeredGridItemSpan.FullLine
                 is LibraryRow.Photo -> StaggeredGridItemSpan.SingleLane
             }
         }) { row ->
             when (row) {
-                is LibraryRow.Day -> LibraryDayDivider(row)
+                is LibraryRow.Day -> LibraryDayLine(
+                    row = row, allPhotos = controller.photos, scope = LibraryDayCollapse.GALLERY,
+                    selecting = selection.active,
+                    isSelected = { it.assetId in selection.selected },
+                    onSelectDay = { selectDay(selection, it) },
+                )
                 is LibraryRow.Photo -> GalleryGridTile(controller, row.photo, canAct, drag,
                     onClick = {
                         if (selection.active) selection.toggle(row.photo)

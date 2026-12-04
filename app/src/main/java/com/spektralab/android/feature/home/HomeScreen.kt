@@ -104,10 +104,13 @@ import com.spektralab.android.ui.components.captureReadouts
 import com.spektralab.android.ui.components.rememberSourcePhotoInfo
 import com.spektralab.android.ui.components.UiPrefs
 import com.spektralab.android.ui.components.LibraryDayDivider
+import com.spektralab.android.ui.components.LibraryDayLine
+import com.spektralab.android.ui.components.LibraryDayCollapse
 import com.spektralab.android.ui.components.LibraryRow
 import com.spektralab.android.ui.components.dragMultiSelect
 import com.spektralab.android.ui.components.dragSelectContainer
 import com.spektralab.android.ui.components.dragSelectTarget
+import com.spektralab.android.ui.components.libraryRowKey
 import com.spektralab.android.ui.components.libraryRows
 import com.spektralab.android.ui.components.rememberDragSelectState
 import com.spektralab.android.ui.theme.TheiaShapes
@@ -699,7 +702,8 @@ private fun HomeLibraryWaterfall(
     val controller = vm.savedPhotos
     val state = rememberLazyStaggeredGridState()
     val drag = rememberDragSelectState()
-    val rows = libraryRows(controller.photos, controller.filter.sort.byDate)
+    val rows = libraryRows(controller.photos, controller.filter.sort.byDate,
+        LibraryDayCollapse.collapsed(LibraryDayCollapse.HOME))
     LaunchedEffect(Unit) {
         // 只看整个图库：把图库页可能留下的筛选条件清掉；排列方式是用户自己选的，留着不动。
         if (controller.filter.active) controller.applyFilter(PhotoLibraryFilter(sort = controller.filter.sort))
@@ -741,19 +745,26 @@ private fun HomeLibraryWaterfall(
             verticalItemSpacing = 6.dp,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(rows, key = { row ->
-                when (row) {
-                    is LibraryRow.Photo -> row.photo.assetId
-                    is LibraryRow.Day -> "day-${row.label}-${row.byCapture}"
-                }
-            }, span = { row ->
+            items(rows, key = ::libraryRowKey, span = { row ->
                 when (row) {
                     is LibraryRow.Day -> StaggeredGridItemSpan.FullLine
                     is LibraryRow.Photo -> StaggeredGridItemSpan.SingleLane
                 }
             }) { row ->
                 when (row) {
-                    is LibraryRow.Day -> LibraryDayDivider(row)
+                    is LibraryRow.Day -> LibraryDayLine(
+                        row = row, allPhotos = controller.photos, scope = LibraryDayCollapse.HOME,
+                        selecting = picked.isNotEmpty(),
+                        isSelected = { picked.contains(it.assetId) },
+                        onSelectDay = { group ->
+                            // 本日已经全选中就整日取消，否则把没选上的补齐（别的日子的勾选不动）。
+                            val allIn = group.isNotEmpty() && group.all { picked.contains(it.assetId) }
+                            group.forEach { photo ->
+                                if (allIn) { if (picked.contains(photo.assetId)) onToggle(photo.assetId) }
+                                else if (!picked.contains(photo.assetId)) onSelect(photo.assetId)
+                            }
+                        },
+                    )
                     is LibraryRow.Photo -> {
                         val photo = row.photo
                         DisposableEffect(photo.assetId, photo.uri) {

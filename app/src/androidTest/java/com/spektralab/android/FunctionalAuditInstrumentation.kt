@@ -31,7 +31,6 @@ import com.spektralab.android.data.local.RecipeStore
 import com.spektralab.android.engine.*
 import com.spektralab.android.feature.editor.EditorViewModel
 import com.spektralab.android.feature.editor.ui.editorOptionLabel
-import com.spektralab.android.ui.components.captureClock
 import com.spektralab.android.ui.components.captureReadouts
 import com.spektralab.android.ui.components.sourcePhotoInfo
 import java.io.File
@@ -2420,7 +2419,10 @@ class FunctionalAuditInstrumentation : Instrumentation() {
             check(sourcePhotoInfo("a.dng").detail == "RAW · DNG")
             val expectedCapture = listOf("35 mm", "f/2.8", "1/500 s", "ISO 200")
             check(captureReadouts(vm.photoInfo) == expectedCapture) { "Incorrect EXIF readouts: ${vm.photoInfo}" }
-            check(captureClock(vm.photoInfo) == "16:42")
+            // 拍摄时刻不再有一个单独的 captureClock 换算函数：照片信息里「拍摄时间」就是 EXIF 原串，直接核对它。
+            check(vm.photoInfo.firstOrNull { it.first == "拍摄时间" }?.second?.contains("16:42") == true) {
+                "Missing capture clock in photoInfo: ${vm.photoInfo}"
+            }
             fun metadata(): AccessibilityNodeInfo = find(nodes(), "首页照片参数") ?: error("Missing home metadata")
             fun checkHomeFormat(label: String) {
                 reveal("首页照片参数")

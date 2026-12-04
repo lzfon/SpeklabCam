@@ -53,10 +53,14 @@ internal class CineStillUiAudit(private val test: Instrumentation, private val o
             val second=fixture("f14-owned-colour.png",8)
             main { vm.openPhotos(listOf(first)) };idle()
             var library by mutableStateOf(true)
+            // EditorScreen 需要设置页控制器；审计里给一个主线程作用域的真实实例，不 mock。
+            val settings = com.spektralab.android.feature.settings.SettingsController(
+                context.applicationContext,
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main))
             main { activity.setContent { TheiaTheme {
                 val canvas=rememberFilmCanvasState()
                 if(library) FilmStockScreen(vm,onBack={library=false})
-                else EditorScreen(vm,{}, {library=true}, {library=true},canvas,0)
+                else EditorScreen(vm,{}, {library=true}, {library=true},canvas,0,settingsController=settings)
             } } }
             click(FilmFilter.Cinema.label)
             reveal("CineStill 800T",strip=true)
@@ -65,8 +69,8 @@ internal class CineStillUiAudit(private val test: Instrumentation, private val o
             check(vm.params.filmId=="cinestill_800t" && vm.params.halationModelVersion==2)
             capture("f14-catalogue.png")
             click("应用胶片与相纸")
-            click(EditorTab.Print.label)
-            click("乳剂与暗房效应")
+            click(EditorTab.Darkroom.label)
+            click("乳剂暗房反应")
             reveal(context.getString(R.string.halation_headroom),range=true)
             var backing=reveal(context.getString(R.string.halation_keep_backing))
             while (!backing.isCheckable) backing=checkNotNull(backing.parent) { "Missing backing switch semantics" }

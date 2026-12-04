@@ -115,7 +115,7 @@ internal class FullSizeCacheAudit(private val test: Instrumentation, private val
                 }
                 val template = com.spektralab.android.core.model.EditTemplate.capture(look, setOf(com.spektralab.android.core.model.EditGroup.COLOR))
                 val name = "RAW preset audit ${System.nanoTime()}"
-                val preset = com.spektralab.android.data.local.EditPresetStore.save(context, name, template).presets.first { it.name == name }
+                val preset = com.spektralab.android.data.local.EditPresetStore.save(context, name, "", template).presets.first { it.name == name }
                 presetId = preset.id
                 val loaded = com.spektralab.android.data.local.EditPresetStore.load(context).presets.first { it.id == preset.id }
                 val preview = kotlinx.coroutines.runBlocking {

@@ -48,15 +48,21 @@ internal class EditorKeyboardAudit(private val test: Instrumentation, private va
                 ?.isVisible(WindowInsetsCompat.Type.ime()) == true }
             return visible
         }
+        // EditorScreen 现在多了一个必填的 settingsController（设置页控制器），审计里给一个用主线程作用域的真实实例。
+        val settings = com.spektralab.android.feature.settings.SettingsController(
+            context.applicationContext,
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main))
         try {
             await("engine") { vm.engine != null && !vm.busy }
             main { vm.openPhotos(listOf(uri)) }
             await("photo") { vm.rendered != null && !vm.busy }
             main { activity.setContent { TheiaTheme {
-                EditorScreen(vm, {}, {}, {}, rememberFilmCanvasState(), 0)
+                EditorScreen(vm, {}, {}, {}, rememberFilmCanvasState(), 0, settingsController = settings)
             } } }
             await("editor accessibility tree") { test.uiAutomation.rootInActiveWindow != null }
-            click(EditorTab.Print.label)
+            // 底栏不再有「冲印」：日期后背挪到「调参」下的二级「日期」里。
+            click(EditorTab.Adjust.label)
+            click("日期")
             click("日期后背")
             val date = reveal { it.isEditable && it.text?.contains("26 11 15") == true }
             check(date.performAction(AccessibilityNodeInfo.ACTION_CLICK))

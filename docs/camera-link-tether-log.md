@@ -1964,3 +1964,150 @@ Compose 的 `BackHandler` 是**后组合的（子级）覆盖先组合的（父�
 - `dots` / `data` 两种日期印字样式仍是引擎与 App 两套实现；lcd 样式下 `ISO` 画成像"150"未特殊处理。
 - 正式线未动：`C:\dev\speklabcam` 仍在 `be7b03d`，tag `v1.2.1` → `f9e19ac`，versionCode 1010；
   下一版正式线取 **1014**。
+
+## R65（2026-12-04）切日期闪退根因 · 日期栏折叠+张数+整日全选 · 列表行高 · 宫格空态导入 · androidTest 清零 · 跟删闭环
+
+测试线 `C:\dev\speklabcam-revamp`（分支 revamp，包名 `com.spektralabcam.revamp`），基线 r64 提交 `b3c0c03`。
+你带着 4 张截图回来下了九件事，版本 1013 → **1014 / 1.3.8**。其中两件（宫格「⋮」长按菜单、
+宫格只读星数+色点角标）你当场就否了，代码一行没动。
+
+### 一、你那四张图分别对应什么
+
+- 图一（0 张/共 0 张，中间「导入照片」点了没反应）：宫格空态分支里
+  `EmptyLibrary(controller, enabled, {})` 把 onImport 写成了空 lambda，r64 就挂着没管。
+  这轮把 onImport 作为参数透进 `StaggeredGridBranch`，接回跟列表态同一个导入回调。
+- 图二（图库宫格「7月17日」分隔条）与图三（首页宫格同一天）：都要"日期右边加折叠 + 当日张数，
+  长按多选时折叠按钮变整日全选"。两处加首页宫格，一共三个地方，抽成一个 `LibraryDayLine()` 共用，
+  不再一份 UI 抄三遍。
+- 图四（列表每行框太高，只见星级/色标/相册）：见第三节，根因不在高度参数上。
+
+### 二、切日期偶发闪退：根因与两层修法
+
+装机前 `logcat -b crash -d` 里躺着 4 次 FATAL（10:13:51 / 10:16:14 / 10:16:20 / 10:16:26，
+PID 26007 / 28990 / 29858 / 30018），四条一模一样：
+
+```
+java.lang.IllegalArgumentException: Key "day-7月17日-true" was already used.
+    at androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridMeasureKt.measureStaggeredGrid-XtK8cYQ
+    at androidx.compose.runtime.snapshots.LayoutNodeSubcompositionsState.subcompose(SubcomposeLayout.kt:453)
+```
+
+r64 那条日期分隔条的 Lazy key 是 `"day-${标签}-${byCapture}"`，标签是「7月17日」这种**显示文案**。
+同一天在列表里被劈成两段（拍摄日期是后台逐张回填的 `captured_at`，回填前后分段边界会变；
+分页追加也会让"同一天"不再连续），两段就生成同一个 key，LazyList 直接抛异常。
+"偶发"就是这么来的：只有当天被切开的机器/时机才崩，你那 37 张里 7月17日 恰好是重灾区。
+
+修两层，不只堵症状：
+
+1. key 换成当天零点毫秒 `libraryRowKey()`，跟显示文案彻底解耦；
+2. `libraryRows()` 从"路过一天插一条"改成先用 `linkedMapOf` 按天并段——一天只出一段，
+   从源头上不可能再有重复 key，顺带把原来 O(n²) 的当日计数省掉。
+
+### 三、列表行高：434px 是怎么被"看不见的一列"撑起来的
+
+拆 `PhotoRow` 布局量出来：行 = 92dp 缩略图 + 16dp 缝 + 164dp 就地整理条 + 48dp「⋮」，
+而浏览态可用宽只有 320dp 左右，中间那个 `Column(Modifier.weight(1f))`（照片名 + 「继续显影」+
+只读星色 + 原片核对）被挤成 **0 宽**——照片名于是竖着一字一行，把整行顶到 434px（145dp）。
+你截图里"没有照片名"也是这同一个原因（名字其实一直在 contentDescription 里）。
+
+改：浏览态把这一列换成 `Spacer(Modifier.weight(1f))`，行内上下 padding 12→6dp、横向缝 16→12dp，
+缩略图 76→84dp 刚好跟右侧三行控件齐高，「原片已核对」从名称列挪到缩略图左下角小标
+（`GalleryThumb` 新增 `verified` 形参，复用既有 `photos_source_verified`，没新增字符串）；
+多选态保留名称列（`maxLines = 1`）与只读星色，因为那边有勾选框占位、宽度本来就紧。
+
+装机实测首行容器 `[60,894][876,1224]` = **330px**，比 434px 降 104px，缩略图/星级/色标/相册全齐。
+
+### 四、日期栏三态与整日勾选
+
+- 浏览态：`日期  （N 张）            [⌄ 收起]`，34dp IconButton，无障碍名「收起 X月X日 / 展开 X月X日」。
+- 多选态：`日期  已选 N/M 张        [全选本日]`（本日全选中时按钮变「取消本日」）。
+- 折叠态存 `LibraryDayCollapse` 里的 `mutableStateMapOf`：**本次运行内有效、不进 prefs**，
+  图库与首页各自一个 scope（切 tab 不丢，杀进程重置）。这条口径如果你要持久化，改一行存储就行。
+- 整日语义：`selectDay()` 判断"本日是否已全选中"——是全选中就整日取消，否则只把没选的补进来，
+  **绝不碰别的日子**；`dayPhotos()` 现算某天集合，折叠状态下也能整日勾选（收起的段照样能选）。
+- 分页只统计已加载部分，"N 张"是"已加载的这张日期段里的张数"，你库里 37 张已全加载，暂时看不出差别。
+
+### 五、androidTest 30 处编译错：先证清白，再逐类对齐
+
+`gradle :app:compileDebugAndroidTestKotlin --offline` 离线复现，30 条 `e:` 一字不差；
+再看 `git log --oneline -1 -- <file>`：9 个文件的最后一次改动全在初始导入提交 `97d28c7`，
+r64 只碰过 `SourceRecoveryStorageAudit.kt` 一行。
+**所以不是你电脑卡死掉线写坏了文件**，是上游 Theia 的测试一直没跟上本项目 API 的演进。
+
+对到的真实 API（下轮改这些签名时注意测试会跟着红）：
+
+| 测试里用的旧名 | 现在的真身 |
+| --- | --- |
+| `EditorScreen(...)` 末位 | 新增必填 `settingsController: SettingsController`（无默认值） |
+| `EditorTab.Print` | 已删；剩 Adjust / Darkroom / Grade / Export / Gallery |
+| `PrintPanel(...)` | 拆成 `EnlargerContent` / `EmulsionContent` / `OverscanContent` / `DateImprintContent` |
+| 二级标签 | Adjust 下「日期」，Darkroom 下「放大机」「乳剂暗房反应」 |
+| `EditPresetStore.save(context,name,template)` | 第 3 位多一个 `note`（补 `""`，7 处） |
+| `TableExportSession.publish` | 已 suspend（包 `runBlocking`，4 处） |
+| `captureClock` | 不存在；`PhotoPresentation` 有 `captureReadouts` / `captureDay` |
+| 导出名断言 `Theia_` | 仍成立（`ExportJobStore` / `ExportNaming` 保留），不动 |
+| `LaunchSplash` | 整体已删（`MainActivity` 注释：启动即进主界面），去掉 import 与开屏两行 |
+
+修后 `BUILD SUCCESSFUL in 1m 3s`，30 处清零。
+**但套件在真机上跑不起来**：测试包 `app-debug-androidTest.apk` 是 debug key，装机版是 release key，
+`am instrument` 被系统 `SecurityException: package ... does not have a signature matching the target`
+直接拒（`cmd package list instrumentation` 里那条 `FunctionalAuditInstrumentation (target=com.spektralabcam.revamp)`
+注册得好好的，就是签名不匹配）。要跑得把 `android.testBuildType` 指到 `release`，或者让 debug
+也用同一把签名——这会动构建配置，等你点头。测试包我已从机器上卸掉了。
+
+### 六、跟删闭环（用你点名的 IMG20261204103727.JPG）
+
+先 `adb pull` 留了一份 2,961,737 字节的原片备份，再把系统相册侧那条记录删干净
+（`_id=21911`，`content delete` 之后 MediaStore 查不到、`DCIM/Camera` 里文件也没了），
+模拟"你在相册里把这张删了"。App 侧：长按勾选 → 底栏「相册删除」→ 确认，日志一次打全：
+
+```
+I/SpekDelete: sel: start 选中 1 张
+W/SpekDelete: 换不出标准相册 uri：content://media/external/images/media/21911
+I/SpekDelete: sel: 换不出相册条目：content://media/external/images/media/21911
+I/SpekEffect: 跟删清图 152a44c1-9743-4aa1-a146-cc44d9713a1b 共 1 个小图文件
+I/SpekDelete: sel: 失效空位 1 条，已清掉 App 记录
+I/SpekDelete: sel: 全是失效空位，收口
+```
+
+杀进程重启：图库 **36 张/共 36 张**，日期段只剩 7月17日(21) 与 5月25日(15)，这张不再回来 ✓
+（`/data/user/0/.../effect-thumbs-512-v1` 本机没 root 读不了，以 `跟删清图 … 共 1 个小图文件` 为准）。
+之后把备份 `adb push` 回 `DCIM/Camera` 并用 `content call --method scan_volume` 重扫，
+系统相册里这张以新 `_id=21978` 复位，字节数一致（文件名大小写变成 `.JPG`）。
+
+两条要你晓得的实话：
+
+1. **App 不监听相册变化**。跟删的收口只挂在 App 自己发起的「相册删除」上（`hidePhotosByUri → removeAsset`）。
+   你在系统相册里删掉一张，App 图库不会自动少一张，得再走一次「相册删除」才会清——这条是设计现状，
+   不是你测出来的 bug；要真"跟随"，得加 MediaStore 观察或每次进页探测。
+2. **收口那一刻界面还是 37 张**。日志已经清了记录，但列表没即时刷新，杀进程重启才见 36 张。
+   这条我列进遗留，等你要不要马上补一句 refresh。
+
+### 七、真机取证数字（1.3.8 / 1014，PLJ110 / Android 17）
+
+- 装机：`versionCode=1014`、`versionName=1.3.8`、`lastUpdateTime=2026-12-04 11:10:57`（后被覆盖），
+  签名仍是 `A11FC44C…3CC34B`；APK 53,567,754 字节，SHA-256 `2716F7FA…498F`。
+- 日期栏张数：12月4日「1 张」+ 7月17日「21 张」+ 5月25日「15 张」= 37，与实际一致。
+- 折叠：点「收起 7月17日」→ 该 21 张整段消失、按钮文案变「展开 7月17日」、5月25日 上移；再点还原。
+- 整日全选（列表）：7月17日「已选 0/21 张」→ 点「全选本日」→「已选 21/21 张」+ 按钮变「取消本日」，
+  同屏 12月4日 仍是「已选 1/1 张」，没被牵连。
+- 整日全选（首页宫格）：「已选 0/1 张」→「全选本日」→「已选 1/1 张」+「取消本日」，
+  可见勾选框同步 true；宫格勾选态日期栏同样带张数。
+- 行高：列表首行 `[60,894][876,1224]` = 330px（改版前 434px）。
+- 闪退回归：同一 PID 3914 连续 **42 次切档**（默认↔日期↑↔日期↓）+ 84 次上下滚动 +
+  28 次列表↔宫格来回，**0 异常**，`logcat -b crash` 与 dropbox 再无 `already used`。
+- 顺带学到：`input motionevent DOWN+UP` 打在列表行的**缩略图**上能进勾选，打在星级/色标那条控件上就
+  被控件吃掉；多选态的筛选条是 compact 版，排列按钮中心 (501,408)，跟浏览态 (538,396) 不是一个口径。
+
+### 八、遗留与待你拍板
+
+- 跟删收口后列表没即时刷新（上面第 2 条）。
+- 宫格空态「导入照片」只改了回调接线，真机造不出"空库"（37 张得删干净才进那个态），
+  所以这条只有代码级取证。
+- 折叠态是内存态，杀进程重置；要不要进 prefs 你定。
+- 分页时「N 张」只算已加载部分，要不要按整天全量计数你定。
+- 多选态 compact 筛选条坐标与浏览态不同口径，要不要统一。
+- androidTest 只做到"能编译"，套件从没真机跑过（要动 `testBuildType` 或签名口径）。
+- r63/r64 旧账未动：`大小 0.94`、`曝光 +4.9` 两处参数未复原；`dots` / `data` 日期印字仍是两套实现；
+  lcd 样式下 ISO 画成像「150」；正式线 `C:\dev\speklabcam` 仍在 `v1.2.1` 未推送未建 Release，
+  下一版正式线取 **1015**。
