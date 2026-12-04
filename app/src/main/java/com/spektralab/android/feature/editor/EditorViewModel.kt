@@ -1195,11 +1195,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun isEffectThumbnail(uri: Uri) = uri.toString() in effectThumbKeys
 
-    /** 缩略图优先取编辑页渲染过的成品；没渲染过、或缓存被系统清掉，交回原来的原图解码。
+    /** 缩略图优先取编辑页渲染过的成品；没有就取图库常驻的原图基准图（也是定住的一张）；
+     *  再没有才交回调用方原来的原图解码路径。
      *  只在后台线程调用；记到 effectThumbKeys 里由调用方回主线程后补。 */
     private fun effectThumbFor(uri: Uri): Bitmap? = runCatching {
         val key = EditStore.savedPhotoKey(app, uri) ?: return null
         EffectThumbnailStore.get(app, key.first, key.second)
+            ?: EffectThumbnailStore.getOriginal(app, key.first)
     }.getOrNull()
 
     /** 首页预览框在冷启动时用的画面：编辑页一张照片都还没载入，直接去工作台存档里拿「当前那张」——

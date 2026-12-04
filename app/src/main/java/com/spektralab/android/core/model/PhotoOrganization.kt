@@ -22,6 +22,19 @@ internal data class PhotoOrganization(
 
 internal data class PhotoAlbum(val id: String, val name: String, val count: Long)
 
+/** 排列方式。IMPORT 是这套库一直以来的默认序（按导入先后与编辑先后）；
+ *  DATE_* 按拍摄日期排，读不到拍摄日期的行退回自己的入库/编辑时间，不会掉到最后看不见。 */
+internal enum class PhotoSortOrder(val id: String) {
+    IMPORT("import"), DATE_ASC("date_asc"), DATE_DESC("date_desc");
+
+    /** 日期序才需要在列表和宫格里插日期分隔标注。 */
+    val byDate: Boolean get() = this != IMPORT
+
+    companion object {
+        fun fromId(id: String?): PhotoSortOrder = entries.firstOrNull { it.id == id } ?: IMPORT
+    }
+}
+
 internal data class PhotoLibraryFilter(
     val albumId: String? = null,
     val minimumRating: Int = 0,
@@ -29,6 +42,8 @@ internal data class PhotoLibraryFilter(
     val unratedOnly: Boolean = false,
     /** 「未分组」：只看没有任何相册归属的照片，与指定相册互斥。 */
     val ungroupedOnly: Boolean = false,
+    /** 排列方式，只改顺序、不算筛选，所以不进 active。 */
+    val sort: PhotoSortOrder = PhotoSortOrder.IMPORT,
 ) {
     init {
         require(minimumRating in 0..5 && !(unratedOnly && minimumRating > 0))

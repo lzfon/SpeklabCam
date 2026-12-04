@@ -74,6 +74,7 @@ internal fun LibraryFilterBar(controller: SavedPhotosController, enabled: Boolea
                               compact: Boolean = false) {
     var albumMenu by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
     val activeAlbum = controller.organization.albums.firstOrNull { it.id == controller.filter.albumId }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // compact（滚动到顶后）只留右侧那行字，筛选控件、计数都不占位置。
@@ -114,6 +115,26 @@ internal fun LibraryFilterBar(controller: SavedPhotosController, enabled: Boolea
                     }
                 }
             }
+            // 排列方式：紧挨在筛选左边，只改顺序、不改筛选条件，选完记住（首页宫格跟着一起变）。
+            Box {
+                OutlinedButton(onClick = { sortMenu = true }, enabled = enabled, shape = TheiaShapes.control,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier.heightIn(min = 40.dp)) {
+                    Icon(Icons.Rounded.Sort, null, Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(sortShortLabel(controller.filter.sort), maxLines = 1, fontSize = 13.sp)
+                }
+                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    com.spektralab.android.core.model.PhotoSortOrder.entries.forEach { option ->
+                        DropdownMenuItem(text = { Text(sortLabel(option)) }, onClick = {
+                            sortMenu = false; controller.applySort(option)
+                        }, leadingIcon = {
+                            Icon(if (controller.filter.sort == option) Icons.Rounded.CheckCircle
+                                else Icons.Rounded.RadioButtonUnchecked, null, Modifier.size(18.dp))
+                        })
+                    }
+                }
+            }
             FilledTonalButton(onClick = { filters = true }, enabled = enabled, shape = TheiaShapes.control,
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 modifier = Modifier.heightIn(min = 40.dp)) {
@@ -151,8 +172,10 @@ internal fun LibraryFilterBar(controller: SavedPhotosController, enabled: Boolea
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
             }
-            if (!compact && controller.filter.active) TextButton(onClick = { controller.applyFilter(PhotoLibraryFilter()) },
-                enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp),
+            // 清除筛选只清条件，排列方式保持用户选的这一档。
+            if (!compact && controller.filter.active) TextButton(onClick = {
+                controller.applyFilter(PhotoLibraryFilter(sort = controller.filter.sort))
+            }, enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp),
                 modifier = Modifier.height(40.dp)) {
                 Text(stringResource(R.string.library_filter_clear), style = MaterialTheme.typography.bodySmall, maxLines = 1)
             }
@@ -418,4 +441,17 @@ internal fun InlineOrganizer(photo: SavedPhoto, controller: SavedPhotosControlle
             }
         }
     }
+}
+
+/** 排列方式：按钮上要短，一行四控件挤不动；下拉里再写全。 */
+internal fun sortShortLabel(sort: com.spektralab.android.core.model.PhotoSortOrder): String = when (sort) {
+    com.spektralab.android.core.model.PhotoSortOrder.IMPORT -> "默认"
+    com.spektralab.android.core.model.PhotoSortOrder.DATE_ASC -> "日期↑"
+    com.spektralab.android.core.model.PhotoSortOrder.DATE_DESC -> "日期↓"
+}
+
+internal fun sortLabel(sort: com.spektralab.android.core.model.PhotoSortOrder): String = when (sort) {
+    com.spektralab.android.core.model.PhotoSortOrder.IMPORT -> "按导入先后与编辑先后"
+    com.spektralab.android.core.model.PhotoSortOrder.DATE_ASC -> "按日期排列 · 早到晚"
+    com.spektralab.android.core.model.PhotoSortOrder.DATE_DESC -> "按日期排列 · 晚到早"
 }

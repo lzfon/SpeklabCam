@@ -1871,3 +1871,96 @@ Compose 的 `BackHandler` 是**后组合的（子级）覆盖先组合的（父�
 - 这轮取证只在首页宫格长按第一格做勾选，没有再改任何照片参数；上一轮留下的 `大小 0.94`、`曝光 +4.9` 仍未复原。
 - 正式线未动：`C:\dev\speklabcam` 仍在 `be7b03d`，tag `v1.2.1` → `f9e19ac`，versionCode 1010。
   本轮测试线用掉 1012，正式线下一版应取 1013。
+
+## R64（2026-12-04）缩略图防丢+跟删+定住 · 图库三列宫格 · 拖动连选 · 排列方式三档
+
+测试线 `C:\dev\speklabcam-revamp`（分支 revamp，包名 `com.spektralabcam.revamp`），基线 r63 提交 `80b79b5`。
+本轮把你上一轮点头的 1、2 与"预生成"合并做完，另外加了宫格切换、拖动连选、排列方式三件事，
+版本 1012 → **1013 / 1.3.7**。
+
+### 一、口径按你的原话改硬的地方
+
+- 上轮我说"预生成单独立项"，你直接推翻：**不要一个一个刷出来**。所以原图底生成并入本轮，
+  并且取消一切"为省空间而重渲"的逻辑——总量保险丝从 64MB 抬到 512MB，内存缓存 16→40 张，并发 2→4 路。
+- 缩略图一旦落盘就定住：读取顺序 `效果图(当前修订) → 效果图(最新) → 原图底 → 现场解原片并回写原图底`，
+  只有编辑真正渲染出新修订才整张替换。编辑页的工作台条与首页预览框也走同一读序（原先只认效果图，
+  没有就现场解码），这样进出的每一处都是"立刻有图"。
+- 宫格"不显示打星打色"按字面做成**什么都不显示**（连只读角标也没留），这条可回退，等你一句话。
+- 宫格单格尺寸与首页统一：内缩 21dp + 列缝 6dp → 1080 宽机器上 320 物理像素（我第一版写成 20dp，
+  算出来 308，逐像素口径不允许这种差，装机前就改掉了）。
+
+### 二、实现要点（12 改 + 4 新建）
+
+1. `EffectThumbnailStore.kt` 整文件重写：目录 `noBackupFilesDir/effect-thumbs-512-v1`、一次性搬家、
+   `-orig` 原图底一类两键、`get/put` 收敛进统一 `write()`、新增 `removeAsset` / `pruneOrphans` /
+   `presentAssetIds`；`removeOtherRevisions` 用 `toLongOrNull` 筛修订号，绝不会把 `orig` 当旧修订删掉。
+2. 新建 `SourceThumbnail.kt`：把原先长在 `SavedPhotosController.decode` 里的
+   "inSampleSize 缩放 + RAW 只取 EXIF 内嵌图"抽出来共用，长边与 store 同源（512）。
+3. 新建 `LibraryThumbJob.kt`：缺小图的解一张原图底、缺 `captured_at` 的回填日期（EXIF →
+   MediaStore `DATE_TAKEN` → 留 NULL），进程内 `tried` 去重，队列跑空时做一次孤儿回收。
+4. `SavedPhotoRepository.kt`：schema v6（`captured_at INTEGER` + `asset_captured` 索引）、
+   `SavedPhoto.capturedAt`（放最后带默认值，位置参数构造的审计文件不破）、`orderBy(sort)` 三档、
+   `setCapturedAt`、`visibleAssetIds`；`require(db.version in 0..6)`。
+5. 跟删只收一个口：`EditStore.hidePhotosByUri()` 成功后逐张 `removeAsset`，另加
+   `EditStore.visibleAssetIds` 门面给回收用。
+6. `PhotoOrganization.kt` 加 `PhotoSortOrder(IMPORT / DATE_ASC / DATE_DESC)` 与 `filter.sort`，
+   `sort` 不进 `active`；`PhotoLibraryOrganizationUi.kt` 加"排列方式"下拉与 `sortLabel`，
+   "清除筛选"改成 `PhotoLibraryFilter(sort = controller.filter.sort)` 保住排序档。
+7. `SavedPhotosScreen.kt` 整文件重写 + 新建 `LibraryDateGroup.kt`：列表与宫格共用同一份
+   `libraryRows()` 摊平结果，日期档插 `LibraryDayDivider` 跨整行；行内容抽成
+   `GalleryThumb` / `GalleryRowMenu` / `EmptyLibrary` 给两态共用；宫格走
+   `LazyVerticalStaggeredGrid` + `item(span = FullLine / SingleLane)`。
+8. 新建 `DragMultiSelect.kt`：见第四节，这套是本轮唯一"边测边改"的部件。
+9. `app/build.gradle.kts` → 1013 / 1.3.7，注释写清"1010 正式线 / 1011 r62 / 1012 r63 / 1013 r64，
+   下一版正式线 1014"；`SourceRecoveryStorageAudit.kt` 的 `db.version == 5` 同步改 6，
+   否则装机审计套件会被这次迁移打挂。
+
+### 三、编译期一次过的错（都是新建/重写文件，值得记）
+
+首次 `assembleRelease` 报 9 条，逐条是：
+`relocateFromCache` 用表达式体 + 内部 `return` 导致返回类型推断成 `Result<Int>`（改成块体 + `return@runCatching`）；
+`UiPrefs.librarySort` 实际叫 `librarySortId`；`SavedPhotosScreen` 漏 `BackHandler` 导入；
+`PaddingValues` 没有 `horizontal=` 与 `top=` 混用的构造（必须 `start/end/top/bottom` 四个）；
+`combinedClickable` 与 staggered `items(span=)` 需要 `@OptIn(ExperimentalFoundationApi)`；
+`LayoutCoordinates.positionInWindow()` 在这个版本没有公开（用 `boundsInWindow().topLeft`）；
+`PointerInputChange.eventTime` 不存在（改用 `System.currentTimeMillis()` 差值）。
+编辑器那条 `effectThumbFor` 我先写成 `EditStore.findSavedAssetByUri`（无此函数），
+改成 `EffectThumbnailStore.getOriginal(context, assetId)` 这一支后通过。
+**本 Windows 环境的 gradlew 不可用**（wrapper 的 `gradle-8.13-bin.zip` 解压失败、只剩 .lck），
+必须直调 `C:\dev\gradle\gradle-8.13\bin\gradle.bat` 并设 `GRADLE_USER_HOME=C:\dev\gradle`。
+
+### 四、拖动连选：第一版进不了扫选，取证逼出的条件修正
+
+- 现象：图库宫格 `DOWN → 800ms → MOVE(跳 130px)×N → UP`，屏幕纹丝不动，既不勾选也不选中和；
+  首页同一套反而弹了"这张照片不在当前工作台上"的**单击**对话框。
+- 原因两条：① 进入条件我写成"按够时间**且这一帧仍在 touchSlop 内**"，adb 注入是一步跳远，
+  永远不会"仍在原点"，真人手指是连发几像素的小 MOVE 才碰得到这个条件；② 判定"命中格子"要减掉容器原点，
+  首页容器原点是 `(0,288)`，早期一次误判是因为我按 r63 的坐标（y=394）点在 288 以下的顶栏区域，
+  那本来就不该进扫选——不是代码错，是坐标错。
+- 改成：**没按够时间就动 = 判定为滚动/普通点击，整轮交回子节点；按够时间之后才动 = 进入扫选**，
+  不再要求当前帧仍在原点。改完两处实测均通过（图库 3 张、首页 3 张），并留了 `SpekDrag` 日志
+  （按下点、是否命中、登记格数、容器原点、进入扫选时刻）便于以后复测。
+- 取证教训：`input keyevent 4` 连按两次把 App 直接退到后台（前台变回 `com.larus.nova`），
+  之后那轮"拖选没反应"全是测在豆包聊天页上，数据作废重测。以后**不用 keyevent 4 退出勾选**，
+  勾选态一律点"已选N张，点击取消"（实测坐标 540,1836）。
+
+### 五、装机现场与通道变化
+
+- 手机 IP 变了：`192.168.31.43`（原来 131）。mDNS 传输名 `adb-3B161K00ZXU00000-x3ABUd._adb-tls-connect._tcp`
+  这次在一轮掉线重连后 **adb 不再自动接上**，改用 `adb connect 192.168.31.43:33371`（tls 端口）成功；
+  `:5555` 也能连。以后先试 mDNS 名，不通就直接 `connect <ip>:<tls端口>`，端口从 `adb mdns services` 取。
+- 中途 PC 环境掉线一次，恢复后 adb daemon 也重启过（`device offline` 一次），一律以
+  `dumpsys window | grep mCurrentFocus` + `ps -A` 复核没崩再判功能。
+- 现场收尾状态：图库页列表态、排列"默认"、无勾选、无筛选；首页仍是三列宫格。
+  本轮**没有改任何照片参数**；r63 遗留的 `大小 0.94`、`曝光 +4.9` 仍未复原。
+
+### 六、遗留
+
+- 跟删没走真机闭环（要动库里的照片，等你点名）；`pruneOrphans` 实机删 0 个，属"没有孤儿"而非"回收失效"。
+- 宫格态缺"⋮"入口：移除 / 版本 / 整理 / 校验原片 / 重链原片 五项在宫格下点不到，要不要补长按菜单等你定。
+- 宫格态是否保留只读的星数+色点角标（你说"不显示打星打色"，我做成了全不显示），等你定。
+- androidTest 源集 30 处编译错（`EditTemplateAudit` 12、`TableOutputCoreAudit` 4，另 7 个文件各 2），
+  全部在本轮未触碰的文件里，r63 提交上就已是坏的，装机审计套件这轮没法跑，需要单独一轮清账。
+- `dots` / `data` 两种日期印字样式仍是引擎与 App 两套实现；lcd 样式下 `ISO` 画成像"150"未特殊处理。
+- 正式线未动：`C:\dev\speklabcam` 仍在 `be7b03d`，tag `v1.2.1` → `f9e19ac`，versionCode 1010；
+  下一版正式线取 **1014**。

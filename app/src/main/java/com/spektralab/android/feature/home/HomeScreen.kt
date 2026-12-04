@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
@@ -102,6 +103,13 @@ import com.spektralab.android.ui.components.captureDay
 import com.spektralab.android.ui.components.captureReadouts
 import com.spektralab.android.ui.components.rememberSourcePhotoInfo
 import com.spektralab.android.ui.components.UiPrefs
+import com.spektralab.android.ui.components.LibraryDayDivider
+import com.spektralab.android.ui.components.LibraryRow
+import com.spektralab.android.ui.components.dragMultiSelect
+import com.spektralab.android.ui.components.dragSelectContainer
+import com.spektralab.android.ui.components.dragSelectTarget
+import com.spektralab.android.ui.components.libraryRows
+import com.spektralab.android.ui.components.rememberDragSelectState
 import com.spektralab.android.ui.theme.TheiaShapes
 
 /**
@@ -259,7 +267,7 @@ internal fun HomeScreen(
                 if (UiPrefs.homeShowLibraryGrid) {
                     HomeLibraryWaterfall(vm, picked, onToggle = { id ->
                         picked = if (picked.contains(id)) picked - id else picked + id
-                    }, onOpen = { uri ->
+                    }, onSelect = { id -> picked = picked + id }, onOpen = { uri ->
                         if (!busy && !vm.requestLibraryOpen(uri)) onOpenEditor()
                     })
                 } else {
@@ -677,20 +685,24 @@ private fun HomeSessionPane(
 
 /**
  * 瀑布流形式：图库照片按设定列数（2 或 3 列）错落铺开（每格保持原片比例，参照 Lightroom），只显示缩略图本身。
- * 单击进编辑页，长按进入勾选；勾选态下返回键与手势返回先清空勾选。
+ * 单击进编辑页，长按进入勾选，按住再拖动就连着选（拖过的每一格自动进集合，列表不会跟着滚）。
+ * 勾选态下返回键与手势返回先清空勾选。「按日期排列」时每天前头插一条日期分隔，跨整行。
  */
 @Composable
 private fun HomeLibraryWaterfall(
     vm: EditorViewModel,
     picked: Set<String>,
     onToggle: (String) -> Unit,
+    onSelect: (String) -> Unit,
     onOpen: (Uri) -> Unit,
 ) {
     val controller = vm.savedPhotos
     val state = rememberLazyStaggeredGridState()
+    val drag = rememberDragSelectState()
+    val rows = libraryRows(controller.photos, controller.filter.sort.byDate)
     LaunchedEffect(Unit) {
-        // 只看整个图库：把图库页可能留下的筛选条件清掉。
-        if (controller.filter.active) controller.applyFilter(PhotoLibraryFilter())
+        // 只看整个图库：把图库页可能留下的筛选条件清掉；排列方式是用户自己选的，留着不动。
+        if (controller.filter.active) controller.applyFilter(PhotoLibraryFilter(sort = controller.filter.sort))
         controller.refresh()
     }
     val atEnd by remember(state) {
@@ -713,27 +725,53 @@ private fun HomeLibraryWaterfall(
         return
     }
 
-    LazyVerticalStaggeredGrid(
-        columns = StaggeredGridCells.Fixed(UiPrefs.homeGridColumns),
-        modifier = Modifier.fillMaxSize(),
-        state = state,
-        contentPadding = PaddingValues(top = 2.dp, bottom = 74.dp),
-        verticalItemSpacing = 6.dp,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        items(controller.photos, key = { it.assetId }) { photo ->
-            DisposableEffect(photo.assetId, photo.uri) {
-                controller.thumbnail(photo)
-                onDispose { controller.cancelThumbnail(photo.assetId) }
+    Box(Modifier.fillMaxSize()
+        .dragSelectContainer(drag)
+        .dragMultiSelect(drag, enabled = !controller.loading && !controller.selection.pending, onEnter = onSelect)) {
+        if (drag.dragging) Text("拖动中：经过的照片会被选中",
+            Modifier.align(Alignment.TopCenter).padding(top = 2.dp)
+                .background(Color.Black.copy(alpha = .55f), RoundedCornerShape(11.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall, color = Color.White)
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(UiPrefs.homeGridColumns),
+            modifier = Modifier.fillMaxSize(),
+            state = state,
+            contentPadding = PaddingValues(top = 2.dp, bottom = 74.dp),
+            verticalItemSpacing = 6.dp,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(rows, key = { row ->
+                when (row) {
+                    is LibraryRow.Photo -> row.photo.assetId
+                    is LibraryRow.Day -> "day-${row.label}-${row.byCapture}"
+                }
+            }, span = { row ->
+                when (row) {
+                    is LibraryRow.Day -> StaggeredGridItemSpan.FullLine
+                    is LibraryRow.Photo -> StaggeredGridItemSpan.SingleLane
+                }
+            }) { row ->
+                when (row) {
+                    is LibraryRow.Day -> LibraryDayDivider(row)
+                    is LibraryRow.Photo -> {
+                        val photo = row.photo
+                        DisposableEffect(photo.assetId, photo.uri) {
+                            controller.thumbnail(photo)
+                            onDispose { controller.cancelThumbnail(photo.assetId) }
+                        }
+                        HomeWaterfallTile(photo, controller.thumbnails[photo.assetId], picked.contains(photo.assetId),
+                            modifier = Modifier.dragSelectTarget(drag, photo.assetId),
+                            onClick = { if (picked.isEmpty()) onOpen(Uri.parse(photo.uri)) else onToggle(photo.assetId) },
+                            onLongClick = { onToggle(photo.assetId) })
+                    }
+                }
             }
-            HomeWaterfallTile(photo, controller.thumbnails[photo.assetId], picked.contains(photo.assetId),
-                onClick = { if (picked.isEmpty()) onOpen(Uri.parse(photo.uri)) else onToggle(photo.assetId) },
-                onLongClick = { onToggle(photo.assetId) })
-        }
-        if (controller.loading) item {
-            Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary)
+            if (controller.loading) item {
+                Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
     }
@@ -742,13 +780,14 @@ private fun HomeLibraryWaterfall(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun HomeWaterfallTile(photo: SavedPhoto, bitmap: Bitmap?, selected: Boolean,
+                              modifier: Modifier = Modifier,
                               onClick: () -> Unit, onLongClick: () -> Unit) {
     // 每格按缩略图的真实比例决定高度，形成错落；还没解码出来时先占 1:1。
     val ratio = if (bitmap != null && bitmap.height > 0) {
         bitmap.width.toFloat() / bitmap.height.toFloat()
     } else 1f
     Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .aspectRatio(ratio.coerceIn(0.45f, 2.4f))
             .clip(RoundedCornerShape(6.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
