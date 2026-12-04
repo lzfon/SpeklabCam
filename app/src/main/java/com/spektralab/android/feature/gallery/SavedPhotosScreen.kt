@@ -101,7 +101,8 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
     val grid = UiPrefs.galleryShowGrid
     val drag = rememberDragSelectState()
     // 摊平一次：默认排列时就是照片本身；按日期排列时每天前头插一条日期分隔（带张数、可折叠）。
-    // 折叠是本次运行内的状态，图库与首页各一份；切列表/宫格不会把折叠丢掉，也不会串到首页。
+    // 折叠是临时的：离开这个页面就清掉，下次进来所有日期段都是全铺开的（不跨次保留，也不进 prefs）。
+    DisposableEffect(Unit) { onDispose { LibraryDayCollapse.reset(LibraryDayCollapse.GALLERY) } }
     val collapsedDays = LibraryDayCollapse.collapsed(LibraryDayCollapse.GALLERY)
     val rows = libraryRows(controller.photos, controller.filter.sort.byDate, collapsedDays)
     fun back() { if (selection.active) selection.clear() else onBack() }

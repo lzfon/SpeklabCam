@@ -2111,3 +2111,69 @@ I/SpekDelete: sel: 全是失效空位，收口
 - r63/r64 旧账未动：`大小 0.94`、`曝光 +4.9` 两处参数未复原；`dots` / `data` 日期印字仍是两套实现；
   lcd 样式下 ISO 画成像「150」；正式线 `C:\dev\speklabcam` 仍在 `v1.2.1` 未推送未建 Release，
   下一版正式线取 **1015**。
+
+## R66（2026-12-04）跟删收口即时刷新 + 折叠不跨次保留（测试线 1.3.9 / 1015）
+
+### 一、本轮范围
+
+r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条代码改动，第三条只确认口径：
+
+1. 跟删/移除收口之后列表要即时刷新——**做**。
+2. 日期栏折叠默认全铺开、每次打开都不折叠——**做**（r65 那版是进程内内存态，切页不丢，不符）。
+3. 浏览态列表不显示照片名——**就是你要的**，不改代码。
+
+### 二、改动落点
+
+- `feature/gallery/PhotoSelectionController.kt`
+  - 新增 `private fun refreshSoon() { scope.launch { refresh() } }`。
+  - `startGalleryDelete()` 的 `missing.isNotEmpty()` 分支：`hidePhotosByUri` 之后按 `assetId`
+    把这些空位从 `selected` 里摘掉，再 `refreshSoon()`；「全是失效空位，收口」的 `return@launch`
+    前后勾选态与列表口径一致。
+  - `finishGalleryDelete()` 里「一张都没删成」那条 `refresh()` 换成 `refreshSoon()`。
+  - 「真删成功」那条本来就在 `scope.launch` 里做库同步再 `refresh()`，顺序天然安全，不动。
+- `ui/components/LibraryDateGroup.kt`：`LibraryDayCollapse` 新增 `reset(scope)`，注释改成
+  「不进 prefs，且不跨次保留——每次离开页面就清空」。
+- `feature/gallery/SavedPhotosScreen.kt`：`DisposableEffect(Unit) { onDispose { reset(GALLERY) } }`。
+- `feature/home/HomeScreen.kt`：首页宫格那屏同样挂 `onDispose { reset(HOME) }`。
+- `app/build.gradle.kts`：`versionCode = 1015`、`versionName = "1.3.9"`，版本注释补记 1015 归测试线 r66。
+
+### 三、刷新的两层根因（这条最值钱）
+
+- 表层：失效空位分支压根没发刷新，只写了库。
+- 深层：即便发了也会被吞。`SavedPhotosController.fetch()` 开头是
+  `if (selection.pending || sourceJob?.isActive == true || opening) return`，而删除协程体的
+  `finally { if (deleteConsent == null && !deletePermissionRequested) pending = false }`
+  要到协程体跑完才执行——收口点上就地调 `refresh()` 正撞在 `pending == true` 上。
+  所以刷新必须 `scope.launch` 排到这一轮之后。杀进程重启才更新，就是这条守卫的表现。
+
+### 四、构建与装机
+
+- `gradle --offline :app:assembleRelease`（前台，`GRADLE_USER_HOME=C:\dev\gradle`、
+  `JAVA_HOME=C:\dev\jdk\jdk-21.0.2`）：第一次 1m24s、改 `refreshSoon` 后 41s，`BUILD SUCCESSFUL`；
+  只剩 `Icons.Rounded.ViewList` 那条既有 deprecation 警告。
+- 包：`C:\dev\rel\speklabcam-revamp-1.3.9-arm64-release-signed.apk`，
+  SHA-256 `9F81395C6B19D3812B262D92522FF978F72B147D63C4B1B5764CD48A0358FA3F`。
+- `adb -s 192.168.31.131:39049 install -r` → `Success`；`dumpsys package` 核对
+  `versionCode=1015`、`versionName=1.3.9`、`lastUpdateTime=2026-12-04 13:03:18`。
+- 中途一次疏漏已纠：第一遍只改了 `versionCode`，装机后 `dumpsys` 显示 `versionName` 还是 1.3.8，
+  补改重打——以后出包必须两样一起核对 `dumpsys` 回读。
+
+### 五、真机取证状态
+
+跑第一条取证时 `dumpsys window | grep mCurrentFocus` 显示前台是
+`com.ss.android.ugc.aweme`（你在刷抖音），`am start` 抢不过来也不该抢，本轮就此停手。
+待手机让出来后要实测两条：
+
+1. 造一张「相册已删、App 还在」的空位 → 勾选 → 相册删除 → **不杀进程**直接看张数是否立刻 -1，
+   并核 `SpekDelete: sel:` 日志与界面一致。
+2. 进图库 → 收起某一天 → 返回首页 → 再进图库 → 该天应重新全铺开；首页宫格同样验一次。
+
+### 六、遗留
+
+- **版本口径更正**：R65 那节末尾写的"下一版正式线取 1015"作废，1015 已被测试线 r66 用掉，
+  正式线下一版取 **1016**。
+- 两条改动只有代码级 + 编译装机级证据，真机验收未跑（见第五节）。
+- App 不监听相册变化（跟删只挂在 App 自己发起的「相册删除」上）这条语义未改，你也还没要求改。
+- 宫格空态「导入照片」真机点击仍未取证；androidTest 套件仍未真机跑（签名不一致）。
+- r63/r64 旧账未动：`大小 0.94`、`曝光 +4.9`、`dots`/`data` 两套印字实现、lcd 下 ISO 画成像「150」、
+  正式线 `v1.2.1` 未推送未建 Release。

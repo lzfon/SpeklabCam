@@ -83,7 +83,8 @@ internal fun formatLibraryDay(millis: Long): String {
 }
 
 /**
- * 日期折叠状态：只记在本次运行里（不进 prefs，重启图库默认全展开），
+ * 日期折叠状态：不进 prefs，而且**不跨次保留**——每次离开页面就清空（`reset`），
+ * 所以「每次打开都是全铺开」，折叠只是这一次浏览里的临时动作。
  * 图库页和首页各记各的一份，互不影响。用 mutableStateMapOf 让 Compose 能跟着重算。
  */
 internal object LibraryDayCollapse {
@@ -99,6 +100,9 @@ internal object LibraryDayCollapse {
         val current = collapsed(scope)
         scopes[scope] = if (dayMillis in current) current - dayMillis else current + dayMillis
     }
+
+    /** 离开页面时清掉这一份：下次进来所有日期段都是展开的。 */
+    fun reset(scope: String) { if (scopes.containsKey(scope)) scopes.remove(scope) }
 }
 
 /**

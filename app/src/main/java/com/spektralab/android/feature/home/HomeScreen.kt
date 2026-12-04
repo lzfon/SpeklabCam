@@ -709,6 +709,8 @@ private fun HomeLibraryWaterfall(
         if (controller.filter.active) controller.applyFilter(PhotoLibraryFilter(sort = controller.filter.sort))
         controller.refresh()
     }
+    // 日期折叠不跨次保留：离开这一屏就清空，下次进首页宫格所有日期段都是全铺开的。
+    DisposableEffect(Unit) { onDispose { LibraryDayCollapse.reset(LibraryDayCollapse.HOME) } }
     val atEnd by remember(state) {
         derivedStateOf {
             val last = state.layoutInfo.visibleItemsInfo.lastOrNull()

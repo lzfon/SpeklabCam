@@ -563,3 +563,24 @@ EXIF 的日期时间字符串本身不带时区标记，媒体库会按 UTC 记�
   跟删收口后列表即时刷新没跟上（上面第 ② 点）；r63/r64 旧账未动：`大小 0.94`、`曝光 +4.9`
   两处参数未复原，`dots`/`data` 日期印字仍是两套实现，lcd 下 ISO 画成像「150」，
   正式线 v1.2.1 仍未推送未建 Release。
+
+### r66（2026-12-04）跟删/移除收口即时刷新、日期折叠改成不跨次保留（1.3.9 / 1015）
+
+- 跟删即时刷新（你拍板"要即时刷新"）：`startGalleryDelete()` 的「失效空位」分支原来只写库
+  （`EditStore.hidePhotosByUri`）就 `return@launch`，一次刷新都不发——这就是上一轮日志明明清了、
+  界面还挂 37 张的第一层原因。现在补上「按 assetId 把空位从勾选里摘掉 + 收口刷新」，
+  `finishGalleryDelete()` 里「一张都没删成」那条也一并走同一个口径。
+- 第二层根因更关键：`SavedPhotosController.fetch()` 开头有 `if (selection.pending) return` 的守卫，
+  而 `pending` 要等协程体的 `finally` 才落回 false——**就地调 `refresh()` 会被这道守卫直接吞掉**。
+  所以新增 `refreshSoon()`（`scope.launch { refresh() }`），把这次刷新排到收口走完之后再执行。
+  这条也顺带解释了 r65 里"删除成功路径"为何偶尔同样不刷。
+- 折叠口径按你的拍板改：`LibraryDayCollapse` 加 `reset(scope)`，图库页（GALLERY）与首页宫格（HOME）
+  各挂 `DisposableEffect(Unit) { onDispose { reset(...) } }`——离开那一屏就清空，每次打开都全铺开；
+  仍然不进 prefs、也不串到另一屏。同一次浏览里列表↔宫格来回切不会把折叠抖掉。
+- 浏览态列表不显示照片名：确认这就是你要的口径（只在多选态留名称列），r65 的实现维持不动；
+  原来 434px 的锅确实是那列被挤成 0 宽、把照片名竖排撑高，不是高度参数写错。
+- 版本：测试线 `1.3.9 / 1015`，包 `C:\dev\rel\speklabcam-revamp-1.3.9-arm64-release-signed.apk`，
+  已 `install -r` 成功（`lastUpdateTime` 13:03:18）。版本号计数器两线共用，1015 被测试线用掉，
+  **正式线下一版改取 1016**。
+- 未真机取证：跑取证时手机前台是抖音（`com.ss.android.ugc.aweme`），没占屏幕硬来；
+  「删除后张数立刻变」「收起后离开再进全铺开」两条等你让出手机再实测。
