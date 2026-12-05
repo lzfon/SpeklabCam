@@ -17,24 +17,29 @@
 
 ## 二、本项目可以当场验证的硬事实
 
-1. **网络权限只有一条用途：连相机**。自 1.2.0 起支持相机联机（PTP/IP），因此新增
+1. **网络权限只有一条用途：连相机**。自 1.2.0 起支持相机联机，1.3.0 起扩到佳能（USB / CCAPI 无线）与索尼（USB / PTP-IP 无线），因此有
    `INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_STATE` / `CHANGE_NETWORK_STATE`
-   与 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`；除此之外仍**不含广告 SDK 与统计 SDK**，也没有任何上传代码。
+   与 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`POST_NOTIFICATIONS`（联机保活那条通知）；
+   除此之外仍**不含广告 SDK 与统计 SDK**，也没有任何上传代码。
    ```
-   aapt2 dump badging speklabcam-1.2.1-arm64-release-signed.apk | findstr uses-permission
+   aapt2 dump badging speklabcam-1.3.9-arm64-release-signed.apk | findstr uses-permission
    ```
    完整清单是：`READ_MEDIA_IMAGES`、`READ_EXTERNAL_STORAGE(≤32)`、`ACCESS_MEDIA_LOCATION`、
    `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `FOREGROUND_SERVICE_MEDIA_PROCESSING`、`WAKE_LOCK`、
-   以及上面那六条联机相关权限。读相册、导出带 GPS、批量导出与联机后台常驻各对应一条，没有多余申请。
-   全仓库唯一的 socket 调用在 `NikonPtpClient.kt`（`command.connect` / `events.connect`），目的地址是
-   相机热点默认 `192.168.1.1`，或同网段手填地址），端口是尼康 PTP/IP 的 15740；
-   源码里没有 HTTP 客户端、没有上传接口、没有任何第三方网络库依赖。
+   以及上面那六条联机相关权限与 `POST_NOTIFICATIONS`。读相册、导出带 GPS、批量导出与联机后台常驻各对应一条，没有多余申请。
+   网络侧只有「相机联机」这一族实现，目标地址是相机热点默认 `192.168.1.1`、同网段手填地址或相机自己播出来的 IP，
+   端口是各家 PTP/IP 与 CCAPI 的固定端口（15740 / 8080 一类）：
+   - 尼康：`NikonPtpClient.kt` 的 `command.connect` / `events.connect`；
+   - 索尼：`sony/SonyPtpIpClient.kt` 的 PTP-IP socket；
+   - 佳能：`canon/CanonHttp.kt` 是一段**手写的短连接 HTTP/1.1**（因为 CCAPI 的写入要用 PATCH，`HttpURLConnection` 不支持），
+     只对机身 IP 发请求。
+   源码里没有 OkHttp / Retrofit / 任何第三方网络与统计库，没有上传接口，也没有向第三方服务器发过任何请求。
    另外构建工具会自动补一条应用自有的 `com.spektralabcam.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`
    （只在本应用内部收发广播用，不是系统能力，也不增加任何权限面）。
 2. **源码可复现**：仓库 tag 与该 APK 是同一次构建，按 README「从源码构建」自己编译即可得到等价产物。
 3. **签名固定**：所有正式发布版用同一把密钥。
    ```
-   apksigner verify --print-certs speklabcam-1.2.1-arm64-release-signed.apk
+   apksigner verify --print-certs speklabcam-1.3.9-arm64-release-signed.apk
    ```
    证书 SHA-256 应为
    `a11fc44c9763819df767060ad9a415da537fb1dff9f3bbfa3beeb393713cc34b`
@@ -72,7 +77,7 @@
 ## 五、被报毒 / 被拦时怎么申诉
 
 1. **先定位是谁报的**：把 APK 上传 VirusTotal，记下标红的引擎名与报告链接。VirusTotal 只聚合结果，**不能替厂商删除检测**，必须逐家找引擎。
-2. **逐家提交误报**（附 APK、报毒截图、包名 `com.spektralabcam.android`、版本 `1.2.1 / versionCode 1010`、SHA-256、源码地址，以及"网络权限仅用于相机联机、无广告 SDK、离线处理"三条事实）：
+   apksigner verify --print-certs speklabcam-1.3.9-arm64-release-signed.apk
 
    | 引擎 / 安全中心 | 渠道 |
    | --- | --- |

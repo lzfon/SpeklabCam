@@ -234,6 +234,10 @@ fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     "· 联机拍摄：尼康 Z50 可用 USB 有线或相机热点 / 同网 Wi-Fi 连上，支持取景、遥控快门、连拍排队、" +
                     "拍完自动回传进暗房，并可浏览相机内图库按需取预览（前 36 张先出，其余滑到才补）；" +
                     "光圈 / 快门 / 感光度 / 曝光补偿可写，曝光模式等机身自报项只读回显；\n" +
+"· C 档联机：佳能 EOS 走 USB 有线（按机身自报能力渲染）或机身 Wi-Fi（CCAPI），" +
+                    "遥控快门、半按、Bulb、AF-ON、镜头微调、取景、点对焦、卡内文件取回与删除；\n" +
+                    "· S 档联机：索尼走 USB（PTP）或无线（PTP/IP）双通道，取景、遥控快门与回传（JPEG 为保证项）；\n" +
+                    "· 图库：三列宫格与列表双视图、按住拖动连选、按日期折叠、排列三档；\n" +
                     "· 独立身份：包名 com.spektralabcam.android，可与原版 Theia 在同一台手机并存安装，互不覆盖数据。",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
@@ -252,6 +256,7 @@ fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     "· SpektraLab（macOS/iOS 原版）— 版印后色彩调整（vibrance 与八色带 HSL）的数学来源 — GPL-3.0-or-later\n" +
                     "· libspektralab.so — 上游官方预编译引擎，本项目未修改引擎 C++/Vulkan 源码 — 同上\n" +
                     "· Jetpack Compose / AndroidX（core、lifecycle、exifinterface、heifwriter、documentfile、splashscreen）— Apache-2.0\n" +
+                    "· open-eos-control — 佳能 EOS 的 USB/PTP 联机协议代码（移植，已注明修改）— Apache-2.0\n" +
                     "· LibRaw — RAW 解码 — LGPL-2.1 / CDDL-1.0 双许可\n" +
                     "· Resource Han Rounded CN — 界面与字体后背 — SIL Open Font License 1.1\n" +
                     "· Lucide Icons — ISC\n" +

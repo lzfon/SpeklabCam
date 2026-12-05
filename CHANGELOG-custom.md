@@ -493,3 +493,351 @@ PATCH 版，只动「日期后背」一处功能。改动全部落在 App 侧 Ko
   工作区那份含 GR3 / 蓝凤凰实验配方的 47,891 B 版本**未提交也未上传**。
   零凭据重下三份附件逐个算 SHA-256，全部与本地源文件一致；过程与遗留明细见台账 R61 第七节。
 - 尚未做：VirusTotal 复检。
+> 说明：r20–r55 的逐项改动记在 `docs/camera-link-tether-log.md`（联机与图库改版全程台账，
+> 每轮含产物、校验值与被否掉的方向）。本文件只留对外分发必须标注的关键条目。
+
+### r56 佳能联机首帧（USB/PTP）
+
+- 从开源项目 [open-eos-control](https://github.com/js051/open-eos-control)（commit
+  `30d29a690cf1eef79429c2ef77363c8e1f3ec44b`，**Apache-2.0**）移植七个 PTP / 佳能厂商协议文件到
+  `data/tether/ptp/`；只改包名、连接目标类型与补三个上游留在 `CameraBackend.kt` 里的声明，
+  **操作码、属性码、载荷编解码一字未改**。来源头逐文件标注，改动清单见 `NOTICE.md`。
+- 新增自写的编排层 `canon/CanonEngine.kt`、显示表 `canon/CanonLabels.kt`、状态层
+  `CanonTether.kt` 与界面 `CanonLinkScreen.kt`；回传复用既有暗房导入队列，不新建第二条。
+- 首页「连接 C 相机」由不可点改为可进；界面上仍不出现任何厂商名。
+- 尼康一侧代码未改动。
+
+### r57 佳能无线联机（CCAPI）+ C 档界面改回底部四页
+
+- 无线通道（CCAPI over HTTP）落地：`canon/CanonHttp.kt`（本仓自写的裸 Socket HTTP/1.1，
+  支持 PATCH）、`canon/CanonCcapi.kt`（端点表与 discovery，照上游 `CcapiClient.kt` /
+  `CcapiMultipartLiveView.kt` 的协议事实，**不硬编码任何完整路径**，机身没自报就不发）、
+  `canon/CanonCcapiLabels.kt`（84 个设置键的中文标题与分组，表外键走驼峰拆词兜底）。
+  未引入 okhttp / media3 / coil / kotlinx.serialization，依赖仍只有 AndroidX。
+- C 档界面改回与 N 档同款的底部四页：**连拍导出**（纯连接与遥控拍摄）、**取景拍摄**（取景与快门、
+  点对焦/点白平衡）、**相机图库**（读机身存储卡）、**设置**（连接方式 USB 有线 / Wi-Fi 无线、
+  参数全量分组、机身自报清单、联机日志）。四页名称与 N 档逐字一致；上一版自定的整页滚动清单撤掉。
+- 状态层合并成单通道模型：`CanonTether` 对外只给 `Control`/`Option`/`FileItem`/`FeatureItem`，
+  USB 与无线各自映射进来，控件 id 以 `u:`/`c:` 前缀分流写回。
+- 版本：`versionCode` 1005 → **1006**，`versionName` 1.3.0 → **1.3.1**；签名沿用同一把密钥。
+
+### r58 C 档界面逐处对齐 N 档 + 取景几何与图库取数改按需
+
+- 六个共用版式件（`SectionCard` / `BottomActionBar` / `ActionButton` / `CountLine` / `HintCard` /
+  `SwitchRow`）由 `private` 改 `internal`，C 档直接调用——两档从此是**同一份像素**，不再各抄一份互相漂。
+- C 档四页重排成 N 档骨架（每页自带滚动内容区 + 页底按钮条）：底部连接/拍摄按钮比例与图标一致、
+  取景开关移进画面右下角、计数行复用 `CountLine`、相机图库改 `LazyColumn` 勾选式懒加载 +
+  新→旧/读取/全选 + 整宽「取回选中」；连拍导出页的「最近几条」卡删除。
+- 修掉 r57 两处真 bug：无线点对焦请求体字段名（真机是 `positionx/positiony`，之前照模拟器分支写成了 `x/y`）、
+  无线点击坐标不再按 JPEG 尺寸换算，改取 `flipdetail?kind=both` 二进制分包里的机身自报取景几何，
+  且先过「控制操作 + flipdetail + 取景路子」三重门禁，拿不到就明确报缺、不发猜值。
+- 机身存储卡改按需取数：缩略图 `?kind=thumbnail`（上限 8 MiB、须校验 SOI）、条目大小与时间
+  `?kind=info`、排序 `&order=desc`（机身回 400 就记住不再重试）；USB 侧只枚举对象号、
+  缩略图按 `0x100A` 自报决定发不发。
+- 设置页新增「回传」两开关（拍完自动回传 / 同时回传 RAW），持久化在 `speklab_canon_link`，不升 App 版本。
+- 机型口径 R6 Mark II / R7 / R8 走**机身自报门禁**，不写机型 if 表。本轮无佳能机身可测，
+  协议改动只有代码级与装机级证据。
+- 版本：`versionCode` 1006 → **1007**，`versionName` 1.3.1 → **1.3.2**；签名沿用同一把密钥。
+
+### r59 索尼 S 档联机：USB/PTP 与无线 PTP/IP 双通道
+
+- 有线：从 **MIT** 许可的 `argallo/sony-camera-android`（提交 `fa9c5eba5a3f792415ef2f636e0dfdfae3b5ccb8`，
+  Copyright (c) 2026 Andrew Gallo）整包搬入 `PtpConstants.kt` / `PtpTransport.kt` / `SonyPtpCamera.kt` 三个文件，
+  正文与上游逐行一致，改动仅限 package 行与来源头（NOTICE.md 按 MIT §4 逐条列明）。
+  上游自陈仅在 α6600 实测、且不支持 Wi-Fi。
+- **上游属性码表不可用作参数表**：以 libgphoto2 `ptp.h` 的 `PTP_DPC_SONY_*` 官方名逐条裁决，
+  发现 argallo 有 7 个码标错（`0xD218` 实为电量而非光圈、`0xD21D` 实为录像状态而非快门、
+  `0xD2C8` 实为录像按钮而它标成拍照——照它发等于去按录像键，`0xD208` 官方表里根本没有该码）。
+  这 7 个码在上游只声明零引用，故其功能代码本身成立；我们的参数表另写 `SonyProps.kt`，
+  光圈取 `0xD216`、快门取 `0xD20D/0xD229`、对焦模式取 `0xD007`。
+- 无线：**自写** `SonyPtpIpClient.kt`（裸 Socket，未引入任何第三方 SDK）。协议事实取自
+  `lehotanhiep/Sony-Multiple-Monitor-App`，该仓库**无 LICENSE 文件**，因此**零代码复用**，
+  只取端口 15740、包类型、Init/InitEvent 握手时序与操作码（另有 libgphoto2 侧印证）。
+  容器层复用既有 `PtpIpWire`，未修改它。
+- `0x9209` 属性快照的 FormFlag 位置两家说法冲突，无真机不选边：**两种布局各解一遍，取自洽者**，
+  都不自洽则返回空表并在日志标 `none`——宁可显示「未读到」，不重演 r41 的错位值。
+- 界面：新增 S 档底部四页（连拍导出 / 取景拍摄 / 相机图库 / 设置），与 N 档逐处对齐
+  （复用同一组 internal 版式件、取景开关右下角 42dp、计数行只有数字上主题绿、
+  图库懒加载、连拍导出页无「最近几条」、界面不出现厂商名）。
+  首页「连接 S 相机」由「正在开发」改为可点。
+- 机型口径：a6700 / ZV-E10 / A7C2 一律**机身自报门禁**，不写机型 if 表。
+- 合规：NOTICE.md 增 MIT 小节（含修改清单）与「无许可证仓库仅作协议事实来源」说明；
+  COMPLIANCE.md 同步两条；libgphoto2 仅作事实参考，未复制/翻译/链接其 LGPL 代码。
+- 验证：PLJ110 装机通过，四页渲染与首页菜单实测通过；**索尼真机尚未接过**，
+  ARW 原片句柄、快门/光圈序号映射、快照布局选择均待真机复核（详见台账 R59 未决项）。
+- 版本：`versionCode` 1007 → **1008**，`versionName` 1.3.2 → **1.3.3**；签名沿用同一把密钥。
+
+### r60 日期后背「液晶数字」改真七段自绘 + 默认关闭
+
+- 现象（用户两张同图对比）：同一张片，开片边时日期是七段液晶，不开片边时退化成普通等宽数字。
+- 根因：分流规则本身——开片边（且非全景画幅）时日期整条交给引擎印，无片边 / 全景画幅由 App 的
+  `DateImprintPaint` 按像素印；而它把 `style=="lcd"` 只做成了 `Typeface.MONOSPACE + BOLD`，
+  根本没有段码逻辑（同文件里 `dots` 反倒是自绘的）。所以不是字体没加载，是两套实现本来就不一样。
+- 修法：在 App 侧补一套七段自绘，**不动引擎**（本版仍未修改引擎 C++/Vulkan 源码）。
+  段位按标准 `gfedcba`；每段两端 45° 斜切、段间留缝；`'` 撇号 / `.` / `/` 走专用斜条；
+  段码拼不出的字符退回等宽，保证「打印拍摄参数」那一行仍可读；
+  辉光只在 `size >= 26px` 时才加，小字号加 blur 会把段缝填死。
+- 中途两个真错（装机截图才暴露）：
+  1. 段长扣了 `bevel + gap` 两次，水平段只剩约 0.15 个字高，预览里每个数字糊成一堆菱形点，看着像点阵；
+  2. 左列 bit4 / bit5 与段码表约定接反，`2` 画成了带左上竖的字形。
+  → 改成按七个段中心采样、把点亮位读回来与段码表逐位比对（0-9 全对）再装机。
+- 默认值：日期后背默认关闭——`EditorParams` 的字段默认值与 sidecar 缺字段时的兜底一并改 `false`；
+  已存照片的 sidecar 里显式写了 `true` 的仍然生效，不改写用户已存的编辑。
+  副产物：日期后背开着会绕过渲染缓存（`ExportRenderCache`），默认关之后这条绕行少一截。
+- 文档：`HelpText` 9.1 补「这颗开关默认关闭」，9.2 补「开片边引擎印、无片边 App 印，两边同一套七段字形」。
+- 顺带修编译门禁：`SonyPtpIpClient.request` 返回 internal 的 `PtpIpWire.Result` 却是 public，
+  `compileReleaseKotlin` 拒绝；改 `internal`，同模块调用不受影响。
+- 验证：PLJ110 覆盖安装 1.3.4/1009，无片边路径实测已是七段液晶（装机截图存档）；
+  加片边路径本轮未改，仍由引擎印。
+- 未决：`dots`（点阵）与 `data`（拍摄数据）两种样式同样存在「引擎一套、App 一套」的分叉，
+  本轮只按用户点名的液晶处理，另两种要不要一并对齐待定。
+- 版本：`versionCode` 1008 → **1009**，`versionName` 1.3.3 → **1.3.4**；签名同一把密钥。
+
+### r62（2026-12-04）首页宫格改三列 + 勾选态返回先取消选择
+
+- 首页瀑布流列数 **2 → 3**（`HomeScreen.kt` 里 `HomeLibraryWaterfall` 的 `StaggeredGridCells.Fixed(3)`）。
+  每格仍是 `fillMaxWidth() + aspectRatio(原片比例，夹在 0.45~2.4)`，宽度自动等分；没有改间距
+  （横竖都还是 6dp）与内边距（上 2dp、下 74dp 给悬浮按钮让位），也没动错落逻辑。
+- 清晰度顺带核过：1080 宽的机器上单格从约 531 物理像素降到约 350，仍小于效果图缓存的长边目标
+  512（`EffectThumbnailStore`），所以三列不会变糊，缓存也无需重建。
+- 勾选态返回：首页新增一个 `BackHandler`——长按宫格进入勾选后，**返回键与手势返回先清空勾选**，
+  与点悬浮那行「已选 N 张，点击取消」走同一个出口（`picked = emptySet()`），不再直接退到桌面。
+  三种情况明确让位、不抢返回：左右抽屉面板开着（该先收面板，由 `HomeShell` 处理）、参数说明覆盖层
+  开着、智能配方与配方两张 `ModalBottomSheet` 开着（弹层自己管返回）。
+- 文案同步四处「两列 → 三列」：`HomeScreen.kt` 头部版式注释与 `HomeLibraryWaterfall` 注释、
+  `SettingsScreen.kt` 首页显示那节说明（并补一句返回可取消勾选）、`UiPrefs.kt` 的字段注释。
+- 版本：`versionCode` 1009 → **1011**，`versionName` 1.3.4 → **1.3.5**。1010 不占——正式线 1.2.1
+  已经用掉 1010，两条线共用这一个只增不减的计数器，测试线直接跳 1011。
+- 验证：`com.spektralabcam.revamp` 1011 / 1.3.5 已覆盖装机（PLJ110，Android 17，`firstInstallTime` 保持 12-02，属升级非重装）。
+  三列由界面节点几何实测：格宽一律 320 物理像素、左边缘只有 42 / 380 / 718 三个值、列间缝 18px（6dp），
+  单屏可见 18 格且高度错落；效果图缓存长边 512 仍大于格宽，缩略图未变糊。
+  「勾选态按返回先取消选择」由用户在机上手动实测确认可用（返回键与手势返回同一回调）。
+
+### r63（2026-12-04）首页显示改成三档可选 + 参数说明页接管返回
+
+- 首页宫格列数从写死改成可选项，按你列的三档进设置：**设置 → 首页 → 首页显示**
+  一个下拉里三选一：「预览框 · 当前照片」「宫格 · 图库照片 2 列」「宫格 · 图库照片 3 列」。
+  两列代码路径完整保留，随时可切回。
+- `UiPrefs.homeViewMode` 取值由 `preview / grid` 扩成 `preview / grid2 / grid3`，列数不再是独立偏好，
+  而是从显示方式派生（`homeGridColumns` 只读：`grid2` 出 2，其余出 3），避免两个开关互相矛盾。
+  老存档里只有一个 `"grid"` 的，读进来一律归一成 `grid3`，等于维持 r62 的三列现状，不会升级后突然变两列。
+- `HomeLibraryWaterfall` 的 `StaggeredGridCells.Fixed(3)` → `Fixed(UiPrefs.homeGridColumns)`；
+  格宽、错落比例、6dp 间距、上下内边距全未动，两列三列共用同一套几何。
+- 顺带更正 r62 里的像素口径：宫格区左右各有 42 物理像素内缩，净宽 996，所以**两列单格 489、三列单格 320**
+  （r62 写的「531 降到 350」是按 1080 全宽估的，没算这 84 像素）；效果图长边 512 因此两列下仍略大于显示尺寸、三列下富余更多。
+- 参数说明覆盖层接住返回：首页那个 `BackHandler` 的 `enabled` 放宽成 `(picked.isNotEmpty() || helpVisible)`，
+  回调里排优先级——**先关参数说明页，再清勾选**。这条补的是 r62 台账里记下的那个旧缺陷
+  （说明页开着时没有任何 `BackHandler` 接管，`HomeShell` 只管抽屉、`TheiaRoot` 只管非首页，
+  所以那时候一按返回直接退出 App；编辑页早把 `paramHelpVisible` 算进 `enabled`，首页漏了）。
+- 文案同步：设置页首页那节说明重写（含列数差异与返回行为），`UiPrefs` 字段注释、`HomeScreen` 头部版式注释、
+  `HomeLibraryWaterfall` 注释里所有「三列」表述改成「两列 / 三列可选」。
+- 验证（1.3.6 / 1012 覆盖装机后在 PLJ110 上逐档实测，全程前台均为 `com.spektralabcam.revamp`）：
+  三列基线——格宽一律 320 物理像素、左边缘 42 / 380 / 718、一屏 18～21 格；
+  切两列——格宽 489、左边缘 42 / 549、右边缘 531 / 1038、列缝 18px（6dp），一屏 7 格；
+  两列下 `am force-stop` 再冷启动仍是两列（偏好已持久化）；升级前那条 `"grid"` 老值冷启动落成三列。
+  返回链——长按进勾选（「已选1张，点击取消」）→ 开参数说明 → 第一次返回只关说明页、勾选保留 →
+  第二次返回清空勾选并停在首页宫格；单独开说明页按返回同样回到首页。
+- 未做（等你定）：抽屉「图库」那页（能就地打星标 / 色标的 `SavedPhotosScreen`）本轮未动，
+  它本来是一行一张的列表不是宫格；效果图缩略图仍存 `cacheDir`、删除照片时仍不清对应缩略图文件，
+  方案与结论写在台账 R63。
+- 版本：`versionCode` 1011 → **1012**，`versionName` 1.3.5 → **1.3.6**；签名同一把密钥
+  （`a11fc44c…3cc34b`）。1010 仍是正式线 1.2.1 占用，下一版正式线应取 1013。
+
+### r64（2026-12-04）缩略图防丢+跟删+定住不动、图库宫格、拖动连选、排列方式
+
+- 缩略图仓搬家（防丢）：`EffectThumbnailStore` 目录由 `cacheDir/effect-thumbs-512-v1` 改为
+  **`noBackupFilesDir/effect-thumbs-512-v1`**（系统清缓存、"清除数据"之外的自动回收都碰不到它）。
+  第一次访问时把老目录里已有文件逐个 `renameTo` 进新目录（改名失败退化成复制再删），空壳目录删掉，
+  只跑一次并在日志打 `搬家完成 → noBackupFilesDir/effect-thumbs-512-v1`。
+- 小图"渲染出来就定住"，不再一格格刷：同一目录同一命名规则多加一类**原图底** `$assetId-orig.webp`，
+  没进过编辑页的照片从导入起就先生成一张原图基准小图并定死在盘上；读取顺序
+  **效果图(当前修订) → 效果图(最新) → 原图底 → 现场解原片并回写原图底**。
+  编辑渲染出新图才整张替换，不再为省空间反复重渲：总量上限 64MB → **512MB**（只当保险丝）、
+  内存缓存 16 → 40 张、并发 2 → 4 路，另加后台补齐队列 `LibraryThumbJob`（一次一张、间隔 200ms，
+  同一需求进程内只试一次），图库页与首页宫格共用。
+- 跟删：照片从库里移除（三条路——库内移除、相册真删收尾、查无此片清理——最终都收敛在
+  `EditStore.hidePhotosByUri()` 一处），隐藏成功后逐张 `EffectThumbnailStore.removeAsset()` 清掉
+  该 assetId 的所有小图文件，日志打 `跟删清图 <id> 共 N 个小图文件`；队列跑空时再补一次
+  `pruneOrphans(keep = 全部在库 assetId)` 兜底清孤儿。可见副作用写进注释：移除即隐藏，
+  重新导入会解隐藏，那时小图已被清，会先退回原图显示，直到重新编辑渲染。
+- 图库页（`SavedPhotosScreen`）新增**三列宫格切换**：顶栏一个图标按钮（无障碍名
+  "切换成三列宫格" / "切换成列表显示"），**默认列表显示**，选中的形态持久化在
+  `UiPrefs.gallery_view_mode`（`list` / `grid3`）。宫格态格子里**只有画面**——不放星级/色标、
+  不放就地整理条、不放文字；单击进工作台、长按进勾选、底栏与列表态完全同一个
+  `PhotoSelectionBar`，切换只改图片显示区域，列表态的打星打色照旧。
+  宫格几何与首页对齐：左右各内缩 21dp、列缝 6dp，1080 宽机器上单格净宽同样 **320 物理像素**。
+- **按住拖动连着勾选**（`DragMultiSelect.kt`）：条目把自己的窗口矩形登记进 `DragSelectState`，
+  外层容器在 `PointerEventPass.Initial` 上先于子节点看事件——按下后**原地按住超过系统长按时长**
+  才开始扫选，进入扫选那一帧不消费（让条目自己的长按把第一张正常选上），此后每个事件全部消费
+  （所以列表不会被顺带滚走、子节点也拿不到未消费指针）；`onEnter` 语义是"只加不减"。
+  图库列表、图库宫格、首页宫格三处都接上了，首页拖选时顶部浮一条"拖动中：经过的照片会被选"。
+- **排列方式**：筛选条左侧新增一个下拉按钮，短标「默认 / 日期↑ / 日期↓」，三档菜单写全
+  「按导入先后与编辑先后」「按日期排列 · 早到晚」「按日期排列 · 晚到早」，选中档持久化在
+  `UiPrefs.library_sort`。默认档排序语句与历史完全一致（`e.updated_at DESC`）；日期档按
+  `COALESCE(captured_at, updated_at)` 排，并在列表与宫格里**每天前插一条跨整行的日期分隔标注**
+  （读不到拍摄日期的那组标"按入库日期"）。排列方式不算筛选，不进"清除筛选"的判定，
+  "清除筛选"与首页宫格的重置都改成保住用户当前那一档排序。
+- 拍摄日期落库：schema **v6**，`ALTER TABLE assets ADD COLUMN captured_at INTEGER` + `asset_captured` 索引，
+  回填优先读 EXIF `DateTimeOriginal`，读不到再查 MediaStore `DATE_TAKEN`，都没有就留 NULL；
+  只在值真变时写。星标/色标走 `photo_marks.revision`，不会触发小图重建。
+- 版本：`versionCode` 1012 → **1013**，`versionName` 1.3.6 → **1.3.7**；签名仍是同一把密钥
+  （`a11fc44c…3cc34b`）。测试线用掉 1013，下一版正式线取 1014。
+- 验证（1.3.7 / 1013 覆盖装机，PLJ110 / Android 17，全程前台均为 `com.spektralabcam.revamp`）：
+  冷启动 `logcat` 连续打 `put <id>-orig …B src=512x342` 与 `原图底落盘 <id>`，约 400ms 一张，
+  补齐后再杀进程冷启动，图库列表页 5 秒截屏已是三行缩略图全部成形（含带片边的效果图），
+  没有图一那种灰占位；`SpekEffect` 一次都没再重渲既有小图。
+  宫格切换实测：顶栏按钮无障碍名在两态间正确互变，宫格态节点树里"星级"命中 0 个、列表态 5 个，
+  两态共用底栏；宫格态长按进勾选后顶栏按钮隐藏、底栏出"全选/移除/相册删除/加入相册/观片台"。
+  拖动连选实测：图库宫格"按住 800ms 再横穿两行"勾中 3 张（绿勾+绿描边）；首页宫格同样勾中，
+  浮动提示"已选3张，点击取消"、底栏换成"上次工作台 / 加入工作台"。日志
+  `SpekDrag: 按下 local=(160,272) 命中=true 格数=21 容器原点=(42,288)` → `进入扫选`。
+  排列方式实测：三档菜单逐项文案与节点坐标齐备，切"日期↓"后按钮短标变「日期↓」、
+  宫格与列表都出现跨整行的「11月29日」分隔，切回「默认」分隔条消失、排序回到 31 张原顺序。
+- 未做 / 遗留：跟删那条只做代码与日志收口，**没有真机走过"移除一张→看日志→重导入"闭环**
+  （要走就得动你库里的照片，等你点名哪张）；`pruneOrphans` 这次实机删了 0 个文件（没有孤儿），
+  所以"回收"只在日志层面备好；宫格态没有"⋮"菜单，移除/版本/整理/校验原片/重链原片五项
+  在宫格下无入口（要不要补长按菜单等你定）；androidTest 源集仍有 30 处编译错，
+  集中在本轮未触碰的 9 个审计文件，属 r63 之前就存在的旧账。
+
+### r65（2026-12-04）切日期闪退根因、日期栏折叠+张数+整日全选、列表行高、宫格空态导入、androidTest 清零
+
+- **切日期排序偶发闪退（根因定位）**：`logcat -b crash` 抓到 4 次同一句
+  `java.lang.IllegalArgumentException: Key "day-7月17日-true" was already used`，栈顶
+  `LazyStaggeredGridMeasureKt.measureStaggeredGrid` → `LayoutNodeSubcompositionsState.subcompose`。
+  r64 宫格日期分隔条的 Lazy key 用的是「显示标签 + byCapture」，同一天一旦被劈成不连续的两段
+  （拍摄日期后台回填、分页追加后顺序与标签不再一致）就会撞 key 直接崩，这就是"偶发"的来源。
+  两层修：① key 换成当天零点毫秒（`libraryRowKey()`），不再依赖显示文案；
+  ② `libraryRows()` 从"路过一天插一条"改成先用 `linkedMapOf` 按天并段，一天只出一段，
+  从源头杜绝重复 key，顺带把 O(n²) 的当日计数省掉。
+- **日期栏（图库列表 / 图库宫格 / 首页宫格三处共用新封装 `LibraryDayLine()`）**：
+  日期右侧加该日张数「N 张」；浏览态最右是 34dp 折叠按钮（ExpandLess/ExpandMore，
+  无障碍名「收起 X月X日 / 展开 X月X日」）；长按多选态整条换成「已选 N/M 张」+ TextButton
+  「全选本日 / 取消本日」。折叠态放 `LibraryDayCollapse`（`mutableStateMapOf`，本次运行内有效、
+  不进 prefs，图库与首页分 scope）；整日勾选口径：本日已全选中就整日取消，否则只补齐未选的，
+  不动别的日子（`dayPhotos()` + `selectDay()`）。
+- **宫格空态「导入照片」失效**：宫格分支里 `EmptyLibrary(controller, enabled, {})` 把 onImport
+  传成了空 lambda（r64 遗留项），已把 onImport 作为参数透进 `StaggeredGridBranch` 接回真实导入回调。
+  首页宫格空态本来只有文案没有按钮，靠右下悬浮簇导入，不受这条影响。
+- **列表每行过高**：434px（145dp）的真凶是中间那个名称列——浏览态下 92dp 缩略图 + 16dp 缝 +
+  164dp 就地整理条 + 48dp「⋮」已经超过 320dp 可用宽，名称列被挤成 0 宽，照片名一字一行竖排
+  把整行撑高（你截图里看不见照片名就是这个原因）。改法：浏览态该列换成 `Spacer(weight(1f))`，
+  行内上下 padding 12→6dp、横向缝 16→12dp，缩略图 76→84dp 与右侧三行控件齐高，
+  「原片已核对」改贴缩略图左下角小标（`GalleryThumb` 新增 `verified` 形参，复用既有
+  `photos_source_verified`，没新增字符串）；多选态保留名称列（maxLines=1）与只读星色。
+- **androidTest 源集 30 处编译错清零**：离线 `:app:compileDebugAndroidTestKotlin --offline` 完整复现
+  同样 30 条 `e:`；`git log --oneline -1 -- <file>` 显示这 9 个文件最后一次改动都在初始导入提交
+  `97d28c7`，r64 只碰过其中一行 → 结论是上游 Theia 测试没跟上本项目 API 演进的旧账，
+  **与电脑卡死掉线无关**（掉线没写坏任何文件）。逐类对齐的真实 API 现状：`EditorScreen(...)` 末位
+  新增必填 `settingsController`（无默认值）；`EditorTab` 已无 `Print`，剩 Adjust/Darkroom/Grade/Export/Gallery；
+  `panels/PrintPanel.kt` 里 `PrintPanel` 已拆成 `EnlargerContent`/`EmulsionContent`/`OverscanContent`/
+  `DateImprintContent`；二级标签为「日期」「放大机」「乳剂暗房反应」；`EditPresetStore.save` 多一个
+  `note` 形参（补 `""` 共 7 处）；`TableExportSession.publish` 已 suspend（包 `runBlocking` 4 处）；
+  `captureClock` 不存在，改用 `captureReadouts`/`captureDay`，断言改成「拍摄时间」含 `16:42`；
+  `LaunchSplash` 整体已删（启动即进主界面），`TheiaBrandAudit` 去掉该 import 与开屏两行，
+  导出名仍是 `Theia_` 前缀所以其余断言不动。修后 `BUILD SUCCESSFUL in 1m 3s`，30 处清零。
+  **套件没在真机跑起来**：测试包是 debug key、装机版是 release key，`am instrument` 被系统直接
+  `SecurityException: ... does not have a signature matching the target` 拒掉；要跑得把
+  `testBuildType` 指到 release 或让 debug 也用同一把签名，这一步等你点头再做。
+- **跟删真机闭环（按你点名的 IMG20261204103727.JPG）**：先把系统相册侧那条 MediaStore 记录
+  （_id=21911）连文件一起删掉，模拟"相册里已经没了"；App 侧长按勾选 → 底栏「相册删除」→ 确认，
+  日志一次打全：`SpekDelete: sel: start 选中 1 张` → `换不出标准相册 uri：content://media/external/images/media/21911`
+  → `SpekEffect: 跟删清图 152a44c1-9743-4aa1-a146-cc44d9713a1b 共 1 个小图文件`
+  → `sel: 失效空位 1 条，已清掉 App 记录` → `sel: 全是失效空位，收口`。杀进程重启后图库
+  36 张/共 36 张，日期段只剩 7月17日(21) 与 5月25日(15)，这张不再回来 ✓。原片已用备份
+  `adb push` 放回 `DCIM/Camera` 并 `content call --method scan_volume` 重扫，系统相册里它以
+  新 _id=21978 复位（文件名大小写变成 `.JPG`，内容字节一致）。
+  **两个要注意的点**：① 这条链只在 App 自己发起「相册删除」时收口——App 不监听相册变化，
+  在系统相册里删掉照片后，App 图库不会自动少一张，得走一次「相册删除」才会清；
+  ② 收口那一刻界面仍显示 37 张（列表没即时刷新），重启才对，这条列为可改进项。
+- 版本：`versionCode` 1013 → **1014**，`versionName` 1.3.7 → **1.3.8**；
+  APK `speklabcam-revamp-1.3.8-arm64-release-signed.apk`，53,567,754 字节，
+  SHA-256 `2716F7FACA98C7FB6BAE7CFCE6BF815EB314C0BE22C9C304FE795A443F2F498F`，签名仍是同一把密钥
+  （`a11fc44c…3cc34b`）。测试线用掉 1014，**下一版正式线取 1015**。
+- 验证（PLJ110 / Android 17，1.3.8 覆盖装机，versionName 实测 1.3.8）：
+  日期栏张数 12月4日「1 张」+ 7月17日「21 张」+ 5月25日「15 张」= 37，与实际张数一致；
+  点「收起 7月17日」→ 该 21 张整段消失、按钮文案变「展开 7月17日」、5月25日 上移，
+  再点还原；切档、切宫格/列表、来回滚动后折叠态仍保住。整日勾选实测：勾选态下 7月17日
+  「已选 0/21 张」点「全选本日」→「已选 21/21 张」且按钮变「取消本日」，同屏 12月4日 仍是
+  「已选 1/1 张」没被牵连；首页宫格同样实测（「已选 0/1 张」→「全选本日」→「已选 1/1 张」）。
+  行高实测：列表首行容器 `[60,894][876,1224]` = **330px**，比改版前 434px 降 104px，
+  缩略图 / 星级 / 色标 / 相册三行控件全部完整可见。
+  切日期排序压力回归实测：同一进程（PID 3914）连续 **42 次切档**（默认↔日期↑↔日期↓ 循环）+
+  84 次上下滚动 + 28 次列表↔宫格来回切换，**0 次异常**，`logcat -b crash` 与 dropbox 里
+  再没有 `Key ... was already used`，全程 `mCurrentFocus` 都是本应用——装机前那 4 次必崩的
+  同一条路径已经压不出问题。跟删闭环日志与重启后 36 张见上面那条。
+- 未做 / 遗留：宫格「⋮」长按菜单（移除/版本/整理/校验原片/重链原片）与宫格只读星数+色点角标
+  按你的口径都不做，宫格仍只放画面；宫格空态导入按钮改的是回调接线，真机没造得出"空库"
+  （库里 37 张，删干净才能进那个态），所以只做了代码级取证；多选态的筛选条是 compact 版，
+  按钮坐标与浏览态不同口径；折叠态目前是内存态（杀进程重置），要不要持久化等你定；
+  跟删收口后列表即时刷新没跟上（上面第 ② 点）；r63/r64 旧账未动：`大小 0.94`、`曝光 +4.9`
+  两处参数未复原，`dots`/`data` 日期印字仍是两套实现，lcd 下 ISO 画成像「150」，
+  正式线 v1.2.1 仍未推送未建 Release。
+
+### r66（2026-12-04）跟删/移除收口即时刷新、日期折叠改成不跨次保留（1.3.9 / 1015）
+
+- 跟删即时刷新（你拍板"要即时刷新"）：`startGalleryDelete()` 的「失效空位」分支原来只写库
+  （`EditStore.hidePhotosByUri`）就 `return@launch`，一次刷新都不发——这就是上一轮日志明明清了、
+  界面还挂 37 张的第一层原因。现在补上「按 assetId 把空位从勾选里摘掉 + 收口刷新」，
+  `finishGalleryDelete()` 里「一张都没删成」那条也一并走同一个口径。
+- 第二层根因更关键：`SavedPhotosController.fetch()` 开头有 `if (selection.pending) return` 的守卫，
+  而 `pending` 要等协程体的 `finally` 才落回 false——**就地调 `refresh()` 会被这道守卫直接吞掉**。
+  所以新增 `refreshSoon()`（`scope.launch { refresh() }`），把这次刷新排到收口走完之后再执行。
+  这条也顺带解释了 r65 里"删除成功路径"为何偶尔同样不刷。
+- 折叠口径按你的拍板改：`LibraryDayCollapse` 加 `reset(scope)`，图库页（GALLERY）与首页宫格（HOME）
+  各挂 `DisposableEffect(Unit) { onDispose { reset(...) } }`——离开那一屏就清空，每次打开都全铺开；
+  仍然不进 prefs、也不串到另一屏。同一次浏览里列表↔宫格来回切不会把折叠抖掉。
+- 浏览态列表不显示照片名：确认这就是你要的口径（只在多选态留名称列），r65 的实现维持不动；
+  原来 434px 的锅确实是那列被挤成 0 宽、把照片名竖排撑高，不是高度参数写错。
+- 版本：测试线 `1.3.9 / 1015`，包 `C:\dev\rel\speklabcam-revamp-1.3.9-arm64-release-signed.apk`，
+  已 `install -r` 成功（`lastUpdateTime` 13:03:18）。版本号计数器两线共用，1015 被测试线用掉，
+  **正式线下一版改取 1016**。
+- 未真机取证：跑取证时手机前台是抖音（`com.ss.android.ugc.aweme`），没占屏幕硬来；
+  「删除后张数立刻变」「收起后离开再进全铺开」两条等你让出手机再实测。
+
+- 补充（同轮，你确认「浏览态不显示照片名就是想要的」之后）：把浏览态那行**替名字列占位的
+  `Spacer(Modifier.weight(1f))` 删掉了**——行内不再有任何"留着以后显示"的占位控件，改成
+  `horizontalArrangement = Arrangement.SpaceBetween` 直接撑出「缩略图靠左、星级/色标/相册靠右」，
+  观感与 r65 完全一致（行高仍 330px）。多选态的照片名 + 只读星色维持显示（那是你要的口径），
+  文件头「列表（默认）」那行说明也改成实际口径：浏览态不显示名字，名字走 contentDescription。
+  重打包仍是 `1.3.9 / 1015`（同一版本号补一次装机），新包 SHA-256
+  `0FF75C6FFEF1A916565EFB8A33C94BF5E1CCAF9F52289A0E4E5D37720329EC04`。
+
+## 2026-12-05 追加（已发布 · 随 `1.3.9` / versionCode 1016，tag `v1.3.9`）
+
+MINOR 版：把测试线 r56–r66 的成果整体折回正式身份（`com.spektralabcam.android`），
+主线首次带上**佳能 C 档联机**与**索尼 S 档联机**，同时落地图库三列宫格 / 拖动连选 / 排列三档、
+日期栏折叠与整日全选、缩略图防丢与跟删收口即时刷新。**未改影像算法、未改配方文件与侧车格式**；
+引擎 C++/Vulkan 一行没动，仍是上游官方预编译产物。逐轮过程见 `docs/camera-link-tether-log.md`。
+
+### 1. 相机联机：从一家扩到三家
+
+- 佳能（C 档）：移植 open-eos-control（Apache-2.0）的七个 USB/PTP 协议文件，自写编排层与显示表；
+  USB 有线按机身自报能力渲染，无线走 CCAPI（手写短连接 HTTP/1.1，CCAPI 的写入要用 PATCH，
+  `HttpURLConnection` 不支持）。遥控快门、半按、Bulb、AF-ON、镜头微调、取景、点对焦、
+  卡内文件取回与删除。
+- 索尼（S 档）：USB（PTP）与无线（PTP-IP）双通道，取景、遥控快门与回传；**JPEG 是保证项，
+  ARW 走探测并如实记日志，未宣称已支持**。
+- 三家共用 `TetherService` 前台判活，新增 `POST_NOTIFICATIONS`（联机保活那条通知）。
+
+### 2. 图库与首页
+
+- 三列宫格与列表双视图共用 `libraryRows` + `PhotoSelectionBar`；宫格只放画面（单击进工作台、
+  长按进勾选、按住拖动连选），打星打色标回列表；单格 320 物理像素与首页同口径。
+- 日期分隔可折叠、带张数、整日全选；排列三档持久化；折叠不跨次保留，离开再进全铺开。
+- 缩略图小图仓落到 `noBackupFilesDir/effect-thumbs-512-v1`，落盘即定住不重渲（保险丝 512 MB /
+  内存 40 张 / 并发 4），跟删唯一收口到 `EditStore.hidePhotosByUri → removeAsset`。
+
+### 3. 本轮发布前自检改掉的两处真错
+
+- 索尼 USB 首次连接：授权广播注册缺 `RECEIVER_NOT_EXPORTED`，targetSdk 36 在 Android 14+
+  抛 `SecurityException` 又被 `runCatching` 吞掉，用户点了「允许」App 永远收不到回调。
+  现与佳能/尼康写法对齐（`ContextCompat.registerReceiver` + `PendingIntent.setPackage`）。
+- Android 13+ 缺 `POST_NOTIFICATIONS`：联机保活的通知不显示、状态不可见。已在清单声明，
+  并在进入联机页时申请一次（拒绝不拦功能）。
+
+### 4. 已知边界（如实记录）
+
+- Adobe/Lightroom 转档的尼康 DNG，编辑器预览四边可能出现彩色肋条/竖线（RAW 解码与镜头校正的
+  边界处理），诊断进行中，**本版未修**。
+- 索尼只保证 JPEG；佳能/索尼联机仅在有限机型上真机验证；CCAPI 与 PTP-IP 的断连恢复仍在打磨。
+- 仅在真机上验证过的路径：宫格多选、跟删收口刷新、日期折叠；仪器化测试覆盖有限。

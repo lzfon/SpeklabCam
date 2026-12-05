@@ -93,26 +93,26 @@ internal object EditTemplateAudit {
         val isolated = object : ContextWrapper(context) { override fun getFilesDir() = root }
         val recipe = File(root, "recipes.json").apply { writeText("export recipe remains independent") }
         val template = EditTemplate.capture(EditorParams().apply { brightness = 18f }, setOf(EditGroup.LIGHT))
-        val initial = EditPresetStore.save(isolated, "  Evening  ", template)
+        val initial = EditPresetStore.save(isolated, "  Evening  ", "", template)
         check(initial.presets.single().name == "Evening")
         val id = initial.presets.single().id
         check(EditPresetStore.load(isolated).presets.single().template.toJson().toString() == template.toJson().toString())
-        check(runCatching { EditPresetStore.save(isolated, "evening", template) }.isFailure)
-        check(runCatching { EditPresetStore.save(isolated, " ", template) }.isFailure)
-        EditPresetStore.save(isolated, "Renamed", template, id)
+        check(runCatching { EditPresetStore.save(isolated, "evening", "", template) }.isFailure)
+        check(runCatching { EditPresetStore.save(isolated, " ", "", template) }.isFailure)
+        EditPresetStore.save(isolated, "Renamed", "", template, id)
         check(EditPresetStore.load(isolated).presets.single().id == id)
         val presetsFile = File(root, "edit-presets.json")
         val future = JSONObject().put("id", "future-id").put("name", "Later").put("template", JSONObject().put("version", 99))
         val json = JSONObject(presetsFile.readText()).apply { getJSONArray("presets").put(future) }
         presetsFile.writeText(json.toString())
         check(EditPresetStore.load(isolated).unsupported == 1)
-        EditPresetStore.save(isolated, "Another", template)
+        EditPresetStore.save(isolated, "Another", "", template)
         check(JSONObject(presetsFile.readText()).getJSONArray("presets").getJSONObject(1).toString() == future.toString())
         EditPresetStore.delete(isolated, id)
         check(EditPresetStore.load(isolated).presets.single().name == "Another")
         val futureRoot = JSONObject().put("version", 99).put("presets", JSONArray().put(future)).toString()
         presetsFile.writeText(futureRoot)
-        check(runCatching { EditPresetStore.save(isolated, "Blocked", template) }.isFailure)
+        check(runCatching { EditPresetStore.save(isolated, "Blocked", "", template) }.isFailure)
         check(presetsFile.readText() == futureRoot && recipe.readText() == "export recipe remains independent")
 
         // A terminated write after each durable point must roll forward exactly once.

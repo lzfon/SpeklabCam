@@ -2,6 +2,7 @@ package com.spektralab.android.feature.home
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
@@ -91,6 +93,7 @@ import androidx.compose.ui.zIndex
 import com.spektralab.android.R
 import com.spektralab.android.core.model.PhotoLibraryFilter
 import com.spektralab.android.data.library.SavedPhoto
+import com.spektralab.android.data.tether.CameraLinkEntry
 import com.spektralab.android.feature.editor.EditorViewModel
 import com.spektralab.android.feature.editor.ui.EditToolsSheet
 import com.spektralab.android.feature.editor.ui.ParamHelpScreen
@@ -100,6 +103,16 @@ import com.spektralab.android.ui.components.captureDay
 import com.spektralab.android.ui.components.captureReadouts
 import com.spektralab.android.ui.components.rememberSourcePhotoInfo
 import com.spektralab.android.ui.components.UiPrefs
+import com.spektralab.android.ui.components.LibraryDayDivider
+import com.spektralab.android.ui.components.LibraryDayLine
+import com.spektralab.android.ui.components.LibraryDayCollapse
+import com.spektralab.android.ui.components.LibraryRow
+import com.spektralab.android.ui.components.dragMultiSelect
+import com.spektralab.android.ui.components.dragSelectContainer
+import com.spektralab.android.ui.components.dragSelectTarget
+import com.spektralab.android.ui.components.libraryRowKey
+import com.spektralab.android.ui.components.libraryRows
+import com.spektralab.android.ui.components.rememberDragSelectState
 import com.spektralab.android.ui.theme.TheiaShapes
 
 /**
@@ -108,7 +121,7 @@ import com.spektralab.android.ui.theme.TheiaShapes
  *  - 顶栏只剩标题 + 齿轮（中断的任务 / 设置 / 关于 / 参数说明，与编辑页齿轮同一层级）；副标题栏已删。
  *  - 中间一整块显示区，从顶栏下面一直铺到底栏上边缘，两种形式（齿轮设置「首页」那一节切换）：
  *    当前照片的预览框（照片只在上半部分居中显示，参数条压在预览框下部、悬浮按钮正上方，
- *    30% 黑底白字），或图库照片的两列瀑布流。
+ *    30% 黑底白字），或图库照片的宫格瀑布流（列数取 UiPrefs.homeGridColumns，2 或 3 列）。
  *  - 瀑布流长按勾选；勾选后底栏三格缓慢换成两格「上次工作台 / 加入工作台」。
  *  - 右下悬浮一列（左边缘对齐）：已选数量、智能配方（带所选配方全名与状态）、导入 / 拍摄胶囊，半透明主题绿底白字，按下谁谁翻成白底绿字。
  *
@@ -138,6 +151,16 @@ internal fun HomeScreen(
     var picked by rememberSaveable { mutableStateOf(setOf<String>()) }
     // 预览框形式里没有勾选入口，切换显示形式时把勾选丢掉，免得底栏停在两格「幽灵勾选」态。
     LaunchedEffect(UiPrefs.homeShowLibraryGrid) { picked = emptySet() }
+    // 勾选态下按返回键或手势返回，先取消勾选，不退出首页；与点「已选 N 张」那行是同一个出口。
+    // 参数说明页开着时，返回先关它（它是整块覆盖层，以前没人接返回，一按就直接退出 App）。
+    // 两种情况不抢返回：左右抽屉面板开着（该先收面板）、智能配方与配方两张弹层开着
+    // （ModalBottomSheet 自己管返回）。
+    BackHandler(
+        enabled = (picked.isNotEmpty() || helpVisible) && activePanel == null &&
+            !smartVisible && !recipesVisible
+    ) {
+        if (helpVisible) helpVisible = false else picked = emptySet()
+    }
     val preview = vm.rendered ?: vm.sourceBitmap
     val busy = vm.busy || vm.isExporting || vm.isBatchExporting
 
@@ -162,9 +185,25 @@ internal fun HomeScreen(
                                 // 界面一律不出现厂商名（品牌名不写进对外包），只用字母代号区分档位；
                                 // 可用项直接进联机页，其余标「正在开发」且不可点。
                                 DropdownMenuItem(text = { Text("连接 N 相机") },
-                                    onClick = { cameraMenuExpanded = false; onOpenCameraLink() })
-                                CameraBrandItem("连接 C 相机（正在开发）", false)
-                                CameraBrandItem("连接 S 相机（正在开发）", false)
+                                    onClick = {
+                                        cameraMenuExpanded = false
+                                        CameraLinkEntry.open(CameraLinkEntry.Brand.NIKON)
+                                        onOpenCameraLink()
+                                    })
+                                // C 档走 USB 联机（协议 + 厂商指令），界面按机身自报能力渲染，仍在开发验证阶段。
+                                DropdownMenuItem(text = { Text("连接 C 相机") },
+                                    onClick = {
+                                        cameraMenuExpanded = false
+                                        CameraLinkEntry.open(CameraLinkEntry.Brand.CANON)
+                                        onOpenCameraLink()
+                                    })
+                                // S 档：索尼双通道已接入，与 N/C 一样可点进入。
+                                DropdownMenuItem(text = { Text("连接 S 相机") },
+                                    onClick = {
+                                        cameraMenuExpanded = false
+                                        CameraLinkEntry.open(CameraLinkEntry.Brand.SONY)
+                                        onOpenCameraLink()
+                                    })
                                 CameraBrandItem("连接 F 相机（正在开发）", false)
                                 CameraBrandItem("连接 P 相机（正在开发）", false)
                             }
@@ -231,7 +270,7 @@ internal fun HomeScreen(
                 if (UiPrefs.homeShowLibraryGrid) {
                     HomeLibraryWaterfall(vm, picked, onToggle = { id ->
                         picked = if (picked.contains(id)) picked - id else picked + id
-                    }, onOpen = { uri ->
+                    }, onSelect = { id -> picked = picked + id }, onOpen = { uri ->
                         if (!busy && !vm.requestLibraryOpen(uri)) onOpenEditor()
                     })
                 } else {
@@ -648,23 +687,30 @@ private fun HomeSessionPane(
 }
 
 /**
- * 瀑布流形式：图库照片两列错落铺开（每格保持原片比例，参照 Lightroom），只显示缩略图本身。
- * 单击进编辑页，长按进入勾选。
+ * 瀑布流形式：图库照片按设定列数（2 或 3 列）错落铺开（每格保持原片比例，参照 Lightroom），只显示缩略图本身。
+ * 单击进编辑页，长按进入勾选，按住再拖动就连着选（拖过的每一格自动进集合，列表不会跟着滚）。
+ * 勾选态下返回键与手势返回先清空勾选。「按日期排列」时每天前头插一条日期分隔，跨整行。
  */
 @Composable
 private fun HomeLibraryWaterfall(
     vm: EditorViewModel,
     picked: Set<String>,
     onToggle: (String) -> Unit,
+    onSelect: (String) -> Unit,
     onOpen: (Uri) -> Unit,
 ) {
     val controller = vm.savedPhotos
     val state = rememberLazyStaggeredGridState()
+    val drag = rememberDragSelectState()
+    val rows = libraryRows(controller.photos, controller.filter.sort.byDate,
+        LibraryDayCollapse.collapsed(LibraryDayCollapse.HOME))
     LaunchedEffect(Unit) {
-        // 只看整个图库：把图库页可能留下的筛选条件清掉。
-        if (controller.filter.active) controller.applyFilter(PhotoLibraryFilter())
+        // 只看整个图库：把图库页可能留下的筛选条件清掉；排列方式是用户自己选的，留着不动。
+        if (controller.filter.active) controller.applyFilter(PhotoLibraryFilter(sort = controller.filter.sort))
         controller.refresh()
     }
+    // 日期折叠不跨次保留：离开这一屏就清空，下次进首页宫格所有日期段都是全铺开的。
+    DisposableEffect(Unit) { onDispose { LibraryDayCollapse.reset(LibraryDayCollapse.HOME) } }
     val atEnd by remember(state) {
         derivedStateOf {
             val last = state.layoutInfo.visibleItemsInfo.lastOrNull()
@@ -685,27 +731,60 @@ private fun HomeLibraryWaterfall(
         return
     }
 
-    LazyVerticalStaggeredGrid(
-        columns = StaggeredGridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize(),
-        state = state,
-        contentPadding = PaddingValues(top = 2.dp, bottom = 74.dp),
-        verticalItemSpacing = 6.dp,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        items(controller.photos, key = { it.assetId }) { photo ->
-            DisposableEffect(photo.assetId, photo.uri) {
-                controller.thumbnail(photo)
-                onDispose { controller.cancelThumbnail(photo.assetId) }
+    Box(Modifier.fillMaxSize()
+        .dragSelectContainer(drag)
+        .dragMultiSelect(drag, enabled = !controller.loading && !controller.selection.pending, onEnter = onSelect)) {
+        if (drag.dragging) Text("拖动中：经过的照片会被选中",
+            Modifier.align(Alignment.TopCenter).padding(top = 2.dp)
+                .background(Color.Black.copy(alpha = .55f), RoundedCornerShape(11.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall, color = Color.White)
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(UiPrefs.homeGridColumns),
+            modifier = Modifier.fillMaxSize(),
+            state = state,
+            contentPadding = PaddingValues(top = 2.dp, bottom = 74.dp),
+            verticalItemSpacing = 6.dp,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(rows, key = ::libraryRowKey, span = { row ->
+                when (row) {
+                    is LibraryRow.Day -> StaggeredGridItemSpan.FullLine
+                    is LibraryRow.Photo -> StaggeredGridItemSpan.SingleLane
+                }
+            }) { row ->
+                when (row) {
+                    is LibraryRow.Day -> LibraryDayLine(
+                        row = row, allPhotos = controller.photos, scope = LibraryDayCollapse.HOME,
+                        selecting = picked.isNotEmpty(),
+                        isSelected = { picked.contains(it.assetId) },
+                        onSelectDay = { group ->
+                            // 本日已经全选中就整日取消，否则把没选上的补齐（别的日子的勾选不动）。
+                            val allIn = group.isNotEmpty() && group.all { picked.contains(it.assetId) }
+                            group.forEach { photo ->
+                                if (allIn) { if (picked.contains(photo.assetId)) onToggle(photo.assetId) }
+                                else if (!picked.contains(photo.assetId)) onSelect(photo.assetId)
+                            }
+                        },
+                    )
+                    is LibraryRow.Photo -> {
+                        val photo = row.photo
+                        DisposableEffect(photo.assetId, photo.uri) {
+                            controller.thumbnail(photo)
+                            onDispose { controller.cancelThumbnail(photo.assetId) }
+                        }
+                        HomeWaterfallTile(photo, controller.thumbnails[photo.assetId], picked.contains(photo.assetId),
+                            modifier = Modifier.dragSelectTarget(drag, photo.assetId),
+                            onClick = { if (picked.isEmpty()) onOpen(Uri.parse(photo.uri)) else onToggle(photo.assetId) },
+                            onLongClick = { onToggle(photo.assetId) })
+                    }
+                }
             }
-            HomeWaterfallTile(photo, controller.thumbnails[photo.assetId], picked.contains(photo.assetId),
-                onClick = { if (picked.isEmpty()) onOpen(Uri.parse(photo.uri)) else onToggle(photo.assetId) },
-                onLongClick = { onToggle(photo.assetId) })
-        }
-        if (controller.loading) item {
-            Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary)
+            if (controller.loading) item {
+                Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
     }
@@ -714,13 +793,14 @@ private fun HomeLibraryWaterfall(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun HomeWaterfallTile(photo: SavedPhoto, bitmap: Bitmap?, selected: Boolean,
+                              modifier: Modifier = Modifier,
                               onClick: () -> Unit, onLongClick: () -> Unit) {
     // 每格按缩略图的真实比例决定高度，形成错落；还没解码出来时先占 1:1。
     val ratio = if (bitmap != null && bitmap.height > 0) {
         bitmap.width.toFloat() / bitmap.height.toFloat()
     } else 1f
     Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .aspectRatio(ratio.coerceIn(0.45f, 2.4f))
             .clip(RoundedCornerShape(6.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)

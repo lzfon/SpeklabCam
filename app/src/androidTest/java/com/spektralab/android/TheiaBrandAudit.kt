@@ -11,7 +11,6 @@ import android.provider.MediaStore
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
-import com.spektralab.android.app.LaunchSplash
 import com.spektralab.android.core.model.EditorParams
 import com.spektralab.android.data.local.EditStore
 import com.spektralab.android.feature.about.UPSTREAM_PROJECT_URL
@@ -103,9 +102,8 @@ internal class TheiaBrandAudit(private val test:Instrumentation,private val outp
             click("高级设置");reveal("Theia_时间戳.jpg")
             check(find("Theia_时间戳.jpg")!=null){"Export naming did not use Theia"}
             capture("export")
-            // Capture before exporting so queued system completion toasts cannot cover the component.
-            main{activity.setContent{TheiaTheme{LaunchSplash()}}}
-            await("splash"){find("Theia")!=null};capture("splash")
+            // 启动页（LaunchSplash）已按品牌口径整体撤下：启动即进主界面，不再有开屏动画与品牌 logo 动画，
+            // 见 MainActivity 顶部注释。这里不再截开屏，导出命名仍按 Theia_ 前缀校验。
             for(format in listOf("JPEG","PNG","TIFF","DI")){
                 val previous=outputs()
                 main{vm.exportRes=128;vm.exportColorSpace="Display P3"

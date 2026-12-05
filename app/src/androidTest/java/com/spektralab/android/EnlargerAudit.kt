@@ -25,7 +25,7 @@ import com.spektralab.android.data.local.EditStore
 import com.spektralab.android.engine.ColorPipeline
 import com.spektralab.android.engine.EngineClient
 import com.spektralab.android.feature.editor.EditorViewModel
-import com.spektralab.android.feature.editor.ui.panels.PrintPanel
+import com.spektralab.android.feature.editor.ui.panels.EnlargerContent
 import com.spektralab.android.ui.theme.TheiaTheme
 import java.io.File
 import kotlinx.coroutines.Job
@@ -79,7 +79,7 @@ internal class EnlargerAudit(private val test: Instrumentation, private val outp
 
     fun controls(): String = withPhoto("controls") { vm, _, activity ->
         test.runOnMainSync { activity.setContent { TheiaTheme { Surface {
-            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp)) { PrintPanel(vm) }
+            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp)) { EnlargerContent(vm) }
         } } } }
         await { find("打印曝光") != null }
         fun slider(label: String, value: Float) {

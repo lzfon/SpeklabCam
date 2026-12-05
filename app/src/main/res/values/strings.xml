@@ -391,4 +391,7 @@
     <string name="date_imprint_data_missing">照片未记录拍摄参数，请手动输入。</string>
     <string name="date_imprint_data_found">已读取可用的焦距、光圈、快门和 ISO，缺失项可补充。</string>
     <string name="photos_session_resume_count">恢复工作台 %1$d 张</string>
+    <string name="gallery_view_list">切换成列表显示</string>
+    <string name="gallery_view_grid">切换成三列宫格</string>
+    <string name="gallery_grid_hint">宫格只放画面：单击进工作台，长按进勾选，按住拖动可以连着选。打星、打色标请切回列表显示。</string>
 </resources>

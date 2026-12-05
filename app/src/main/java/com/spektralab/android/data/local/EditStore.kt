@@ -149,8 +149,23 @@ object EditStore {
         val fresh = uris.mapNotNull { uri -> runCatching { repo.findByUri(Uri.parse(uri)) }.getOrNull() }
         val visible = repo.visibleForHiding(fresh)
         if (visible.isNotEmpty()) repo.hide(visible)
+        // 从图库移走（或手机相册里已经真删、这里只是收尾）就把这张的缩略图一起清掉：
+        // 效果图和原图底都清，别留一堆没人再会读的小图占着。
+        // 代价说清楚：「移除」在库里只是隐藏，将来重新导入会把隐藏解掉，
+        // 那时这张先按原图显示，进一次编辑页或后台补齐任务路过一次就恢复成效果图。
+        visible.forEach { com.spektralab.android.data.cache.EffectThumbnailStore.removeAsset(context, it.assetId) }
         visible.size
     }
+
+    /** 拍摄日期回填（EXIF 读得到才写），与原图底缩略图在同一个后台任务里顺手做完。 */
+    @Synchronized
+    internal fun setCapturedAt(context: Context, assetId: String, millis: Long?) =
+        checked { repository(context).setCapturedAt(assetId, millis) }
+
+    /** 仍在库的全部 assetId：缩略图孤儿回收的白名单。 */
+    @Synchronized
+    internal fun visibleAssetIds(context: Context): Set<String> = checked { repository(context).visibleAssetIds() }
+
 
     @Synchronized
     internal fun addPhotosToAlbum(context: Context, assetIds: List<String>, albumId: String) =

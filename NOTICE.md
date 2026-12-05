@@ -109,6 +109,108 @@ Each recipe is named after a film whose overall colour mood it attempts to descr
 the titles are descriptive references only, and the rights to those works and to any imagery from
 them belong to their respective rightsholders.
 
+## Canon EOS USB/PTP control code (open-eos-control)
+
+Ported on 2026-12-02. Several PTP / Canon EOS protocol files in
+`app/src/main/java/com/spektralab/android/data/tether/ptp/` are derived from
+**open-eos-control** (https://github.com/js051/open-eos-control, commit
+`30d29a690cf1eef79429c2ef77363c8e1f3ec44b`), Copyright 2026 Open EOS Control
+contributors, distributed under the **Apache License, Version 2.0**.
+The full license text is kept in
+[licenses/OPEN_EOS_CONTROL_APACHE-2.0.txt](licenses/OPEN_EOS_CONTROL_APACHE-2.0.txt).
+
+Files carried over: `PtpProtocol.kt`, `PtpProperties.kt`, `PtpStandardProperties.kt`,
+`PtpBufferedInput.kt`, `AndroidUsbPtpTransport.kt`, `UsbPtpDiagnostics.kt`, `CanonEosPtp.kt`.
+
+Changes made to that material (Apache-2.0 §4(b) notice of modifications):
+
+* `package` declarations rewritten to `com.spektralab.android.data.tether.ptp`;
+* references to the upstream `CameraConnection.AndroidUsbPtp` value replaced by the
+  local `UsbCameraTarget` data class (written for this fork, not upstream code);
+* a source header stating the origin, license and commit was added to each file;
+* three small declarations upstream keeps in `CameraBackend.kt`
+  (`FocusDriveDirection`, `FocusDriveStep`, `CANON_USB_VENDOR_ID`) were re-declared
+  locally in `CanonFocusDrive.kt` so no unrelated backend had to be imported;
+* protocol logic, operation codes, property codes and payload encoders are unchanged.
+
+### Wireless (CCAPI over HTTP) — same upstream
+
+Ported on 2026-12-02 (second round). The Canon wireless control surface in this
+fork is derived from the same upstream project and commit, specifically
+`CcapiClient.kt` (endpoint table, discovery order, advertised-operation gating)
+and `CcapiMultipartLiveView.kt` (multipart Live View frame reader).
+
+Files carrying that material: `data/tether/canon/CanonCcapi.kt` and
+`data/tether/canon/CanonCcapiLabels.kt`. `data/tether/canon/CanonHttp.kt` is
+written by this fork but reproduces the request semantics upstream relies on.
+
+Changes made to that material (Apache-2.0 §4(b) notice of modifications):
+
+* rewritten against this fork's own HTTP layer: no OkHttp, no media3, no coil,
+  no kotlinx.serialization — requests go through a socket-based HTTP/1.1 client
+  (`CanonHttp.kt`) because `HttpURLConnection` rejects `PATCH` and blocks
+  cleartext traffic, and this fork ships AndroidX dependencies only;
+* `PATCH` support added on the fork side; upstream relies on the HTTP client
+  for it;
+* the multipart reader keeps upstream's boundary parsing, size and header
+  limits and JPEG SOI/EOI validation, but drives an `InputStream` from a raw
+  socket instead of an OkHttp `Call`/`Response`;
+* RTP / H.264 Live View, media upload, rating, protection and CCAPI events are
+  **not** ported in this round; nothing is sent unless the camera advertises it
+  in `GET /ccapi` or the `/ccapi/ver*/topurlfordev` developer list;
+* setting keys and labels are re-presented in Chinese; untranslated keys fall
+  back to a de-camelised label instead of being dropped;
+* discovery order, version-prefix selection (prefer `ver100`, else highest
+  advertised), operation suffix matching and the "advertised or absent" rule
+  follow upstream; no endpoint path is hardcoded.
+Code written by this fork on top of that material (`CanonEngine.kt`, `CanonLabels.kt`,
+`CanonTether.kt`, `CanonLinkScreen.kt`, `UsbCameraTarget.kt`) is part of this fork and
+therefore licensed under GPL-3.0-or-later like the rest of the application. Apache-2.0 is
+known to be compatible with GPLv3 (GPLv3 §14 / Apache §3), so the combined work stays under
+GPL-3.0-or-later while the Apache notices above are retained.
+## Sony USB/PTP control code (sony-camera-android)
+
+Three files under `app/src/main/java/com/spektralab/android/data/tether/sony/`
+are verbatim copies of upstream sources, used under the MIT License:
+
+- `PtpConstants.kt`, `PtpTransport.kt`, `SonyPtpCamera.kt`
+- Upstream: `argallo/sony-camera-android`, commit
+  `fa9c5eba5a3f792415ef2f636e0dfdfae3b5ccb8` (2026-06-27)
+- Copyright (c) 2026 Andrew Gallo — MIT License
+  (`https://opensource.org/licenses/MIT`)
+
+Modifications made to those files (MIT section 4 notice):
+
+1. The `package` line was rewritten to this project's package.
+2. A source-attribution header (upstream repo, commit, license, and the fact
+   that the body is unchanged) was added above the file.
+No other change was made; the file bodies are line-for-line identical to
+upstream, verified by diff at import time.
+
+Upstream self-declared test scope: only the Alpha 6600 was tested, and the
+upstream project explicitly supports USB only (no Wi-Fi).
+
+### Sony property codes were NOT taken from that upstream
+
+`PtpConstants.kt` is kept verbatim, but its `PROP_SONY_*` **labels are not used
+by this app**. Several of them are mis-labelled upstream (they are declared but
+never referenced there). Our property table lives in `SonyProps.kt`, which is
+**written by us**, and each code is justified against libgphoto2's
+`camlibs/ptp2/ptp.h` (`PTP_DPC_SONY_*` names, commit
+`ce6c5f7c7fdde404e9897f618df6168c01df70f5`). libgphoto2 is LGPL-2.1-or-later:
+**we read it as a factual reference and did not copy, translate or link any of
+its code.**
+
+### Sony PTP/IP (Wi-Fi) — protocol facts only, no code reuse
+
+`SonyPtpIpClient.kt` is written by us. The packet types, port 15740, the
+Init/InitEvent handshake and the operation codes were read off
+`lehotanhiep/Sony-Multiple-Monitor-App` (commit
+`56f0f243ea61918343a43c0f333477b891944e44`), which has **no LICENSE file**
+(GitHub reports an empty license field). Because that repository is
+"public source, all rights reserved", **no line of its code was copied**; only
+interoperable protocol facts — which are also corroborated by libgphoto2 —
+were used to implement our own client.
 ## Screenshots and names
 
 The README uses the newly supplied device screenshots in `docs/images/*.jpg`.

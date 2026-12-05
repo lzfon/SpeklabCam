@@ -14,8 +14,18 @@ object UiPrefs {
     private const val KEY_WORKBENCH_HIDE_SECONDS = "workbench_hide_seconds"
     private const val KEY_HOME_VIEW = "home_view_mode"
     private const val KEY_SKIP_GALLERY_DELETE_PROMPT = "skip_gallery_delete_prompt"
+    /** 图库页的显示形式：列表（默认，一行一张、就地打星打色）或三列宫格。 */
+    private const val KEY_GALLERY_VIEW = "gallery_view_mode"
+    /** 图库与首页宫格共用的排列方式 id：import / date_asc / date_desc，对应 PhotoSortOrder。 */
+    private const val KEY_LIBRARY_SORT = "library_sort"
+    const val GALLERY_LIST = "list"
+    const val GALLERY_GRID_3 = "grid3"
+    const val SORT_IMPORT = "import"
     private const val HOME_PREVIEW = "preview"
-    private const val HOME_GRID = "grid"
+    /** 老存档里的宫格值，等价于 grid3，读进来时归一化掉。 */
+    private const val HOME_GRID_LEGACY = "grid"
+    private const val HOME_GRID_2 = "grid2"
+    private const val HOME_GRID_3 = "grid3"
     /** 出厂默认改过一次（工作台不再自动收起），用这个号决定要不要把老设备的存档对齐到新一套默认。 */
     private const val DEFAULTS_SYNC = 1
     private const val KEY_DEFAULTS_SYNCED = "ui_defaults_synced"
@@ -33,9 +43,12 @@ object UiPrefs {
     var workbenchHideSeconds by mutableStateOf(3)
         private set
 
-    /** 首页预览区显示方式：preview = 当前照片预览框（默认）；grid = 图库照片两列宫格。 */
+    /** 首页预览区显示方式：preview = 当前照片预览框（默认）；grid2 / grid3 = 图库照片宫格，两列或三列。 */
     var homeViewMode by mutableStateOf(HOME_PREVIEW)
         private set
+
+    /** 首页宫格的列数：选宫格两列时是 2，其余一律 3。 */
+    val homeGridColumns: Int get() = if (homeViewMode == HOME_GRID_2) 2 else 3
 
     /**
      * 图库「从手机相册删除」的 App 内二次确认是否跳过。默认不跳。
@@ -44,8 +57,19 @@ object UiPrefs {
     var skipGalleryDeletePrompt by mutableStateOf(false)
         private set
 
-    /** 首页预览区走的是不是图库宫格。 */
-    val homeShowLibraryGrid: Boolean get() = homeViewMode == HOME_GRID
+    /** 首页预览区走的是不是图库宫格（两列或三列都算宫格）。 */
+    val homeShowLibraryGrid: Boolean get() = homeViewMode == HOME_GRID_2 || homeViewMode == HOME_GRID_3
+
+    /** 图库页显示形式：list（默认）或 grid3 三列宫格。宫格只换图片显示区域，底栏操作与列表完全一致。 */
+    var galleryViewMode by mutableStateOf(GALLERY_LIST)
+        private set
+
+    /** 图库页走的是三列宫格吗。 */
+    val galleryShowGrid: Boolean get() = galleryViewMode == GALLERY_GRID_3
+
+    /** 排列方式 id（import / date_asc / date_desc）。这里只存字符串，具体枚举由图库那侧解释。 */
+    var librarySortId by mutableStateOf(SORT_IMPORT)
+        private set
 
     fun attach(context: Context) {
         if (prefs != null) return
@@ -64,6 +88,19 @@ object UiPrefs {
         workbenchHideSeconds = p.getInt(KEY_WORKBENCH_HIDE_SECONDS, 3).coerceIn(3, 10)
         homeViewMode = normalizeHomeView(p.getString(KEY_HOME_VIEW, HOME_PREVIEW))
         skipGalleryDeletePrompt = p.getBoolean(KEY_SKIP_GALLERY_DELETE_PROMPT, false)
+        galleryViewMode = if (p.getString(KEY_GALLERY_VIEW, GALLERY_LIST) == GALLERY_GRID_3) GALLERY_GRID_3 else GALLERY_LIST
+        librarySortId = p.getString(KEY_LIBRARY_SORT, SORT_IMPORT).orEmpty()
+            .takeIf { it == "date_asc" || it == "date_desc" } ?: SORT_IMPORT
+    }
+
+    fun updateGalleryViewMode(value: String) {
+        galleryViewMode = if (value == GALLERY_GRID_3) GALLERY_GRID_3 else GALLERY_LIST
+        prefs?.edit()?.putString(KEY_GALLERY_VIEW, galleryViewMode)?.apply()
+    }
+
+    fun updateLibrarySortId(value: String) {
+        librarySortId = if (value == "date_asc" || value == "date_desc") value else SORT_IMPORT
+        prefs?.edit()?.putString(KEY_LIBRARY_SORT, librarySortId)?.apply()
     }
 
     fun updateSkipGalleryDeletePrompt(value: Boolean) {
@@ -86,8 +123,12 @@ object UiPrefs {
         prefs?.edit()?.putString(KEY_HOME_VIEW, homeViewMode)?.apply()
     }
 
-    private fun normalizeHomeView(value: String?): String =
-        if (value == HOME_GRID) HOME_GRID else HOME_PREVIEW
+    private fun normalizeHomeView(value: String?): String = when (value) {
+        HOME_GRID_2 -> HOME_GRID_2
+        // 老存档里宫格只有一个 "grid"，r62 起它就是三列，照三列认。
+        HOME_GRID_3, HOME_GRID_LEGACY -> HOME_GRID_3
+        else -> HOME_PREVIEW
+    }
 
     fun updateWorkbenchHideSeconds(value: Int) {
         workbenchHideSeconds = value.coerceIn(3, 10)

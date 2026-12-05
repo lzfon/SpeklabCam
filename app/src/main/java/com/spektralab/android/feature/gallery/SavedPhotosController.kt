@@ -2,14 +2,14 @@ package com.spektralab.android.feature.gallery
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.exifinterface.media.ExifInterface
 import com.spektralab.android.R
 import com.spektralab.android.data.cache.EffectThumbnailStore
+import com.spektralab.android.data.cache.LibraryThumbJob
+import com.spektralab.android.data.cache.SourceThumbnail
 import com.spektralab.android.data.library.SavedPhoto
 import com.spektralab.android.data.local.EditStore
 import com.spektralab.android.data.library.SourceProbe
@@ -20,10 +20,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-/** Metadata loads and at most two bounded thumbnail reads; never starts the film engine. */
-
-/** 列表缩略图的长边：与 EffectThumbnailStore.MAX_EDGE 保持一致。 */
-private const val THUMB_EDGE = 512
+/** 元数据加载 + 最多四路并行的缩略图读取；绝不为缩略图启动胶卷引擎。 */
 internal class SavedPhotosController(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -35,7 +32,13 @@ internal class SavedPhotosController(
     val selection = PhotoSelectionController(context, scope,
         { !loading && !organization.pending && sourceJob?.isActive != true && !opening }, ::refresh)
         .also { it.onGalleryDeleted = onGalleryDeleted }
-    var filter by mutableStateOf(PhotoLibraryFilter())
+    var filter by mutableStateOf(
+        PhotoLibraryFilter(
+            sort = com.spektralab.android.core.model.PhotoSortOrder.fromId(
+                com.spektralab.android.ui.components.UiPrefs.librarySortId
+            )
+        )
+    )
         private set
     var matchingCount by mutableStateOf(0L)
         private set
@@ -74,7 +77,8 @@ internal class SavedPhotosController(
     var pendingRelink: SavedPhoto? = null
         private set
     private var sourceJob: Job? = null
-    private val reads = Semaphore(2)
+    /** 四路并行取小图：两路太挤，一屏十几格会真的一格一格往外冒；四路配上磁盘小图，滚动就是齐刷刷出现。 */
+    private val reads = Semaphore(4)
     private var load: Job? = null
     private var opening = false
     private val thumbJobs = mutableMapOf<String, Job>()
@@ -84,6 +88,14 @@ internal class SavedPhotosController(
 
     fun refresh() = fetch(false)
     fun more() { if (hasMore && !loading) fetch(true) }
+
+    /** 排列方式（默认 / 日期正序 / 日期倒序）：只改顺序不改筛选，选择结果与滚动位置一并保住。 */
+    fun applySort(sort: com.spektralab.android.core.model.PhotoSortOrder) {
+        if (filter.sort == sort) return
+        applyFilter(filter.copy(sort = sort))
+        com.spektralab.android.ui.components.UiPrefs.updateLibrarySortId(sort.id)
+    }
+
     private fun fetch(append: Boolean) {
         if (selection.pending || sourceJob?.isActive == true || opening) return
         load?.cancel()
@@ -110,6 +122,9 @@ internal class SavedPhotosController(
                 ungroupedCount = page.ungroupedCount
                 photos = if (append) (photos + page.photos).distinctBy { it.assetId } else page.photos
                 dropStaleThumbnails()
+                // 这一页里还缺原图底或缺拍摄日期的，交给后台补齐队列，一次一张慢慢补，
+                // 补完就永远定在磁盘上：以后滚动到哪儿都是读盘，不再一格格往外冒。
+                LibraryThumbJob.ensure(scope, context, photos)
                 savedSession = session.getOrNull()
                 sessionError = if (session.isFailure) context.getString(R.string.photos_session_load_error) else null
                 hasMore = photos.size < matchingCount
@@ -129,15 +144,19 @@ internal class SavedPhotosController(
     }
 
     /** 取一张缩略图放进缓存。屏上已经有画面时不先清空：新图取到才替换，
-     *  否则首页宫格会出现整格只有占位图标的空位，要滚出屏幕再滚回来才补上。 */
+     *  否则首页宫格会出现整格只有占位图标的空位，要滚出屏幕再滚回来才补上。
+     *  命中顺序：效果图（参数修订号）→ 原图底 → 现场解原片并把解出来的这张定存成原图底，
+     *  所以任何一张只要被显示过一次，磁盘上就有它，之后每次都是读盘、不再重解。 */
     private fun loadThumbnail(photo: SavedPhoto) {
         thumbJobs.remove(photo.assetId)?.cancel()
         thumbJobs[photo.assetId] = scope.launch {
             try {
                 val bitmap = withContext(Dispatchers.IO) { reads.withPermit {
                     // 先取编辑页落盘的效果图；列表里的修订号可能比库里旧，未命中就按库里最新那条再试一次，
-                    // 这样刚从编辑页返回、列表还没重拉的行也能立刻显示成品画面。都没有才解原图。
-                    effectThumbnail(photo) ?: decode(Uri.parse(photo.uri))
+                    // 这样刚从编辑页返回、列表还没重拉的行也能立刻显示成品画面。
+                    // 都没有才取原图底；原图底也没有才解原片，解出来立刻回写成原图底（下一次就是磁盘命中）。
+                    effectThumbnail(photo) ?: EffectThumbnailStore.getOriginal(context, photo.assetId)
+                        ?: decodeFresh(photo)
                 } }
                 if (bitmap != null) {
                     val next = LinkedHashMap(thumbnails)
@@ -151,6 +170,14 @@ internal class SavedPhotosController(
             finally { if (thumbJobs[photo.assetId] === currentCoroutineContext()[Job]) thumbJobs.remove(photo.assetId) }
         }
     }
+
+    /** 现场解一张原片：解出来顺手落成原图底，交给后台队列下次直接命中磁盘。 */
+    private fun decodeFresh(photo: SavedPhoto): Bitmap? {
+        val bitmap = decode(Uri.parse(photo.uri)) ?: return null
+        runCatching { EffectThumbnailStore.putOriginal(context, photo.assetId, bitmap) }
+        return bitmap
+    }
+
     fun cancelThumbnail(id: String) {
         visibleThumbnails -= id
         thumbJobs.remove(id)?.cancel()
@@ -178,9 +205,9 @@ internal class SavedPhotosController(
     }
 
     private fun trimThumbnails(next: LinkedHashMap<String, Bitmap>): Map<String, Bitmap> {
-        // 效果图缩略图比原来的 384 长边大一档，内存里同时留 16 张：平板一屏可能Compose更多行，
-        // 且正在显示的那张绝不能被淘汰——否则它的效果要等重新组合才恢复。
-        while (next.size > 16) {
+        // 磁盘上现在有原图底兜着，内存这层的作用就变成「翻页、来回切显示形式时一次都不用读盘」：
+        // 从 16 张抬到 40 张（三列宫格两屏还富余），正在显示的那几张永远不被淘汰。
+        while (next.size > 40) {
             val retired = next.keys.firstOrNull { it !in visibleThumbnails } ?: break
             next.remove(retired)
         }
@@ -377,26 +404,9 @@ internal class SavedPhotosController(
         }
     }
 
-    private fun decode(uri: Uri): Bitmap? {
-        // 512 跟编辑页落盘的效果图同一档：原来解 384，同一屏里渲染过的那几张明显更清晰，
-        // 未渲染的反而糊，看着像两种画质。
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > THUMB_EDGE) inSampleSize *= 2
-            }
-            return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-        }
-        // RAW embedded thumbnail only; a gallery scroll never demosaics an original RAW.
-        val embedded = context.contentResolver.openInputStream(uri)?.use { ExifInterface(it).thumbnail } ?: return null
-        val header = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(embedded, 0, embedded.size, header)
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = 1
-            while (maxOf(header.outWidth, header.outHeight) / inSampleSize > THUMB_EDGE) inSampleSize *= 2
-        }
-        return BitmapFactory.decodeByteArray(embedded, 0, embedded.size, options)
-    }
+    private fun decode(uri: Uri): Bitmap? =
+        // 与编辑页落盘的效果图同一档 512：原来解 384，同一屏里渲染过的那几张明显更清晰，
+        // 未渲染的反而糊，看着像两种画质。RAW 只取 EXIF 内嵌图，翻列表绝不全尺寸解 RAW。
+        SourceThumbnail.decode(context.contentResolver, uri)
+
 }

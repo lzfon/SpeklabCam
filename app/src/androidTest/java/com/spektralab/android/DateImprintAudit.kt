@@ -22,7 +22,7 @@ import com.spektralab.android.core.model.EditorParams
 import com.spektralab.android.data.local.EditStore
 import com.spektralab.android.data.metadata.DateImprintMetadata
 import com.spektralab.android.feature.editor.EditorViewModel
-import com.spektralab.android.feature.editor.ui.panels.PrintPanel
+import com.spektralab.android.feature.editor.ui.panels.DateImprintContent
 import com.spektralab.android.ui.theme.TheiaTheme
 import java.io.File
 import java.security.MessageDigest
@@ -76,7 +76,7 @@ internal class DateImprintAudit(private val test: Instrumentation, private val o
             main { vm.smartAutoEnabled = false; vm.openPhotos(photos) }; idle(vm)
             check(vm.dateImprintMetadata == expected && vm.params.dateImprintText.isEmpty())
             main { activity.setContent { TheiaTheme { Surface {
-                Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp)) { PrintPanel(vm) }
+                Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp)) { DateImprintContent(vm) }
             } } } }
             click("日期后背")
             val toggle = reveal { it.isCheckable }

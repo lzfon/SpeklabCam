@@ -82,11 +82,14 @@ import androidx.compose.foundation.layout.offset
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
+import com.spektralab.android.data.tether.CameraLinkEntry
 import com.spektralab.android.data.tether.NikonTether
 import com.spektralab.android.data.tether.nikon.CameraStorageFile
 import com.spektralab.android.data.tether.nikon.NikonPtpClient
 import androidx.compose.foundation.Image
 import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 
 private enum class LinkMode(
     val label: String,
@@ -112,13 +115,43 @@ private enum class LinkTab(val label: String) {
     Settings("设置"),
 }
 
+/**
+ * 联机保活全靠前台服务那条通知说话：Android 13+ 没有 POST_NOTIFICATIONS 时通知不显示，
+ * 用户看不到联机状态，部分国产 ROM 也更愿意把服务收掉。进联机页申请一次；
+ * 用户拒绝不拦任何功能，只是通知栏里看不到那张卡片。
+ */
+@Composable
+private fun TetherNotificationPermission() {
+    if (android.os.Build.VERSION.SDK_INT < 33) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.POST_NOTIFICATIONS,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) runCatching { launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+    }
+}
+
 @Composable
 internal fun CameraLinkScreen(
     vm: com.spektralab.android.feature.editor.EditorViewModel,
     onBack: () -> Unit,
     onOpenEditor: () -> Unit,
 ) {
+    TetherNotificationPermission()
     val context = LocalContext.current
+    // 档位分流：C 档用独立版式（按机身自报能力渲染一整份清单，不套下面 N 档的四选项卡）。
+    val entryBrand by CameraLinkEntry.brand.collectAsState()
+    if (entryBrand == CameraLinkEntry.Brand.CANON) {
+        CanonLinkScreen(onBack = onBack)
+        return
+    }
+    // S 档：索尼，USB/PTP 与无线 PTP/IP 双通道，版式沿用与 N 档共用的那套 internal 版式件。
+    if (entryBrand == CameraLinkEntry.Brand.SONY) {
+        SonyLinkScreen(onBack = onBack)
+        return
+    }
     var tab by rememberSaveable { mutableStateOf(LinkTab.Connect.name) }
     var mode by rememberSaveable { mutableStateOf(LinkMode.CameraAp.name) }
     var modesOpen by rememberSaveable { mutableStateOf(true) }
@@ -582,7 +615,7 @@ private fun SelectableFileRow(
 }
 
 @Composable
-private fun HintCard(text: String) {
+internal fun HintCard(text: String) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -795,7 +828,7 @@ private fun valueLabel(code: Int, raw: Long, prop: NikonTether.PanelProp): Strin
  * 只有数字用主题绿加粗，标签与"张 / 个文件"这些单位保持次要灰，一眼扫到数字又不扎眼。
  */
 @Composable
-private fun CountLine(shots: Int, savedTotal: Int, hold: Boolean, held: Int) {
+internal fun CountLine(shots: Int, savedTotal: Int, hold: Boolean, held: Int) {
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
     val green = Color(0xFF3ED598)
     SectionCard(compact = true) {
@@ -1043,7 +1076,7 @@ private fun SettingsPane(
 }
 
 @Composable
-private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1094,8 +1127,13 @@ private fun LinkNavigationBar(current: LinkTab, onSelect: (LinkTab) -> Unit) {
     }
 }
 
+/**
+ * 下面六个是 N 档与 C 档共用的版式件（SectionCard / BottomActionBar / ActionButton /
+ * CountLine / HintCard / SwitchRow）。原来是 private，C 档只能另抄一份，两边一改就漂；
+ * 现在改成 internal，两档用的是同一份像素。内部逻辑一字未动。
+ */
 @Composable
-private fun SectionCard(
+internal fun SectionCard(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
@@ -1110,7 +1148,7 @@ private fun SectionCard(
 }
 
 @Composable
-private fun BottomActionBar(content: @Composable RowScope.() -> Unit) {
+internal fun BottomActionBar(content: @Composable RowScope.() -> Unit) {
     Surface(color = MaterialTheme.colorScheme.background) {
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding()
@@ -1122,7 +1160,7 @@ private fun BottomActionBar(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
-private fun ActionButton(
+internal fun ActionButton(
     text: String,
     enabled: Boolean,
     accent: Boolean,

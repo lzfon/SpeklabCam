@@ -17,7 +17,10 @@ import org.json.JSONObject
 
 internal data class SavedPhoto(val assetId: String, val variantId: String, val uri: String, val name: String,
     val revision: Long, val updatedAt: Long, val sourceSha256: String? = null, val sourceSize: Long? = null,
-    val rating: Int = 0, val label: PhotoLabel = PhotoLabel.NONE)
+    val rating: Int = 0, val label: PhotoLabel = PhotoLabel.NONE,
+    /** 拍摄日期（EXIF DateTimeOriginal，毫秒）。导入时没有、或原片读不出日期就是 null，
+     *  由后台补齐任务顺手回填；「按日期排列」在读不到时退回这条记录的入库/编辑时间。 */
+    val capturedAt: Long? = null)
 
 internal data class PhotoLibraryPage(val photos: List<SavedPhoto>, val albums: List<com.spektralab.android.core.model.PhotoAlbum>,
     val matchingCount: Long, val totalCount: Long,
@@ -103,11 +106,33 @@ internal class SavedPhotoRepository private constructor(private val directory: F
     fun list(limit: Int, offset: Int, filter: PhotoLibraryFilter = PhotoLibraryFilter()): List<SavedPhoto> {
         require(limit in 1..100 && offset >= 0)
         val (where, args) = visibleSelection(filter)
-        return db.rawQuery("$PHOTO_COLUMNS$where ORDER BY e.updated_at DESC,a.asset_id LIMIT ? OFFSET ?",
+        return db.rawQuery("$PHOTO_COLUMNS$where ORDER BY ${orderBy(filter.sort)},a.asset_id LIMIT ? OFFSET ?",
             args + arrayOf(limit.toString(), offset.toString())).use { cursor -> buildList {
             while (cursor.moveToNext()) add(photo(cursor))
         } }
     }
+
+    /** 排列方式：默认还是「最近导入/编辑的在前」（跟历史行为一模一样）；
+     *  按日期排列时读不到拍摄日期的行退回自己的 updated_at，不会整段空在末尾。 */
+    private fun orderBy(sort: com.spektralab.android.core.model.PhotoSortOrder): String = when (sort) {
+        com.spektralab.android.core.model.PhotoSortOrder.DATE_ASC ->
+            "COALESCE(a.captured_at,e.updated_at) ASC"
+        com.spektralab.android.core.model.PhotoSortOrder.DATE_DESC ->
+            "COALESCE(a.captured_at,e.updated_at) DESC"
+        com.spektralab.android.core.model.PhotoSortOrder.IMPORT -> "e.updated_at DESC"
+    }
+
+    /** 拍摄日期回填：只在值真的变了时写，补齐任务会反复路过同一行。 */
+    fun setCapturedAt(assetId: String, millis: Long?) = transaction {
+        db.execSQL("UPDATE assets SET captured_at=? WHERE asset_id=? AND captured_at IS NOT ?",
+            arrayOf<Any?>(millis, assetId, millis))
+    }
+
+    /** 仍在库（未隐藏）的全部 assetId，供缩略图孤儿回收当白名单。 */
+    fun visibleAssetIds(): Set<String> = db.rawQuery(
+        "SELECT a.asset_id FROM assets a WHERE NOT EXISTS(SELECT 1 FROM hidden_photos h WHERE h.asset_id=a.asset_id)", null
+    ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+
     fun count(): Long = db.rawQuery("SELECT COUNT(*) FROM edits e WHERE NOT EXISTS(SELECT 1 FROM hidden_photos h WHERE h.asset_id=e.asset_id)", null).use { it.moveToFirst(); it.getLong(0) }
     fun matchingCount(filter: PhotoLibraryFilter): Long {
         val (where, args) = visibleSelection(filter)
@@ -269,6 +294,7 @@ internal class SavedPhotoRepository private constructor(private val directory: F
         cursor.getLong(4), cursor.getLong(5), cursor.getString(6),
         if (cursor.isNull(7)) null else cursor.getLong(7),
         cursor.getInt(8), PhotoLabel.fromId(cursor.getString(9)),
+        if (cursor.isNull(10)) null else cursor.getLong(10),
     )
 
     private fun insert(uri: Uri, json: String, name: String) {
@@ -315,7 +341,7 @@ internal class SavedPhotoRepository private constructor(private val directory: F
     override fun close() = db.close()
 
     companion object {
-        private const val PHOTO_COLUMNS = "SELECT a.asset_id,e.variant_id,a.uri,a.name,e.revision,e.updated_at,s.sha256,s.bytes,COALESCE(m.rating,0),COALESCE(m.label,'none') FROM assets a JOIN edits e USING(asset_id) LEFT JOIN source_checks s USING(asset_id) LEFT JOIN photo_marks m USING(asset_id)"
+        private const val PHOTO_COLUMNS = "SELECT a.asset_id,e.variant_id,a.uri,a.name,e.revision,e.updated_at,s.sha256,s.bytes,COALESCE(m.rating,0),COALESCE(m.label,'none'),a.captured_at FROM assets a JOIN edits e USING(asset_id) LEFT JOIN source_checks s USING(asset_id) LEFT JOIN photo_marks m USING(asset_id)"
         private val knownTypes by lazy {
             val defaults = com.spektralab.android.core.model.EditorParams().toJson()
             defaults.keys().asSequence().associateWith { when (defaults.get(it)) {
@@ -332,7 +358,7 @@ internal class SavedPhotoRepository private constructor(private val directory: F
                 })
             try {
                 db.setForeignKeyConstraintsEnabled(true)
-                require(db.version in 0..5) { "UNSUPPORTED_SAVED_PHOTOS_VERSION" }
+                require(db.version in 0..6) { "UNSUPPORTED_SAVED_PHOTOS_VERSION" }
                 val repository = SavedPhotoRepository(directory, db)
                 if (db.version == 0) repository.transaction {
                     db.execSQL("CREATE TABLE assets(asset_id TEXT PRIMARY KEY,source_key TEXT UNIQUE NOT NULL,uri TEXT NOT NULL,name TEXT NOT NULL)")
@@ -358,6 +384,12 @@ internal class SavedPhotoRepository private constructor(private val directory: F
                 if (db.version == 4) repository.transaction {
                     db.execSQL("CREATE TABLE hidden_photos(asset_id TEXT PRIMARY KEY REFERENCES assets(asset_id))")
                     db.version = 5
+                }
+                if (db.version == 5) repository.transaction {
+                    // 拍摄日期：EXIF 读得到就存绝对毫秒，读不到留 NULL，排列时退回 updated_at。
+                    db.execSQL("ALTER TABLE assets ADD COLUMN captured_at INTEGER")
+                    db.execSQL("CREATE INDEX asset_captured ON assets(captured_at)")
+                    db.version = 6
                 }
                 return repository
             } catch (error: Throwable) { db.close(); throw error }

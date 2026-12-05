@@ -108,27 +108,27 @@ internal object TableOutputCoreAudit {
                 insufficient.recycle()
                 session.stage(session.inputs.single(),image)
                 session.checkpoint={if(it==TableExportSession.Checkpoint.DESTINATION_OPENED)error("Injected writer failure")}
-                check(runCatching{session.publish{error("Unexpected commit")}}.isFailure)
+                check(runCatching{kotlinx.coroutines.runBlocking { session.publish{error("Unexpected commit")} }}.isFailure)
             }
             check(ids()==before)
             check(isolated.cacheDir.listFiles().orEmpty().none{it.name.startsWith("table-export-")})
             var cancel=false
             TableExportSession.prepare(isolated,request,{check(!cancel){"cancelled"}}, {_,_->}).use { session ->
                 session.stage(session.inputs.single(),image);cancel=true
-                check(runCatching{session.publish{}}.isFailure)
+                check(runCatching{kotlinx.coroutines.runBlocking { session.publish{} }}.isFailure)
             }
             check(ids()==before)
             TableExportSession.prepare(isolated,request,{}, {_,_->}).use { session ->
                 session.stage(session.inputs.single(),image)
                 EditStore.save(isolated,uri,EditorParams().apply{brightness=29f;grainActive=false;glareActive=false})
-                check(runCatching{session.publish{}}.isFailure)
+                check(runCatching{kotlinx.coroutines.runBlocking { session.publish{} }}.isFailure)
             }
             check(runCatching{TableExportSession.prepare(isolated,request,{}, {_,_->})}.isFailure)
             TableExportSession.prepare(isolated,request.copy(options=request.options.copy(latestEdits=true)),{}, {_,_->}).use { session ->
                 check(session.inputs.single().params!!.toParams().brightness==29f)
                 check(session.inputs.single().source.editRevision>bound.editRevision)
                 session.stage(session.inputs.single(),image)
-                source.appendBytes(byteArrayOf(1));check(runCatching{session.publish{}}.isFailure)
+                source.appendBytes(byteArrayOf(1));check(runCatching{kotlinx.coroutines.runBlocking { session.publish{} }}.isFailure)
             }
             source.writeBytes(bytes)
             check(ids()==before)

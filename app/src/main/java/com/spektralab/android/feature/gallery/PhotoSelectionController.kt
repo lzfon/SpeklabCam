@@ -150,6 +150,13 @@ internal class PhotoSelectionController(
     /** 每一步记一行：真机上一闪一闪又不干活时，只能靠这条时间线看出卡在哪个分支。 */
     private fun dlog(msg: String) { android.util.Log.i("SpekDelete", "sel: " + msg) }
 
+    /**
+     * 收口后让列表重取。必须排到当前协程体之后：`SavedPhotosController.fetch` 有
+     * 「selection.pending 期间不取」的守卫，而这次收口的 finally 要等协程体跑完才把 pending
+     * 落回 false——就地直接调 refresh() 会被守卫吞掉，界面就得等杀进程重启才更新。
+     */
+    private fun refreshSoon() { scope.launch { refresh() } }
+
     /** 等用户（权限框、系统授权框）期间不占进度条，否则回调一旦不回来，整页就被 pending 锁死。 */
     private fun resetDeleteWait() {
         deleteQueue = emptyList()
@@ -218,6 +225,11 @@ internal class PhotoSelectionController(
                         EditStore.hidePhotosByUri(context, missing.map { it.uri })
                     }
                     dlog("失效空位 " + missing.size + " 条，已清掉 App 记录")
+                    // 库里都清了，勾选里那几条空位也一并摘掉，并让列表立刻重取：
+                    // 不能日志都对上了、界面还挂着原来的张数，等用户杀进程重启才更新。
+                    val gone = missing.map { it.assetId }.toSet()
+                    selected = selected.filterKeys { it !in gone }
+                    refreshSoon()
                 }
                 if (targets.isEmpty()) {
                     error = "这 " + missing.size + " 张在手机相册里已经不存在了，那是系统照片选择器留下的空位（原图早已被删），App 里没有东西可删。" +
@@ -400,7 +412,7 @@ internal class PhotoSelectionController(
         dlog("收口，共删掉 " + removed.size + " 张")
         if (removed.isEmpty()) {
             if (error == null) error = "删除失败，照片还在手机相册里"
-            refresh()
+            refreshSoon()
         } else {
             message = "已从手机相册删除 " + removed.size + " 张"
             scope.launch {
