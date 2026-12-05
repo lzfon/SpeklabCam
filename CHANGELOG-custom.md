@@ -841,3 +841,16 @@ MINOR 版：把测试线 r56–r66 的成果整体折回正式身份（`com.spek
   边界处理），诊断进行中，**本版未修**。
 - 索尼只保证 JPEG；佳能/索尼联机仅在有限机型上真机验证；CCAPI 与 PTP-IP 的断连恢复仍在打磨。
 - 仅在真机上验证过的路径：宫格多选、跟删收口刷新、日期折叠；仪器化测试覆盖有限。
+
+### 发布记录（2026-12-05）
+
+- 推送：`main` `be7b03d..39074e0`（含合并提交 `893fb39` 与发布说明 `39074e0`），标签 `v1.3.9` 指在构建提交 `893fb39` 上
+  （文档追加不进 tag，与 1.2.0 / 1.2.1 同一口径）。
+- Release：`id 470125052`，<https://github.com/lzfon/SpeklabCam/releases/tag/v1.3.9>，`releases/latest` 已指向本版。
+- 附件三项，上传后服务端 digest 与本地逐字节一致：
+  - `speklabcam-1.3.9-arm64-release-signed.apk` 53,583,755 B，SHA-256 `012AACF2D0A09748ECBD582B4FFEC4A1345D6BAAA21B06455AA775490768255D`
+  - `speklabcam-recipes.json` 31,580 B，SHA-256 `891A7DE4B5AD9E4DE590BFDA9917EFD9EBDAF3B30F99F210D7D585AB4B198151`（与 1.2.0 / 1.2.1 同一份）
+  - `speklabcam-recipes-guide-zh.md` 19,323 B，SHA-256 `B9FC8ED18CFCD5BF2E3DC4D3D3960B12E18C298A33828596C54BC3C203E1970E`
+- 自检结论：`clean assembleRelease` / `assembleDebugAndroidTest` 均通过，`lintVitalRelease` 无致命项；
+  证书 SHA-256 仍为 `a11fc44c…3cc34b`，老用户覆盖升级；本仓无 JVM 单元测试，验证仍以真机为准。
+- 尚未做：VirusTotal 复检；从测试线 `com.spektralabcam.revamp` 切到正式包的数据迁移（两包并存，不自动迁移）。
