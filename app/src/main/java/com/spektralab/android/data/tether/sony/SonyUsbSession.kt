@@ -118,13 +118,26 @@ class SonyUsbSession(private val context: Context) {
                 }
             }
         }
-        runCatching { context.registerReceiver(receiver, IntentFilter(USB_PERMISSION_ACTION)) }
+        // targetSdk 34+ 起，注册非系统广播必须显式声明导出性，否则 registerReceiver 直接抛
+        // SecurityException；被 runCatching 吞掉后就成了「用户点了允许、App 永远收不到回调」。
+        // 与佳能/尼康两处写法保持一致：NOT_EXPORTED + PendingIntent 显式 setPackage。
+        val registered = runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(USB_PERMISSION_ACTION),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }.isSuccess
+        if (!registered) Log.w("SonyUsb", "USB 授权广播注册失败，请重新插拔相机")
         val flags = if (android.os.Build.VERSION.SDK_INT >= 31) {
             PendingIntent.FLAG_IMMUTABLE
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         }
-        val pi = PendingIntent.getBroadcast(context, 0, Intent(USB_PERMISSION_ACTION), flags)
+        val pi = PendingIntent.getBroadcast(
+            context, 0, Intent(USB_PERMISSION_ACTION).setPackage(context.packageName), flags,
+        )
         manager.requestPermission(candidate.device, pi)
         return false
     }

@@ -88,6 +88,8 @@ import com.spektralab.android.data.tether.nikon.CameraStorageFile
 import com.spektralab.android.data.tether.nikon.NikonPtpClient
 import androidx.compose.foundation.Image
 import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 
 private enum class LinkMode(
     val label: String,
@@ -113,12 +115,31 @@ private enum class LinkTab(val label: String) {
     Settings("设置"),
 }
 
+/**
+ * 联机保活全靠前台服务那条通知说话：Android 13+ 没有 POST_NOTIFICATIONS 时通知不显示，
+ * 用户看不到联机状态，部分国产 ROM 也更愿意把服务收掉。进联机页申请一次；
+ * 用户拒绝不拦任何功能，只是通知栏里看不到那张卡片。
+ */
+@Composable
+private fun TetherNotificationPermission() {
+    if (android.os.Build.VERSION.SDK_INT < 33) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.POST_NOTIFICATIONS,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) runCatching { launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+    }
+}
+
 @Composable
 internal fun CameraLinkScreen(
     vm: com.spektralab.android.feature.editor.EditorViewModel,
     onBack: () -> Unit,
     onOpenEditor: () -> Unit,
 ) {
+    TetherNotificationPermission()
     val context = LocalContext.current
     // 档位分流：C 档用独立版式（按机身自报能力渲染一整份清单，不套下面 N 档的四选项卡）。
     val entryBrand by CameraLinkEntry.brand.collectAsState()
