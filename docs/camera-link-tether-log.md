@@ -2418,3 +2418,31 @@ r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条�
 
 版本：1022 / 1.4.5，已 assembleRelease 出包并 adb 装机（dumpsys versionCode=1022）。真机验收待发落。
 遗留：⑧ 照片图库同名重复条目（`content://media/.../N` 与 `file/...` 两种 uri 各建一行），下一轮动 EditStore/SavedPhotoRepository 的建行层。
+
+## R75（2026-12-06，1.4.6 / 1023）首连卡死回滚：预探测撤掉 / 探针号 / 授权回调带轮次
+
+取证（用户 3 张截图，22:16~22:17，TAG=SpekLabTether 的镜像面板）：
+- 联机日志只有三行：「已确认系统放行 USB，正在连接」／「USB 权限被拒绝」／「请在系统弹窗里点"允许"，授权后会自动连接」，之后再无一条；
+- 顶栏「离线」、按钮「连接中」、状态「正在连接相机…」，四格全「—」；
+- 系统弹窗「要允许 SpekLab 相机 访问 NIKON DSC Z 50 吗？」用户点了确定。
+
+三条日志互相矛盾（既说放行又说被拒），拼起来只有两种事实：
+
+### 1. 「已确认系统放行 USB，正在连接」之后再无日志 = 卡在 openOnce 里
+r74 加的 `probeAndClearStaleSession(link!!, id)` 用的 **id 就是我们正式要用的会话号**（SESSION_SEQ 从 0x1000 递增）。它在 `PtpSession.initialize()` 之前发 OpenSession(id) → 回 OK 就 CloseSession(id) → initialize 再发 OpenSession(id)。同号开→关→再开，Z50 实测不应答：
+- 探测那发 `link.receive()` 每次最多等 `USB_TRANSFER_TIMEOUT_MILLIS = 10_000`，`repeat(4)`；
+- 探测失败后 initialize 拿到 0x201e → `sweepStaleSessions` 猜 8 个号，每个 `closeSessionOf` 又是 `repeat(6)` 次收包；
+- 于是首连挂在几十秒到一两分钟的超时链上，且这条路径上一句日志都没有。
+
+改：
+1. **干净链路零额外包** —— 正式开会话之前不再探测（`openOnce` 里那处调用删除，注释写明原因）；
+2. 只有 initialize 真抛 0x201e 才 `clearStaleSessionByProbe(link)`：发 `OpenSession(PROBE_SESSION_ID=0x7FFF_FFFEL)`，从 0x201e 响应的 Param[0] 读出机身挂着的那个号再 CloseSession —— 这仍是 r74 想要的「读参数」解法，只是**绝不用正式号去换**；回 OK 说明机身侧干净，随手把探针会话关掉；
+3. 探测整体 `withTimeoutOrNull(3_000)`，`closeSessionOf` 收包 `repeat(6)→repeat(2)`，`sweepStaleSessions` 删掉「SESSION_SEQ 最近 6 个 + 1」的连号猜测（每猜一发都可能等满超时）；
+4. 失败必落日志：`USB 开会话机身回 0x…`、`清完残留会话仍然开不起来：<异常类名+消息>`。
+
+### 2. 「USB 权限被拒绝」是过期广播串台
+`PendingIntent.getBroadcast(app, 0, Intent(USB_PERMISSION_ACTION)...)` —— requestCode 恒为 0，同一轮里 requestPermission 的旧回调可以晚于新一次到达，`EXTRA_PERMISSION_GRANTED=false` 就把用户点了「确定」的这次写成了「权限被拒绝」；并且 receiver 里 `appContext?.let { openUsb(it, device) }` 闭包的是**注册那一次的 device 对象**，重新插拔后是过期对象。
+
+改：`usbAuthTag++` 作轮次，requestCode 用 tag + `FLAG_CANCEL_CURRENT`，Intent 里 `putExtra(USB_ATTEMPT_EXTRA, tag)`；回调先对号，对不上只记「收到一次过期的 USB 授权回调（第 X 次，本轮第 Y 次），忽略」；granted 走 `pendingUsbDevice` 字段而不是闭包 device。轮询兜底 20 秒到点补一句「弹窗里点允许（可勾 always allow），再点一次连接」并放掉 `_connecting`。
+
+版本：1023 / 1.4.6，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1023）。真机验收待发落。

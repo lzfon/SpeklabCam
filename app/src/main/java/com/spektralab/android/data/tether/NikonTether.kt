@@ -18,6 +18,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
+/** 授权广播里带上的轮次号 key，用来挡过期回调。 */
+
+private const val USB_ATTEMPT_EXTRA = "com.spektralab.android.revamp.USB_ATTEMPT"
+
 private const val USB_PERMISSION_ACTION = "com.spektralab.android.revamp.USB_PERMISSION"
 
 /**
@@ -190,6 +194,10 @@ object NikonTether {
     /** 本轮是否真的连上过：没连上过就不自动重连，免得相机热点没开时手机一直空转重试。 */
     @Volatile private var everConnected = false
     /** 每次用户主动 connect/disconnect 都换序号；旧重连线程发现序号变了就自行退出，避免偷偷掐掉新连接。 */
+    /** 本次 USB 授权的序号：PendingIntent 与广播回调对得上号才认，防止上一轮的「拒绝」串台。 */
+    @Volatile private var usbAuthTag = 0
+    /** 等着授权的那台机身：广播里不能再闭包 device，重新插拔后那是个过期的对象。 */
+    @Volatile private var pendingUsbDevice: android.hardware.usb.UsbDevice? = null
     @Volatile private var attemptSeq = 0
     /** 参数面板是否已为本轮连接读过了。 */
     @Volatile private var propsLoaded = false
@@ -333,9 +341,14 @@ object NikonTether {
                 if (usbOpening || connected.value) break
                 if (manager.hasPermission(device)) {
                     note("已确认系统放行 USB，正在连接")
+                    pendingUsbDevice = device
                     openUsb(app, device)
                     break
                 }
+            }
+            if (!usbOpening && !connected.value && !manager.hasPermission(device)) {
+                note("等了 20 秒没拿到 USB 授权：弹窗里点「允许」（可以勾选「always allow」），再点一次连接")
+                _connecting.value = false
             }
         }
     }
@@ -363,16 +376,30 @@ object NikonTether {
             return
         }
         if (!manager.hasPermission(device)) {
+            pendingUsbDevice = device
+            usbAuthTag++
+            val tag = usbAuthTag
             if (!usbReceiverRegistered) {
                 val receiver = object : android.content.BroadcastReceiver() {
                     override fun onReceive(ctx: Context?, intent: android.content.Intent?) {
                         if (intent?.action != USB_PERMISSION_ACTION) return
                         val granted = intent.getBooleanExtra(android.hardware.usb.UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                        note(if (granted) "USB 权限已允许，正在连接…" else "USB 权限被拒绝")
+                        val from = intent.getIntExtra(USB_ATTEMPT_EXTRA, -1)
+                        if (from != usbAuthTag) {
+                            // 上一轮那次授权（哪怕回的是「拒绝」）会在这一轮才飘回来：现场 22:17 用户明明点了
+                            // 「确定」，日志却写着「USB 权限被拒绝」，就是串了这一发过期广播。
+                            note("收到一次过期的 USB 授权回调（第 $from 次，本轮是第 $usbAuthTag 次），忽略")
+                            return
+                        }
                         if (granted) {
+                            note("USB 权限已允许，正在连接…")
                             usbPermissionJob?.cancel(); usbPermissionJob = null
-                            appContext?.let { openUsb(it, device) }
-                        } else _connecting.value = false
+                            val target = pendingUsbDevice
+                            if (target != null) openUsb(app, target)
+                        } else {
+                            note("USB 授权没通过（系统回了拒绝），再点一次连接")
+                            _connecting.value = false
+                        }
                     }
                 }
                 androidx.core.content.ContextCompat.registerReceiver(
@@ -387,9 +414,11 @@ object NikonTether {
             startConnectWatchdog()
             val pending = android.app.PendingIntent.getBroadcast(
                 app,
-                0,
-                android.content.Intent(USB_PERMISSION_ACTION).setPackage(app.packageName),
-                android.app.PendingIntent.FLAG_IMMUTABLE,
+                tag,
+                android.content.Intent(USB_PERMISSION_ACTION)
+                    .setPackage(app.packageName)
+                    .putExtra(USB_ATTEMPT_EXTRA, tag),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_CANCEL_CURRENT,
             )
             manager.requestPermission(device, pending)
             client.publishStage("等待系统 USB 授权")
