@@ -2334,3 +2334,25 @@ r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条�
 - 关闭「自动修图」时，联机回传仍不建图库行（照片图库看不到）。放宽成导入即建图库行，
   还是要求自动修图开着？
 - 无日期文件归「机身未报日期」段并排最后，还是按 IMG_ 序号推断日期？
+## R71 · 1.4.1 真机三条：快门参数越界 / 档位外值刷空面板 / 读卡重复句柄撞 key
+
+现场（两张 1080x2374 截图）：USB 已连接、取景在出帧、本次拍摄 0 张；点拍摄报
+「USB 快门失败：Value -1 does not fit in an unsigned 32-bit field.」；参数四格先出值后全「—」；
+相机图库点「读取」直接闪退。
+
+- **快门**：异常文本出自 `ptp/PtpProtocol.kt` 的 `ByteArray.putU32`
+  （`require(value in 0..UINT32_MAX)`），也就是打包阶段抛出、命令未发出。尼康 0x9207 参数 1
+  的「按下并释放」写的是 -1（有符号），而 PTP 参数域是无符号 32 位 → 必须写 0xFFFFFFFF。
+  落点：`NikonUsbTether.capture()` 改用常量 `AF_RELEASE_ALL = 0xFFFF_FFFFL`。
+  这同时印证上一轮的 0xffffffff 是「命令根本没发出去」的占位值，两条是同一个洞的两次表现。
+- **参数闪一下变横线**：`pollOnce` 拿 0x1015 的原值无条件覆盖 `PanelProp.current`，
+  而 `enumLabel / paramDisplay` 只认机身自己公布的档位；越界值 → 显示「—」，整块面板像被清空。
+  修法：新增 `PanelProp.showsFineAt(raw)` 门禁，越界值保留上一次并记一条日志；另外轮询连续
+  3 轮读不出值且链路仍连接时 `propsLoaded = false; refreshProps(force = true)`，
+  补上「会话自愈重开后没人重读描述」这个洞。
+- **图库闪退**：`listFiles` 新加的 0x3001 递归会与根目录句柄重叠，界面 `CamRow.File` 的行 key
+  用句柄，重复即 `IllegalArgumentException: Key ... was already used` 崩。
+  修法：引擎侧 `emitted` 去重 + 界面侧 `cameraRows` 入口 `seenHandles` 去重（双保险）。
+- 版本：1019 / 1.4.2，代码提交 `044c9c6`；编译通过；**装机待发**（本轮 adb 无线端点已掉线）。
+- 取证提醒：1.4.1 起 `note()` 已镜像 logcat，`adb logcat -s SpekLabTether` 可直接看机身原话；
+  下次这类问题不必只靠截图猜。
