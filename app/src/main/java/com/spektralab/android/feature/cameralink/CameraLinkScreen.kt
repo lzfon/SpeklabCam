@@ -1099,8 +1099,9 @@ private fun ParamCell(
                 .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // 用户口径：格名后面不要加「·机身」这类字，看着像文案污染；锁没锁只由「点不点得开」体现。
             Text(
-                text = if (lockedByMode != null) label + " · 机身" else label,
+                text = label,
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1110,15 +1111,9 @@ private fun ParamCell(
                     if (prop == null) "—" else paramDisplay(code, prop),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    // 曝光模式按用户要求做成只读回显，用主题绿，跟"能在机身上看"的状态对齐。
-                    color = when {
-                        prop == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                        code == PROP_EXPOSURE_MODE -> Color(0xFF3ED598)
-                        // 机身自己定死的格：值照实显示，但用次要灰，一眼看出「这一格手机上改不了」
-                        lockedByMode != null -> MaterialTheme.colorScheme.onSurfaceVariant
-                        !editable -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> ink
-                    },
+                    // 用户口径：机身自定的那一格**颜色照旧用主题绿**，只是点不开、不弹档位列表；
+                    // 上一版把它刷成次要灰，看上去像没读到值，四格一起看着像坏了。
+                    color = if (prop == null) MaterialTheme.colorScheme.onSurfaceVariant else ink,
                 )
             }
         }

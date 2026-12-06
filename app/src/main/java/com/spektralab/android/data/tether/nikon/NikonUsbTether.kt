@@ -304,8 +304,25 @@ class NikonUsbTether(context: Context, private val events: Events) {
             events.onLog("会话已自愈（新会话号 0x${lastSessionId.toString(16)}）")
             true
         } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (t: Throwable) {
+            throw cancelled        } catch (t: Throwable) {
+            // bulk write failed / bulkTransfer 这类是传输层被机身甩了：光重开会话救不回来，
+            // 但整条链路隔一秒多再重开一次通常能活（现场 22:38 触摸对焦之后就是这么死的）。
+            val transportDead = describe(t).contains("bulk write failed") || describe(t).contains("bulkTransfer")
+            if (transportDead) {
+                events.onLog("USB 自愈写不进（${describe(t)}），等 1.2 秒整条链路再重开一次…")
+                delay(1_200)
+                try {
+                    openOnce(d)
+                    events.onLog("会话已自愈（整条链路重开，新会话号 0x${lastSessionId.toString(16)}）")
+                    return true
+                } catch (again: CancellationException) {
+                    throw again
+                } catch (again: Throwable) {
+                    events.onLog("自愈失败（第二次仍然写不进）：${describe(again)}")
+                    events.onDisconnected("USB 链路异常：${describe(again)}")
+                    return false
+                }
+            }
             events.onLog("自愈失败：${describe(t)}")
             events.onDisconnected("USB 链路异常：${describe(t)}")
             false
@@ -572,6 +589,8 @@ class NikonUsbTether(context: Context, private val events: Events) {
      * 绝不升级成链路故障。
      */
     suspend fun touchFocus(normX: Float, normY: Float, pixelW: Int = 0, pixelH: Int = 0): CommandOutcome {
+        if (touchAfBanned)
+            return CommandOutcome(false, NO_RESPONSE, "这台机身的 USB 不认屏幕点对焦，已停用（再发会被机身甩掉整条链路）")
         val fx = normX.coerceIn(0f, 1f)
         val fy = normY.coerceIn(0f, 1f)
         val permille = listOf((fx * 1000).toInt().toLong(), (fy * 1000).toInt().toLong())
@@ -612,8 +631,18 @@ class NikonUsbTether(context: Context, private val events: Events) {
         } finally {
             if (resume) liveWanted = true
         }
-        if (!last.ok) events.onLog("USB 触摸对焦：${attempts.size} 种写法机身都不认（最后一次 0x" +
-            Integer.toHexString(last.responseCode) + "），这条链路照常可用")
+        if (!last.ok) {
+            events.onLog("USB 触摸对焦：${attempts.size} 种写法机身都不认（最后一次 0x" +
+                Integer.toHexString(last.responseCode) + "）")
+            // 现场 22:38：0x9205 回 0xa00b，紧接着 0x9206 连写都写不进去（bulk write -1），
+            // 自愈重开会话也失败，整条 USB 判死。机身对这条 vendor 命令的反应就是掀链路，
+            // 光记日志不顶用 —— 所以一旦四种写法全被拒，本进程内不再发第二个字节。
+            // 想再试（换机身、换无线联机）重启 App 即可，探测会重新来一遍。
+            if (!touchAfBanned) {
+                touchAfBanned = true
+                events.onLog("USB 触摸对焦已停用：这台机身不认，点对焦请半按快门或在机身上选对焦点")
+            }
+        }
         return last
     }
 
@@ -948,7 +977,11 @@ class NikonUsbTether(context: Context, private val events: Events) {
         // 探残留会话用的号：刻意远离 SESSION_SEQ（从 0x1000 起递增），免得跟正式会话撞同一个号。
         private const val PROBE_SESSION_ID = 0x7FFF_FFFEL
 
-        const val RC_SESSION_ALREADY_OPEN = 0x201E
+        // 触摸对焦被机身连拒四种写法后置 true：本进程内不再发 0x9205/0x9206（见 touchFocus）。
+
+        @Volatile var touchAfBanned = false
+
+        private const val RC_SESSION_ALREADY_OPEN = 0x201E
         val WRITABLE_CODES = setOf(0x5007, 0x500D, 0x500F, 0x5010)
     }
 }

@@ -67,34 +67,40 @@ object NikonTether {
     /** 相机图库：机身存储卡上枚举到的文件。 */
     private val _cameraFiles = MutableStateFlow<List<com.spektralab.android.data.tether.nikon.CameraStorageFile>>(emptyList())
     val cameraFiles = _cameraFiles.asStateFlow()
-
-    /** 曝光模式档位名（面板与日志共用一份对照，别再出现「A 档却让你设快门」）。 */
-    fun modeName(modeRaw: Long?): String = when (modeRaw) {
-        0x8010L, 3L -> "AUTO"
-        0x8011L, 2L -> "P"
-        0x8012L, 4L -> "S"
-        0x8052L, 1L -> "M"
+    /**
+     * 曝光模式档位名。**档位码与界面上那格（enumLabel）必须一张表**：上一版这里把 raw=3 写成了 "AUTO"，
+     * 而界面显示的是 "A"，于是光圈优先被判成 P/AUTO 那一类，光圈也跟着被锁死 —— 用户看到的
+     * 「除了 M 档其余全锁」就是这么来的。认不出来的码一律返回 null，宁可放开也别乱锁。
+     */
+    fun modeName(modeRaw: Long?): String? = when (modeRaw) {
+        1L, 0x8052L -> "M"
+        2L, 0x8011L -> "P"
+        3L -> "A"
+        4L, 0x8012L -> "S"
+        0x8010L -> "AUTO"
         0x8050L -> "U1"
         0x8051L -> "U2"
-        else -> "未知档位"
+        else -> null
     }
+
+    /** 日志/提示用的档位名：认不出来就写「未知档位」，别把 null 印给用户。 */
+    fun modeNameText(modeRaw: Long?): String = modeName(modeRaw) ?: "未知档位"
 
     /**
      * 按曝光模式判断这一格是不是机身自己定死的：返回要拦的中文格名，null 表示可以下发。
-     * 读不到曝光模式时不拦（保持老行为，免得新机型第一次连上谁都改不动）。
+     * 口径（用户拍板）：A 档只锁快门，S 档只锁光圈，P / AUTO 这两格都锁，M 与 U1/U2 全放开，
+     * 读不到模式或认不出码也全放开 —— 拦错一格就是「手机改了机身回 400 → 管线错位 → 掉线」。
+     * （0x500D 快门 / 0x5007 光圈：面板上那两个常量在界面文件里是私有的，这里按 PTP 码直写。）
      */
-    fun cellLockedByMode(code: Int, modeRaw: Long?): String? {
-        val mode = when (modeRaw) {
-            0x8010L, 3L -> "AUTO"; 0x8011L, 2L -> "P"; 0x8012L, 4L -> "S"
-            0x8052L, 1L -> "M"; 0x8050L, 0x8051L -> "U"
-            else -> null
-        } ?: return null
-        if (mode == "M" || mode == "U") return null
-        return when {
-            code == 0x500D && mode != "M" -> "快门"
-            code == 0x5007 && mode != "A" && mode != "M" -> "光圈"
+    fun cellLockedByMode(code: Int, modeRaw: Long?): String? = when (modeName(modeRaw)) {
+        "A" -> if (code == 0x500D) "快门" else null
+        "S" -> if (code == 0x5007) "光圈" else null
+        "P", "AUTO" -> when (code) {
+            0x500D -> "快门"
+            0x5007 -> "光圈"
             else -> null
         }
+        else -> null
     }
 
     /**
@@ -790,19 +796,31 @@ object NikonTether {
                         desc = usb.readPanel(USB_PANEL_CODES)
                         round++
                     }
-                    if (round > 1 && desc.isNotEmpty()) note("USB 参数第 $round 轮才读到")
-                    _cameraProps.value = desc.mapValues { (code, d) ->
-                        PanelProp(
-                            code = code,
-                            writable = d.writable,
-                            dataType = d.dataType,
-                            current = d.current,
-                            options = d.options,
-                            min = d.min,
-                            max = d.max,
-                            step = d.step,
-                        )
+                if (round > 1 && desc.isNotEmpty()) note("USB 参数第 $round 轮才读到")
+                // 「连上闪一下又全变横线、切个页面回来又有了」出在这里：机身忙的那一轮 GetPropDesc
+                // 回上来的当前值是 0（压根没填），上一版整块替换，把已经显示好的四格一起刷没了。
+                // 现在按格合并：新描述这一格的当前值不可信，就留着上一轮那个好值；档位表 / 可写位照常更新。
+                val before = _cameraProps.value
+                _cameraProps.value = desc.mapValues { (code, d) ->
+                    val fresh = PanelProp(
+                        code = code,
+                        writable = d.writable,
+                        dataType = d.dataType,
+                        current = d.current,
+                        options = d.options,
+                        min = d.min,
+                        max = d.max,
+                        step = d.step,
+                    )
+                    val old = before[code]
+                    if (old == null || fresh.showsFineAt(fresh.current) || !old.showsFineAt(old.current)) {
+                        fresh
+                    } else {
+                        note("USB 机身这轮 0x" + Integer.toHexString(code) + " 的描述里当前值是 " + fresh.current +
+                            "（不像话），先留着上一轮的 " + old.current)
+                        fresh.copy(current = old.current)
                     }
+                }
                     note(
                         "USB 参数：光圈0x5007=" + (desc[0x5007]?.current ?: -1L) +
                         " 快门0x500D=" + (desc[0x500D]?.current ?: -1L) +
@@ -812,10 +830,10 @@ object NikonTether {
                         " / 快门 " + (desc[0x500D]?.options?.size ?: 0) +
                         " / ISO " + (desc[0x500F]?.options?.size ?: 0) + "）"
                     )
-                    note(if (desc.isEmpty()) "USB：机身没有放行拍摄参数" else "USB：已读取 ${desc.size} 项拍摄参数")
-                    // 一轮都没读到就别把 propsLoaded 钉成 true：上一版正是这里置了 true，之后每次「补读一次描述」都
-                    // 被 if (propsLoaded && !force) 挡回去，四格整场会议都是横线。
-                    if (desc.isEmpty()) propsLoaded = false
+                        note(if (desc.isEmpty()) "USB：机身没有放行拍摄参数（保留上一次的值）" else "USB：已读取 ${desc.size} 项拍摄参数")
+                        // 一轮都没读到就别把 propsLoaded 钉成 true：上一版正是这里置了 true，之后每次「补读一次描述」都
+                        // 被 if (propsLoaded && !force) 挡回去，四格整场会议都是横线。
+                        if (desc.isEmpty()) propsLoaded = false
                 }.onFailure { note("USB 读取拍摄参数失败：${it.message}") }
             }
             return
@@ -947,7 +965,7 @@ object NikonTether {
         // 多吐一个包，下一次读卡就错位，自愈又撞 0x201e，最后整条 USB 断开——现场「拍一下就掉线」是这么来的。
         val lockedBy = cellLockedByMode(code, _cameraProps.value[0x500E]?.current)
         if (lockedBy != null) {
-            note("参数只读：$hex 在 ${modeName(_cameraProps.value[0x500E]?.current)} 档由机身自己定（$lockedBy），手机上不下发")
+            note("参数只读：$hex 在 ${modeNameText(_cameraProps.value[0x500E]?.current)} 档由机身自己定（$lockedBy），手机上不下发")
             return
         }
         if (code !in NikonPtpClient.WRITABLE_PANEL_CODES) {

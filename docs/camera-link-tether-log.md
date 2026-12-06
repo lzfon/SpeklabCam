@@ -2446,3 +2446,40 @@ r74 加的 `probeAndClearStaleSession(link!!, id)` 用的 **id 就是我们正�
 改：`usbAuthTag++` 作轮次，requestCode 用 tag + `FLAG_CANCEL_CURRENT`，Intent 里 `putExtra(USB_ATTEMPT_EXTRA, tag)`；回调先对号，对不上只记「收到一次过期的 USB 授权回调（第 X 次，本轮第 Y 次），忽略」；granted 走 `pendingUsbDevice` 字段而不是闭包 device。轮询兜底 20 秒到点补一句「弹窗里点允许（可勾 always allow），再点一次连接」并放掉 `_connecting`。
 
 版本：1023 / 1.4.6，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1023）。真机验收待发落。
+
+## R76（2026-12-06，1.4.7 / 1024）面板空描述刷值 / 模式码表与 enumLabel 对齐 / 触摸对焦拉黑 + 传输层自愈
+
+真机取证（用户 22:38 截图，设置页联机日志，新在上）：
+
+    USB 触摸对焦失败：自愈没有成功
+    USB 触摸对焦：4 种写法机身都不认（最后一次 0xffffffff），这条链路照常可用
+    USB 触摸对焦 第2种 0x9206 像素 304, 193 -> 0xffffffff
+    USB 断开：USB 链路异常：管线错位：Android USB bulk write failed on endpoint 0x2 (result -1).
+    自愈失败：管线错位：Android USB bulk write failed on endpoint 0x2 (result -1).
+    USB 链路里有错位的包，正在重开会话自愈…
+    USB 触摸对焦 第1种 0x9205 像素 304, 193 -> 0xa00b
+    管线里有多出来的包，下一条命令会先自愈重开会话
+    USB 检查机身新照片：已清掉管线上多出来的 1 个包，链路继续用
+    检查机身新照片 失败：管线错位：Operation 0x1007 completed without a data container.
+    USB 触摸对焦 第1种 失败：0xa00b（UnknownResponse）
+    USB 取景已关闭
+
+### 1. 面板「闪一下又没了」= 整块替换遇上空当前值
+r74 只解决了「一次都没读到」，没防住「读到了但当前值是 0」。机身忙时 `GetPropDesc` 的 CurrentValue 回填 0，`_cameraProps.value = desc.mapValues { … }` 把四格一起写没。改法：以格为单位合并，`fresh.showsFineAt(fresh.current)==false && old.showsFineAt(old.current)==true` 就保留 old.current，其余字段（可写位 / 档位表 / 范围）照常取新的。空 desc 依旧不写面板。
+
+### 2. 模式码表：两张表打架
+`CameraLinkScreen.enumLabel()`：`1→M / 2→P / 3→A / 4→S`，尼康侧 `0x8010 AUTO / 0x8011 P / 0x8012 S / 0x8052 M / 0x8050 U1 / 0x8051 U2`（现场 A 档面板显示「A」，说明机身回的是 **3**）。
+`NikonTether.modeName()` 上一版写的是 `0x8010L, 3L -> "AUTO"` —— raw=3 被判成 AUTO，`cellLockedByMode` 于是把 0x5007 光圈也锁了，正是「除了 M 档其他档位全是锁死的」。
+现在 `modeName()` 返回可空的规范档名（M/P/A/S/AUTO/U1/U2），`cellLockedByMode` 完全按档名判定，认不出来一律不锁；`modeNameText()` 只给日志用，避免把 null 印给用户。
+
+### 3. UI 口径两处回改
+- 去掉格名后缀「· 机身」。
+- 被锁的格子值**继续用主题绿**（`ink`），只把 `clickable(enabled=false)` 留着；上一版的次要灰让人误判成没读到。
+
+### 4. 触摸对焦：Z50 的 USB 链路会被这条命令掀掉
+0x9205 回 0xa00b（叫不出名字的拒绝）之后，0x9206 直接 `bulk write failed on endpoint 0x2 (result -1)` —— 传输层死了，重开会话没用，`selfHeal()` 报「自愈没有成功」→ `onDisconnected` → 顶栏红点。
+- `touchFocus()` 里四种写法全不认即 `touchAfBanned=true`（进程级），后续点击直接短路，一个字节都不发；日志写「这台机身的 USB 不认屏幕点对焦，已停用」。重启 App 才重新探测（换机身/走无线不受影响）。
+- `selfHeal()` 增加传输层一档：异常文本含 bulk write / bulkTransfer 时等 1.2 秒整条链路重开一次，仍失败才判死。
+仍待用户拍板：要不要把取景页的对焦点入口在 USB 下直接灰掉并写明「本机不支持」，而不是留着点了挨提示。
+
+版本：1024 / 1.4.7，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1024）。真机验收待发落。
