@@ -466,6 +466,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var previewH = 0
     private var previewInputColorSpace = "sRGB"
     private var resultColorSpace = "sRGB"
+    // 同一张照片「还在写」的重试计数（换照片自动归零）。
+    private var rawWaitUri: Uri? = null
+    private var rawWaitTicks = 0
+
     var currentIsRaw by mutableStateOf(false)
         private set
     var lensCorrectionActive by mutableStateOf(true)
@@ -596,6 +600,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // 错误：弹窗提示 + 记日志。引擎的英文异常在这里翻成用户能懂的中文。
     private fun fail(msg: String) {
+        // 连拍 RAW 的失败不该甩一个「出错了」给用户：文件大概率还没写完，就地等一会儿重解一次就行。
+        // 同一张最多等 8 轮（约 12 秒），还解不开才承认是真不支持，走下面原来的提示。
+        if (msg.contains("RAW open:") || msg.contains("Unsupported file format or not RAW file")) {
+            if (rawWaitUri != currentUri) { rawWaitUri = currentUri; rawWaitTicks = 0 }
+            if (rawWaitTicks < 8 && currentIsRaw && currentUri != null) {
+                rawWaitTicks++
+                toast(if (rawWaitTicks == 1) "这张 RAW 可能还没写完，稍等自动重读"
+                      else "还在等这张 RAW 写完（第 ${rawWaitTicks} 次）")
+                append("RAW 还没写完，等待重解 第${rawWaitTicks}次")
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(1_500L)
+                    if (currentIsRaw && currentUri != null) scheduleRender()
+                }
+                return
+            }
+        }
         errorMessage = when {
             msg.contains("RAW open: Unsupported file format or not RAW file") ->
                 "无法打开这张 RAW：文件格式不受支持，或拍摄后文件还没写完。原文件没有改动，稍后在相册里重新导入即可。"

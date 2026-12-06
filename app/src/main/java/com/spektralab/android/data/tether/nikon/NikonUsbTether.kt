@@ -192,10 +192,20 @@ class NikonUsbTether(context: Context, private val events: Events) {
                     clean.close()
                 }
             }
-            link = AndroidUsbPtpTransport.open(appContext, targetOf(device))
+                        link = AndroidUsbPtpTransport.open(appContext, targetOf(device))
             id = SESSION_SEQ.incrementAndGet()
             val candidate = PtpSession(link!!, sessionId = id)
-            val info = candidate.initialize()
+            // OpenSession 被机身回 0x201e（SessionAlreadyOpen）= 链路上还挂着一个叫不出名字的旧会话
+            // （进程被杀、拔线、会话号错位都会留下）。上一版把异常原样抛出去，自愈再撞同一堵墙，
+            // 最后整条链路判死、只能重启相机。这里先把能想到的会话号逐个补一发 CloseSession 再重开。
+            val info = try {
+                candidate.initialize()
+            } catch (busy: PtpResponseException) {
+                if (busy.responseCode != RC_SESSION_ALREADY_OPEN) throw busy
+                events.onLog("USB 机身上还挂着上一个会话（0x201e），先逐个关掉残留会话再重开…")
+                sweepStaleSessions(link!!)
+                candidate.initialize()
+            }
             transport = link
             session = candidate
             lastSessionId = id
@@ -315,8 +325,16 @@ class NikonUsbTether(context: Context, private val events: Events) {
                 events.onLog("存储号已失效，下一次会重新问机身要")
             }
             if (t is PtpProtocolException) {
-                poisoned = true
-                events.onLog("管线里有多出来的包，下一条命令会先自愈重开会话")
+                // 被机身拒掉的命令（典型是触摸对焦回 0x2006）常常只是没发数据相，管线里剩下的是
+                // 这一条自己的回包。先把多出来的包吃掉：能吃干净就还算不上污染，不必重开会话，
+                // 更不能把整条链路判死——现场「点一下触摸对焦就全线断线」就是从这儿滚出去的。
+                val cleaned = runCatching { transport?.drainUntilResponse() }.getOrNull()
+                if (cleaned != null) {
+                    events.onLog("USB ${label}：已清掉管线上多出来的 $cleaned 个包，链路继续用")
+                } else {
+                    poisoned = true
+                    events.onLog("管线里有多出来的包，下一条命令会先自愈重开会话")
+                }
             }
         }
         return outcome
@@ -536,10 +554,73 @@ class NikonUsbTether(context: Context, private val events: Events) {
         return outcome
     }
 
-    suspend fun touchFocus(normX: Float, normY: Float): CommandOutcome {
-        val x = (normX.coerceIn(0f, 1f) * 1000).toInt().toLong()
-        val y = (normY.coerceIn(0f, 1f) * 1000).toInt().toLong()
-        return command("USB 触摸对焦", OP_TOUCH_AF, listOf(x, y))
+        /**
+     * 屏幕点对焦。上一版只发一种写法（0x9206 + 千分比），Z50 直接回 0x2006（参数不支持），
+     * 而这条命令插在帧流中间又把管线搞错位，于是「点一下对焦 = 整条 USB 断线」。
+     * 现在照无线侧那套已验证的口径来：取景先让路（跟快门一样），候选写法依次试；
+     * 机身明确回「这个码 / 这组参数我不认」（0x2002/0x2005/0x2006）只算这一种写法不对，换下一种，
+     * 绝不升级成链路故障。
+     */
+    suspend fun touchFocus(normX: Float, normY: Float, pixelW: Int = 0, pixelH: Int = 0): CommandOutcome {
+        val fx = normX.coerceIn(0f, 1f)
+        val fy = normY.coerceIn(0f, 1f)
+        val permille = listOf((fx * 1000).toInt().toLong(), (fy * 1000).toInt().toLong())
+        val pixels = if (pixelW > 0 && pixelH > 0)
+            listOf((fx * pixelW).toInt().toLong(), (fy * pixelH).toInt().toLong()) else null
+        val attempts = buildList {
+            if (pixels != null) {
+                add(Triple(OP_MOVE_AF_AREA, pixels, "0x9205 像素"))
+                add(Triple(OP_TOUCH_AF, pixels, "0x9206 像素"))
+            }
+            add(Triple(OP_MOVE_AF_AREA, permille, "0x9205 千分比"))
+            add(Triple(OP_TOUCH_AF, permille, "0x9206 千分比"))
+        }
+        val resume = liveWanted
+        if (resume) {
+            liveWanted = false
+            var waited = 0
+            while (liveStreaming && waited < 40) { delay(100); waited++ }
+        }
+        var last = CommandOutcome(false, NO_RESPONSE, "没有可发的写法")
+        try {
+            for ((index, trial) in attempts.withIndex()) {
+                val outcome = command("USB 触摸对焦 第${index + 1}种", trial.first, trial.second)
+                last = outcome
+                events.onLog("USB 触摸对焦 第${index + 1}种 ${trial.third} ${trial.second.joinToString()} -> 0x" +
+                    Integer.toHexString(outcome.responseCode))
+                if (outcome.ok) {
+                    driveAfAfterFocus()
+                    break
+                }
+                // 机身说「这个码 / 这组参数我不认」：换下一种写法就行，不算链路坏了
+                if (outcome.responseCode != 0x2002 && outcome.responseCode != 0x2005 &&
+                    outcome.responseCode != 0x2006) break
+            }
+        } finally {
+            if (resume) liveWanted = true
+        }
+        return last
+    }
+
+    /** 对焦点定下来之后补一发 AF 驱动；参数口径同无线侧，机身不认就作罢。 */
+    private suspend fun driveAfAfterFocus() {
+        for ((index, params) in listOf(emptyList<Long>(), listOf(0L), listOf(-1L)).withIndex()) {
+            val outcome = command("USB AF 驱动 第${index + 1}种", OP_AF_DRIVE, params)
+            events.onLog("USB AF 驱动 第${index + 1}种参数[${params.joinToString()}] -> 0x" +
+                Integer.toHexString(outcome.responseCode))
+            if (outcome.ok || outcome.responseCode == 0x2005 || outcome.responseCode == 0x200f) return
+        }
+    }
+
+    /** 机身可能还认着的会话号逐个补一发 CloseSession：自己的旧号、进程内整段序号、历史版本用过的 1。 */
+    private suspend fun sweepStaleSessions(link: PtpTransport) {
+        val ids = LinkedHashSet<Long>()
+        if (lastSessionId != 0L) ids.add(lastSessionId)
+        ids.add(1L)
+        val head = SESSION_SEQ.get()
+        var back = 0L
+        while (back < 6L) { ids.add(head - back); back++ }
+        for (id in ids) runCatching { closeSessionOf(link, id) }
     }
 
     /** 想要取景：只改意图，真正的 0x9201/0x9202 全由那支常驻协程发，绝不在帧流中间插命令。 */
@@ -793,6 +874,10 @@ class NikonUsbTether(context: Context, private val events: Events) {
         const val OP_END_LIVE_VIEW = 0x9202
         const val OP_GET_LIVE_VIEW = 0x9203
         const val OP_TOUCH_AF = 0x9206
+        const val OP_MOVE_AF_AREA = 0x9205
+        const val OP_AF_DRIVE = 0x90C1
+        /** 机身：会话已经开着（自愈重开时正是撞上它）。 */
+        const val RC_SESSION_ALREADY_OPEN = 0x201E
         val WRITABLE_CODES = setOf(0x5007, 0x500D, 0x500F, 0x5010)
     }
 }

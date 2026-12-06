@@ -1,4 +1,8 @@
 package com.spektralab.android.feature.cameralink
+import com.spektralab.android.ui.components.dragMultiSelect
+import com.spektralab.android.ui.components.dragSelectContainer
+import com.spektralab.android.ui.components.dragSelectTarget
+import com.spektralab.android.ui.components.rememberDragSelectState
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -195,7 +199,9 @@ internal fun CameraLinkScreen(
         // 轮询与心跳都由连接生命周期起停（见 NikonTether 的 onConnected），这里只负责进页面时补读一次描述，
         // 绝不在离开页签时 stopPolling——一停，链路上就再没包可发，空闲 TCP 会被相机热点回收。
         if (connected && (currentTab == LinkTab.Control || currentTab == LinkTab.Connect)) {
-            NikonTether.refreshProps()
+                        // 四格空着就是「连接那一次描述没读成」：这里强制补读一次，别等轮询（轮询只问当前值，
+            // 面板里没有档位表它压根不开口）。
+            if (cameraProps.isEmpty()) NikonTether.refreshProps(force = true) else NikonTether.refreshProps()
             NikonTether.startPolling()
         }
     }
@@ -569,6 +575,16 @@ private fun cameraRows(filesIn: List<CameraStorageFile>, sortId: String, collaps
     }
 }
 
+/**
+ * 相机图库的排列文案（用户口径）：「按日期排列↑」= 新的在上（就是原来那行「日期 新→旧」），
+ * 「按日期排列↓」= 旧的在上；第三档仍是首页那套「按导入顺序」。
+ */
+private fun camSortLabel(id: String): String = when (id) {
+    UiPrefs.SORT_IMPORT -> "按导入顺序"
+    "date_asc" -> "按日期排列↓"
+    else -> "按日期排列↑"
+}
+
 @Composable
 private fun GalleryPane(
     connected: Boolean,
@@ -591,6 +607,8 @@ private fun GalleryPane(
     DisposableEffect(Unit) { onDispose { LibraryDayCollapse.reset(CAM_GALLERY_SCOPE) } }
     val collapsed = LibraryDayCollapse.collapsed(CAM_GALLERY_SCOPE)
     val rows = cameraRows(files, sortId, collapsed)
+    // 拖动连续选择：与首页照片图库完全同一套机械式（按住够长按阈值之后才动才进扫选）
+    val drag = rememberDragSelectState()
     val selecting = selection.isNotEmpty()
 
     Column(Modifier.fillMaxSize()) {
@@ -599,13 +617,17 @@ private fun GalleryPane(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("相机存储卡", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                // 顶栏一行要塞四个动作，原来不给间距又允许折行，「取消全选」被挤成一列竖字。
+                // 现在标题撤掉、文案收短、每个 Text 都锁一行，怎么都折不动。
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Spacer(Modifier.weight(1f))
                 // 排列方式三档，和首页照片图库那套一致
                 Box {
                     TextButton(onClick = { sortMenu = true }, enabled = files.isNotEmpty()) {
-                        Text("排列 · " + cameraSortLabel(sortId), fontSize = 13.sp)
+                        Text(camSortLabel(sortId), fontSize = 13.sp, maxLines = 1, softWrap = false)
                     }
                     androidx.compose.material3.DropdownMenu(
                         expanded = sortMenu,
@@ -613,7 +635,7 @@ private fun GalleryPane(
                     ) {
                         listOf(UiPrefs.SORT_IMPORT, "date_asc", "date_desc").forEach { id ->
                             androidx.compose.material3.DropdownMenuItem(
-                                text = { Text(cameraSortLabel(id), fontSize = 14.sp) },
+                                text = { Text(camSortLabel(id), fontSize = 14.sp) },
                                 trailingIcon = {
                                     if (id == sortId) Text("✓", fontSize = 14.sp, color = ink) else Spacer(Modifier.width(0.dp))
                                 },
@@ -628,12 +650,12 @@ private fun GalleryPane(
                 TextButton(onClick = onLoad, enabled = connected && !loading) {
                     Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (loading) "读取中…" else "读取", fontSize = 13.sp)
+                    Text(if (loading) "读取中" else "读取", fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
                 TextButton(
                     onClick = { selection = if (selection.size == files.size) emptySet() else files.map { it.handle }.toSet() },
                     enabled = files.isNotEmpty(),
-                ) { Text(if (selection.size == files.size && files.isNotEmpty()) "取消全选" else "全选", fontSize = 13.sp) }
+                ) { Text(if (selection.size == files.size && files.isNotEmpty()) "取消" else "全选", fontSize = 13.sp, maxLines = 1, softWrap = false) }
             }
             if (transfer.isNotBlank()) {
                 Text(transfer, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -642,7 +664,7 @@ private fun GalleryPane(
         Spacer(Modifier.height(8.dp))
         // 必须 LazyColumn：预览是「滑到那一行才去机身取」，整列一次性组合就等于没有懒加载
         LazyColumn(
-            Modifier.weight(1f).padding(horizontal = 16.dp),
+            Modifier.weight(1f).padding(horizontal = 16.dp).dragSelectContainer(drag),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when {
@@ -672,14 +694,26 @@ private fun GalleryPane(
                                     selection = if (day.all { it in selection }) selection - day else selection + day
                                 },
                             )
-                            is CamRow.File -> SelectableFileRow(
-                                file = row.file,
-                                checked = row.file.handle in selection,
-                                onChecked = {
-                                    selection = if (it) selection + row.file.handle else selection - row.file.handle
-                                },
-                                onPreview = onPreview,
-                            )
+                            is CamRow.File -> {
+                                val handle = row.file.handle
+                                Box(
+                                    Modifier
+                                        .dragSelectTarget(drag, "f$handle")
+                                        .dragMultiSelect(drag, enabled = files.isNotEmpty(), onEnter = { id ->
+                                            val h = id.removePrefix("f").toIntOrNull() ?: return@dragMultiSelect
+                                            if (h !in selection) selection = selection + h
+                                        })
+                                ) {
+                                    SelectableFileRow(
+                                        file = row.file,
+                                        checked = handle in selection,
+                                        onChecked = {
+                                            selection = if (it) selection + handle else selection - handle
+                                        },
+                                        onPreview = onPreview,
+                                    )
+                                }
+                            }
                         }
                     }
                     item { Spacer(Modifier.height(8.dp)) }

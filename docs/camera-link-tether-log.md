@@ -2371,3 +2371,21 @@ r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条�
   无锚点可推的仍归「机身未报日期」。推断日期与机身日期同段显示，不再额外加小字标注。
 - 版本 1020 / 1.4.3；编译通过；**装机待发**（adb 无线端点本轮仍为空）。
   1.4.2（1019，快门参数补码 / 档位外值门禁 / 读卡句柄去重）同样尚未装机，两条一起验。
+
+## R73（2026-12-06，1.4.4 / 1021）触摸对焦断线三层收口 + 参数四格补读口径 + 相机图库顶栏与拖选
+
+机身原话（用户截图日志，TAG=SpekLabTether）：
+`USB 触摸对焦 失败：0x2006（UnknownResponse）` → `管线里有多出来的包，下一条命令会先自愈重开会话` →
+`USB 链路里有错位的包，正在重开会话自愈…` → `自愈失败：0x201e（SessionAlreadyOpen）` → `USB 断开`。
+
+0x2006 在 PTP 里是「参数不支持」，不是链路故障；0x201e 是「会话已经开着」，说明机身那侧留了一个我们叫不出名字的旧会话。
+上一版把这两件事当同一个故障处理，于是「点一下触摸对焦」= 整条 USB 报废、只能重启相机。本轮：
+
+1. `NikonUsbTether.call()`：PtpProtocolException 先 `transport?.drainUntilResponse()` 吃残留回包，吃到就继续用原会话；
+2. `NikonUsbTether.touchFocus(nx, ny, pixelW, pixelH)`：取景让路 + 0x9205/0x9206 × 像素/千分比 四种写法依次试 + 命中后补 0x90C1 AF 驱动（空参/0/-1 三种），每种写法的返回码全落日志；
+3. `openOnce()`：`PtpSession.initialize()` 抛 0x201e 时 `sweepStaleSessions()`（旧号 + SESSION_SEQ 最近 6 个 + 1）再重开一次；
+4. `NikonTether.refreshProps()`：USB 空读不再置 `propsLoaded=true`；`pollOnce()` 面板为空时每 3 支轮询 `force=true` 重读整块描述（含档位表）；`CameraLinkScreen` 进页面遇到面板为空同样 force。
+5. 相机图库（`GalleryPane`）：撤「相机存储卡」标题；`camSortLabel` 三档＝按导入顺序 / 按日期排列↑（新在上）/ 按日期排列↓（旧在上）；「取消全选」→「取消」；顶栏 `spacedBy(2.dp)` + `maxLines=1`/`softWrap=false` 修竖排；行外包 `Box` 接 `dragSelectTarget`/`dragMultiSelect`，与首页同一套扫选机械式。
+6. 逐张导入（`TheiaRoot` + `EditorViewModel`）：联机回传与系统相机连拍都改成 size 稳定校验（连续两次一致，最多 12 秒）+ 单张串行 + 忙则原地等；暗房 `RAW open:` 失败改为轻提示 + 自动重解（同一张最多 8 轮），不再弹「出错了」。
+
+仍未收口（下一轮）：照片图库同名重复条目（⑧）—— 要动 `SavedPhotoRepository` 的建行/查询层，本轮没碰，避免把 398 张的对账搞坏。

@@ -662,7 +662,7 @@ object NikonTether {
         if (usingUsb) {
             val engine = usbEngine ?: return
             scope.launch {
-                val outcome = runCatching { engine.touchFocus(nx, ny) }
+                val outcome = runCatching { engine.touchFocus(nx, ny, pixelW, pixelH) }
                     .getOrElse { com.spektralab.android.data.tether.nikon.NikonUsbTether
                         .CommandOutcome(false, -1, it.message ?: it.javaClass.simpleName) }
                 note(
@@ -706,6 +706,8 @@ object NikonTether {
         }
     }
 
+    // 面板一直空着时的补读节流：每三支轮询才真去重读一次描述，免得机身忙的时候刷屏。
+    private var emptyPropsPolls = 0
     fun refreshProps(force: Boolean = false) {
         if (!connected.value) return
         if (propsLoaded && !force) return
@@ -746,6 +748,9 @@ object NikonTether {
                         " / ISO " + (desc[0x500F]?.options?.size ?: 0) + "）"
                     )
                     note(if (desc.isEmpty()) "USB：机身没有放行拍摄参数" else "USB：已读取 ${desc.size} 项拍摄参数")
+                    // 一轮都没读到就别把 propsLoaded 钉成 true：上一版正是这里置了 true，之后每次「补读一次描述」都
+                    // 被 if (propsLoaded && !force) 挡回去，四格整场会议都是横线。
+                    if (desc.isEmpty()) propsLoaded = false
                 }.onFailure { note("USB 读取拍摄参数失败：${it.message}") }
             }
             return
@@ -805,8 +810,19 @@ object NikonTether {
 
     private suspend fun pollOnce() {
         if (_downloading.value || _loadingFiles.value) return
-        val props = _cameraProps.value
-        if (props.isEmpty()) return
+                val props = _cameraProps.value
+        if (props.isEmpty()) {
+            // 四格空着 = 一次描述都没读成功，光问当前值永远问不出来：USB 侧按节流补读整块描述（含档位表）。
+            if (usingUsb && usbEngine?.isConnected() == true) {
+                emptyPropsPolls++
+                if (emptyPropsPolls % 3 == 0) {
+                    propsLoaded = false
+                    refreshProps(force = true)
+                }
+            }
+            return
+        }
+        emptyPropsPolls = 0
         val codes = pollCodes.filter { props.containsKey(it) }
         if (codes.isEmpty()) return
         val usb = if (usingUsb) usbEngine else null
