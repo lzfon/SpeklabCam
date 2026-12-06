@@ -623,6 +623,8 @@ private fun GalleryPane(
                 // 现在标题撤掉、文案收短、每个 Text 都锁一行，怎么都折不动。
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                Text("相机存储卡", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                // 用户口径：标题恢复原样式原位（排在最左），排列按钮紧跟其后；一行塞不下就让按钮文案自己收短。
                 Spacer(Modifier.weight(1f))
                 // 排列方式三档，和首页照片图库那套一致
                 Box {
@@ -1054,6 +1056,7 @@ private fun ParamSection(
                     label = cell.second,
                     // 没连上 / 机身没报这一位：格子保留，值显示「—」，点不开（下面 editableCell 会把住）。
                     prop = if (connected) props[cell.first] else null,
+                    modeRaw = props[PROP_EXPOSURE_MODE]?.current,
                     ink = ink,
                     onWrite = onWriteProp,
                     modifier = Modifier.weight(1f),
@@ -1073,6 +1076,7 @@ private fun ParamCell(
     code: Int,
     label: String,
     prop: NikonTether.PanelProp?,
+    modeRaw: Long?,
     ink: Color,
     onWrite: (Int, Long) -> Unit,
     modifier: Modifier = Modifier,
@@ -1080,7 +1084,10 @@ private fun ParamCell(
     var open by remember(code) { mutableStateOf(false) }
     val current = prop?.current
     // 只有可调三项（光圈 / 快门 / 感光度）弹档位菜单；曝光模式只读，直接显示机身档名。
-    val editable = editableCell(code, prop)
+    // 再叠一层按曝光模式的锁：A 档的快门、S 档的光圈、P/AUTO 的这两格都由机身自己定，
+    // 手机上点不开才不会再出现「写了被拒 → 管线错位 → 掉线」。
+    val lockedByMode = NikonTether.cellLockedByMode(code, modeRaw)
+    val editable = editableCell(code, prop) && lockedByMode == null
     val choices = remember(code, current, prop?.options, prop?.min, prop?.max, prop?.step) {
         if (!editable) emptyList() else prop?.let { choicesOf(code, it) } ?: emptyList()
     }
@@ -1092,7 +1099,11 @@ private fun ParamCell(
                 .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = if (lockedByMode != null) label + " · 机身" else label,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1103,6 +1114,8 @@ private fun ParamCell(
                     color = when {
                         prop == null -> MaterialTheme.colorScheme.onSurfaceVariant
                         code == PROP_EXPOSURE_MODE -> Color(0xFF3ED598)
+                        // 机身自己定死的格：值照实显示，但用次要灰，一眼看出「这一格手机上改不了」
+                        lockedByMode != null -> MaterialTheme.colorScheme.onSurfaceVariant
                         !editable -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> ink
                     },

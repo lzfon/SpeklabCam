@@ -33,6 +33,7 @@ import android.graphics.BitmapFactory
 import android.hardware.usb.UsbDevice
 import com.spektralab.android.data.tether.ptp.AndroidUsbPtpTransport
 import com.spektralab.android.data.tether.ptp.DEFAULT_PTP_METADATA_BYTES
+import com.spektralab.android.data.tether.ptp.PtpContainer
 import com.spektralab.android.data.tether.ptp.PtpCodec
 import com.spektralab.android.data.tether.ptp.PtpContainerType
 import com.spektralab.android.data.tether.ptp.PtpDataType
@@ -195,6 +196,7 @@ class NikonUsbTether(context: Context, private val events: Events) {
                         link = AndroidUsbPtpTransport.open(appContext, targetOf(device))
             id = SESSION_SEQ.incrementAndGet()
             val candidate = PtpSession(link!!, sessionId = id)
+            probeAndClearStaleSession(link!!, id)
             // OpenSession 被机身回 0x201e（SessionAlreadyOpen）= 链路上还挂着一个叫不出名字的旧会话
             // （进程被杀、拔线、会话号错位都会留下）。上一版把异常原样抛出去，自愈再撞同一堵墙，
             // 最后整条链路判死、只能重启相机。这里先把能想到的会话号逐个补一发 CloseSession 再重开。
@@ -204,6 +206,7 @@ class NikonUsbTether(context: Context, private val events: Events) {
                 if (busy.responseCode != RC_SESSION_ALREADY_OPEN) throw busy
                 events.onLog("USB 机身上还挂着上一个会话（0x201e），先逐个关掉残留会话再重开…")
                 sweepStaleSessions(link!!)
+                probeAndClearStaleSession(link!!, id)
                 candidate.initialize()
             }
             transport = link
@@ -575,6 +578,8 @@ class NikonUsbTether(context: Context, private val events: Events) {
             add(Triple(OP_MOVE_AF_AREA, permille, "0x9205 千分比"))
             add(Triple(OP_TOUCH_AF, permille, "0x9206 千分比"))
         }
+        if (!liveWanted && !liveStreaming)
+            return CommandOutcome(false, NO_RESPONSE, "取景没开着：机身只在取景中认这条命令")
         val resume = liveWanted
         if (resume) {
             liveWanted = false
@@ -592,13 +597,16 @@ class NikonUsbTether(context: Context, private val events: Events) {
                     driveAfAfterFocus()
                     break
                 }
-                // 机身说「这个码 / 这组参数我不认」：换下一种写法就行，不算链路坏了
-                if (outcome.responseCode != 0x2002 && outcome.responseCode != 0x2005 &&
-                    outcome.responseCode != 0x2006) break
+                // 机身说「这个码 / 这组参数我不认」（0x2002/0x2005/0x2006），或者回一个我们叫不出名字的拒绝码
+                // （现场 Z50 回的是 0xa00b）：都只算这一种写法不对，继续把剩下的候选试完。
+                // 上一版在这里 break，四种写法只试了一种就收工，用户看到的就是「一点对焦就掉线」。
+                if (outcome.responseCode == NO_RESPONSE) break
             }
         } finally {
             if (resume) liveWanted = true
         }
+        if (!last.ok) events.onLog("USB 触摸对焦：${attempts.size} 种写法机身都不认（最后一次 0x" +
+            Integer.toHexString(last.responseCode) + "），这条链路照常可用")
         return last
     }
 
@@ -610,6 +618,36 @@ class NikonUsbTether(context: Context, private val events: Events) {
                 Integer.toHexString(outcome.responseCode))
             if (outcome.ok || outcome.responseCode == 0x2005 || outcome.responseCode == 0x200f) return
         }
+    }
+
+    /**
+     * 正式 OpenSession 之前先探一发：机身要是还挂着别的会话，会回 0x201e 并把**它认的那个会话号**放在
+     * 响应第一个参数里（EN-PTP 的口径）。PtpResponseException 不带响应参数，所以只能自己发自己读：
+     * 拿到那个号就地 CloseSession，我们的自愈才不会「自愈失败 0x201e → 整条 USB 断开」。
+     * 探到的这发要是成功了，说明会话根本是干净的，那也得把它关掉再让 PtpSession 正式开。
+     */
+    private suspend fun probeAndClearStaleSession(link: PtpTransport, ourId: Long) {
+        val probeTx = (System.currentTimeMillis() and 0x3FFF_FFFFL) + 2L
+        runCatching {
+            link.send(PtpCodec.command(PtpOperationCode.OPEN_SESSION, probeTx, listOf(ourId)))
+            var resp: PtpContainer? = null
+            repeat(4) {
+                val c = link.receive(DEFAULT_PTP_METADATA_BYTES)
+                if (c.type == PtpContainerType.RESPONSE) { resp = c; return@repeat }
+            }
+            val r = resp ?: return@runCatching
+            when (r.code) {
+                RC_SESSION_ALREADY_OPEN -> {
+                    val stale = PtpCodec.responseParameters(r).firstOrNull()
+                    if (stale != null && stale != 0L) {
+                        events.onLog("USB 机身占着会话 0x${stale.toString(16)}（0x201e 的响应参数），先关掉它")
+                        closeSessionOf(link, stale)
+                    } else sweepStaleSessions(link)
+                }
+                PtpResponseCode.OK -> runCatching { closeSessionOf(link, ourId) }
+                else -> { /* 别的码交给正式的 OpenSession 处理 */ }
+            }
+        }.onFailure { events.onLog("USB 会话预探没走通（不影响正式连接）：${it.message}") }
     }
 
     /** 机身可能还认着的会话号逐个补一发 CloseSession：自己的旧号、进程内整段序号、历史版本用过的 1。 */

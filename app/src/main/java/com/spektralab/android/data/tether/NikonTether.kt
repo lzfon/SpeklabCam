@@ -64,6 +64,35 @@ object NikonTether {
     private val _cameraFiles = MutableStateFlow<List<com.spektralab.android.data.tether.nikon.CameraStorageFile>>(emptyList())
     val cameraFiles = _cameraFiles.asStateFlow()
 
+    /** 曝光模式档位名（面板与日志共用一份对照，别再出现「A 档却让你设快门」）。 */
+    fun modeName(modeRaw: Long?): String = when (modeRaw) {
+        0x8010L, 3L -> "AUTO"
+        0x8011L, 2L -> "P"
+        0x8012L, 4L -> "S"
+        0x8052L, 1L -> "M"
+        0x8050L -> "U1"
+        0x8051L -> "U2"
+        else -> "未知档位"
+    }
+
+    /**
+     * 按曝光模式判断这一格是不是机身自己定死的：返回要拦的中文格名，null 表示可以下发。
+     * 读不到曝光模式时不拦（保持老行为，免得新机型第一次连上谁都改不动）。
+     */
+    fun cellLockedByMode(code: Int, modeRaw: Long?): String? {
+        val mode = when (modeRaw) {
+            0x8010L, 3L -> "AUTO"; 0x8011L, 2L -> "P"; 0x8012L, 4L -> "S"
+            0x8052L, 1L -> "M"; 0x8050L, 0x8051L -> "U"
+            else -> null
+        } ?: return null
+        if (mode == "M" || mode == "U") return null
+        return when {
+            code == 0x500D && mode != "M" -> "快门"
+            code == 0x5007 && mode != "A" && mode != "M" -> "光圈"
+            else -> null
+        }
+    }
+
     /**
      * 这一轮读回的原始值能不能显示：枚举位必须落在机身自己公布的档位里；
      * 有范围位的落在范围内；两者都没有的只认非零值（0 一般是「没读到」）。
@@ -661,6 +690,10 @@ object NikonTether {
     fun focusAt(nx: Float, ny: Float, pixelW: Int, pixelH: Int) {
         if (usingUsb) {
             val engine = usbEngine ?: return
+            if (!engine.isLiveViewActive()) {
+                note("USB 触摸对焦：请先打开取景（机身只在取景中认这条命令）")
+                return
+            }
             scope.launch {
                 val outcome = runCatching { engine.touchFocus(nx, ny, pixelW, pixelH) }
                     .getOrElse { com.spektralab.android.data.tether.nikon.NikonUsbTether
@@ -709,7 +742,10 @@ object NikonTether {
     // 面板一直空着时的补读节流：每三支轮询才真去重读一次描述，免得机身忙的时候刷屏。
     private var emptyPropsPolls = 0
     fun refreshProps(force: Boolean = false) {
-        if (!connected.value) return
+        // 刚连上那一次读不到参数、切个页面回来才有的原因就在这句：connected 是无线侧的 StateFlow，
+        // publishConnected(true) 要等主线程派发才见得到值，而 USB 连接尾部紧接着就调了本函数。
+        // USB 引擎自己说连着，就该让它读。
+        if (!connected.value && !(usingUsb && usbEngine?.isConnected() == true)) return
         if (propsLoaded && !force) return
         propsLoaded = true
         val usb = if (usingUsb) usbEngine else null
@@ -877,6 +913,14 @@ object NikonTether {
     fun writeProp(code: Int, raw: Long) {
         val prop = _cameraProps.value[code] ?: return
         val hex = "0x" + code.toString(16)
+        // 按曝光模式把机身自定的那一格拦下来：光圈优先（A）快门是机身算的，速度优先（S）光圈是机身算的，
+        // P / AUTO 两者都是机身算的。上一版照「白名单内就放行」硬写 0x500D，机身回 0x200f 之后管线上
+        // 多吐一个包，下一次读卡就错位，自愈又撞 0x201e，最后整条 USB 断开——现场「拍一下就掉线」是这么来的。
+        val lockedBy = cellLockedByMode(code, _cameraProps.value[0x500E]?.current)
+        if (lockedBy != null) {
+            note("参数只读：$hex 在 ${modeName(_cameraProps.value[0x500E]?.current)} 档由机身自己定（$lockedBy），手机上不下发")
+            return
+        }
         if (code !in NikonPtpClient.WRITABLE_PANEL_CODES) {
             note("参数只读：$hex 只做机身回显，手机上不下发（面板可调的是光圈 / 快门 / 感光度）")
             return

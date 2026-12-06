@@ -606,9 +606,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             if (rawWaitUri != currentUri) { rawWaitUri = currentUri; rawWaitTicks = 0 }
             if (rawWaitTicks < 8 && currentIsRaw && currentUri != null) {
                 rawWaitTicks++
-                toast(if (rawWaitTicks == 1) "这张 RAW 可能还没写完，稍等自动重读"
-                      else "还在等这张 RAW 写完（第 ${rawWaitTicks} 次）")
-                append("RAW 还没写完，等待重解 第${rawWaitTicks}次")
+                // 用户口径：等着就行，连轻提示都不要。只在日志留痕，方便出问题时查。
+                append("RAW 还没写完，静默等待重解 第${rawWaitTicks}次")
                 viewModelScope.launch {
                     kotlinx.coroutines.delay(1_500L)
                     if (currentIsRaw && currentUri != null) scheduleRender()

@@ -2389,3 +2389,32 @@ r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条�
 6. 逐张导入（`TheiaRoot` + `EditorViewModel`）：联机回传与系统相机连拍都改成 size 稳定校验（连续两次一致，最多 12 秒）+ 单张串行 + 忙则原地等；暗房 `RAW open:` 失败改为轻提示 + 自动重解（同一张最多 8 轮），不再弹「出错了」。
 
 仍未收口（下一轮）：照片图库同名重复条目（⑧）—— 要动 `SavedPhotoRepository` 的建行/查询层，本轮没碰，避免把 398 张的对账搞坏。
+
+## R74（2026-12-06，1.4.5 / 1022）首连出值 / 曝光模式锁格 / 0xa00b 与 0x201e 收口 / 标题复位 / RAW 静默
+
+真机取证（用户 6 张截图，TAG=SpekLabTether）：
+- 21:44 同页两态：四格全「—」→ 切页面回来 A / F2.8 / 1/50 / 200。
+- 21:46 `USB 参数已写入并确认：0x500f = 800` → `USB 快门已触发` ×2 → `USB 参数写入被拒：0x500d = 400（拒绝访问，属于只读位）` → `管线里有多出来的包` → `正在重开会话自愈…` → `USB 机身上还挂着上一个会话（0x201e）` → `自愈失败：0x201e（SessionAlreadyOpen）` → `USB 断开：0x201e`。
+- 21:52 同一条链重演一次（`机身同步 0x500d：12 → 40`，用户在 A 档把快门手填成 1/8000）。
+- 21:54 `USB 触摸对焦 第1种 0x9205 像素 354,251 -> 0xa00b` → `USB 触摸对焦失败：0xa00b（UnknownResponse）` → 又是管线多包 → 自愈 0x201e → 断开。
+
+### 1. 首连参数四格：门禁认错对象
+`refreshProps()` 的 `if (!connected.value) return` 里 `connected` 是无线 `client.isConnected` 的 StateFlow，USB 路径在 `publishConnected(true)` 之后同步就调，主线程尚未派发 → 这一读被吞，`propsLoaded` 保持 false，用户看到整场横线；换页触发 `LaunchedEffect(currentTab, connected)` 才补读。改：门禁只看 `linkUsable`（真无线另有 `client.isConnected` 把关）。
+
+### 2. 按曝光模式把机身自定的格子锁死
+面板码 0x500E 曝光模式 / 0x5007 光圈 / 0x500D 快门 / 0x500F ISO。Z50 现场模式码：AUTO=0x8010、P=0x8011、S=0x8012、M=0x8052、U1=0x8050、U2=0x8051（兼容无线侧旧约定 M=1/P=2/A=3/S=4）。
+- `modeName(modeRaw)` 认档；`cellLockedByMode(code, modeRaw)`：A 锁 0x500D、S 锁 0x5007、P/AUTO/U 锁这两格、M 全放开。
+- UI：`ParamCell` 新增 `modeRaw` 形参，被锁的格子 label 追加「·机身」、值灰显、点击不弹档位面板，只提示「光圈优先下快门由机身自己定，这里不能改」。两页四处调用全传。
+- 数据层：`writeProp` 开头同一条判定直接拒发并写日志，双保险。现场 `0x500d = 400` 那次是机身替我们做了这件事，代价是整条链路崩，现在不让它有机会发生。
+
+### 3. 触摸对焦（0xa00b）与自愈（0x201e）
+- `touchFocus()`：取景未开直接短路返回；候选码过滤只保留「无响应」为终止条件，其余（含 0xa00b）继续试下一种；四种全试完仍失败只记一行日志。
+- `probeAndClearStaleSession(link, ourId)`：正式 OpenSession 前手工探一发，读 0x201e 响应 Param[0] 拿到机身残留会话号并 CloseSession；探到 OK 则关掉自己刚开的。`openOnce()` 的 0x201e 重试里也补一次探测。`PtpResponseException` 不带响应参数是这件事的原罪，注释已写进代码。
+- 新增 `import ...ptp.PtpContainer`（探包需要显式容器类型）。
+
+### 4. 两处文案口径回改
+- 相机图库顶栏恢复「相机存储卡」（15sp SemiBold，最左，排列按钮跟其后）—— 覆盖 R73 撤标题的口径，用户改主意。
+- RAW 未写完：R73 的 toast 全部去掉，静默等待重解，仅日志留痕。
+
+版本：1022 / 1.4.5，已 assembleRelease 出包并 adb 装机（dumpsys versionCode=1022）。真机验收待发落。
+遗留：⑧ 照片图库同名重复条目（`content://media/.../N` 与 `file/...` 两种 uri 各建一行），下一轮动 EditStore/SavedPhotoRepository 的建行层。
