@@ -2291,3 +2291,46 @@ r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条�
   `0FF75C6FFEF1A916565EFB8A33C94BF5E1CCAF9F52289A0E4E5D37720329EC04`，`install -r` 成功。
 - 取证仍欠：装机后 `mCurrentFocus` 依旧是 `com.ss.android.ugc.aweme`（你在刷抖音），
   本轮没抢屏幕。待发落后要验三件——行高仍 330px 且控件靠右、折叠不跨次保留、跟删收口后张数立刻变。
+## R70 · 退回 1.3.9 快照重做尼康 USB（1.4.1 / versionCode 1018）
+
+装机环境：PLJ110（ColorOS / Android 17），尼康 Z50 走 USB（PTP），release 内置签名
+（证书 SHA-256 a11fc44c…c34b，与 1.3.9 同一把钥匙，可覆盖升级）。
+状态：**已编译 + 已 `adb install -r` 装机**，真机验收待发落。
+
+### 基线
+
+- 上一版 1.4.0（1017，`2d18c12` + `7d9d4f3`）整线作废：`main` 硬退回 1.3.9 存档快照 `15083ef`，
+  两个提交保留在 `snap/r69-1017` 备查。重做后为单提交 `d6fa5f2`。
+- 版本号为让过 1017：1.3.9 快照上是 1016，本轮直接取 1018 / 1.4.1（1017 不复用）。
+
+### 与上一版（R68/R69）的口径差别
+
+1. **连拍排队恢复「只在取景打开时生效」**：R69 曾把这个依赖去掉（认为句柄差集与取景无关），
+   与设置页开关处的说明打架，真机反馈按说明为准——取景关着照片照常自动取回，
+   取景开着才攒「本组」。落点：`NikonUsbTether.handleFresh` 判 `holdNewPhotos && liveStreaming`，
+   `CameraLinkScreen` 的「回传本组」按钮恢复 `hold && liveActive && held > 0`，副标题恢复原文案。
+2. **相机图库页删掉「新→旧」两态按钮**：换成首页同款「排列」三档菜单 + 日期分隔条
+   （折叠钮 / 张数 / 多选态全选本日），键 `camera_gallery_sort` 与首页 `library_sort` 分开存。
+
+### 本轮改动清单
+
+- 新增 `data/tether/nikon/NikonUsbTether.kt`（替换并删除旧 `UsbPtpClient.kt`）：串行化命令通道
+  （`heavyOp` 让路、`reinit` 互斥）、会话号 `AtomicLong` 进程内递增且复用前补 CloseSession、
+  失败尝试自己归还接口、`poisoned` 一次污染 + `selfHeal()` 换号重开、取景单协程常驻按 `liveWanted`
+  起停、快门先停帧再发 0x9207、句柄差集看门狗、读卡 0x3001 递归。
+- `data/tether/ptp/PtpProtocol.kt`：`PtpTransport` 加默认方法 `drainUntilResponse()`（SPEKLAB-PATCH）。
+- `data/tether/NikonTether.kt`：`connecting` 状态流 + 20 秒看门狗、`usbCloseJob` 闸门、`usbOpening`
+  防重入、授权轮询、连上不再自动开取景、参数最多三轮、`capture/focusAt` 打 detail、
+  `applyGallerySort`、`note()` 镜像 logcat。
+- `feature/cameralink/CameraLinkScreen.kt`：`linkOn` 订阅 `NikonTether.connecting`（修「连接中」死循环）、
+  `GalleryPane` 三档排列 + 日期分组折叠 + 全选本日。
+- `feature/editor/EditorViewModel.kt`：`queueSmartDevelop` 累加队列 `smartPending`（不再 cancel）、
+  `importPhotos` 返回 Boolean、导入后 `savedPhotos.refresh()`。
+- `app/TheiaRoot.kt`：只有真启动导入才 `consumeImport`，空闲等待 20 秒。
+- `ui/components/UiPrefs.kt`：新增 `camera_gallery_sort`（默认 date_desc）。
+
+### 待拍板
+
+- 关闭「自动修图」时，联机回传仍不建图库行（照片图库看不到）。放宽成导入即建图库行，
+  还是要求自动修图开着？
+- 无日期文件归「机身未报日期」段并排最后，还是按 IMG_ 序号推断日期？

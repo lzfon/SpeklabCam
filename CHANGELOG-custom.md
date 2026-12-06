@@ -854,3 +854,68 @@ MINOR 版：把测试线 r56–r66 的成果整体折回正式身份（`com.spek
 - 自检结论：`clean assembleRelease` / `assembleDebugAndroidTest` 均通过，`lintVitalRelease` 无致命项；
   证书 SHA-256 仍为 `a11fc44c…3cc34b`，老用户覆盖升级；本仓无 JVM 单元测试，验证仍以真机为准。
 - 尚未做：VirusTotal 复检；从测试线 `com.spektralabcam.revamp` 切到正式包的数据迁移（两包并存，不自动迁移）。
+## 2026-12-06 追加（未发布 · 1.4.1 / versionCode 1018，已编译 + 已装机 PLJ110）
+
+**基线重置**：上一轮 1.4.0（versionCode 1017，提交 2d18c12 + 7d9d4f3）按你的要求整体作废，
+main 退回 1.3.9 的存档快照（15083ef），改动在快照之上重做为单个提交 d6fa5f2；
+作废的两个提交保留在分支 `snap/r69-1017` 上，随时可回看，不再参与发布线。
+版本号从 1016 直接跳到 1018（1017 已被那个包占过，按「只加 1、永不复用」的规矩不再回用）。
+
+### 尼康 USB 联机：与无线功能对等
+
+- 旧的 `UsbPtpClient`（只能取景 + 快门）删除，换成新引擎 `data/tether/nikon/NikonUsbTether.kt`，
+  复用本仓通用 PTP 栈（`ptp/PtpProtocol.kt` + `ptp/AndroidUsbPtpTransport.kt`，佳能/索尼同一套）。
+  USB 档现在与无线一样：读写拍摄参数（0x1014/0x1015/0x1016）、读相机图库
+  （0x1004→0x1007→0x1008→0x100A/0x1009）、按快门（0x9207）、取景（0x9201/0x9203/0x9202）、
+  触摸对焦（0x9206）、新照片自动回传。
+- 新照片识别用**对象句柄差集**看门狗，不依赖 PTP 中断事件（尼康部分机身不发 ObjectAdded，
+  中断端点还会跟取景抢链路）；连上时先记机身基线，之后多出来的句柄才算新片。
+- 读卡补了关联对象（0x3001 目录）递归下钻，最多三层——机身只把 DCIM 回成一个文件夹时，
+  不递归就一张都读不出来。
+
+### 本轮六类真机问题
+
+1. **点连接一直「连接中」，要点第三下才连上**：根因是旧 connectDevice 开头先 disconnect，
+   释放动作被异步扔进另一个协程掐死刚建立的新会话；界面那侧「连接中」是局部
+   `rememberSaveable`，永不回退。现在 `NikonTether` 出 `connecting` 状态流 + 20 秒看门狗，
+   界面只订阅它；`usbOpening` 防重入。
+2. **首次授权要点第二次**：ColorOS 上 USB 授权广播可能不回调，补 400ms 轮询
+   `UsbManager.hasPermission`（最多 20 秒）兜底，点一次允许就自己连上。
+3. **断开再连参数全「—」、必须重启相机**：`PtpSession` 会话号永远是 1，且 disconnect 把
+   CloseSession 异步后置——新会话先开、旧会话的关闭后到把它关掉，机身侧留死会话。
+   现在会话号进程内递增、复用前先对旧号补发 CloseSession、失败的尝试自己归还已 claim 的
+   USB 接口、openUsb 开头先 join 上一轮收尾（最多 8 秒）。
+4. **快门报 0xffffffff**：那不是机身码，是 `Integer.toHexString(-1)`（会话没开成或抛的不是
+   PTP 响应异常）。命令现在返回 `CommandOutcome(ok, code, detail)`，报错带真实原因；
+   取快门先把帧流停稳再发 0x9207（取景在跑时抢同一条 bulk 管线常回 0x2019 并留响应相），发完接回取景。
+5. **关掉取景后图库读不出、断开连不回**：`stopLiveView` 从别的协程往帧流中间插 0x9202，
+   帧协程被取消时停在「数据相已读、响应相未读」，滞留容器让之后每条命令都报错且永不自愈。
+   现在取景起停只由一支常驻协程按意图位 `liveWanted` 执行；管线错只标一次污染并在下一条命令前
+   换号重开会话自愈；`PtpTransport` 加默认方法 `drainUntilResponse()`（SPEKLAB-PATCH）把滞留容器读干净。
+6. **自动取回没进照片图库**：图库那条行是自动修图落库（`ensureSmartParams`→`EditStore.saveIfAbsent`）
+   时才建的，而 `queueSmartDevelop` 每次导入都 cancel 上一张，连拍时一张都跑不完。
+   现在队列改累加（`smartPending`），不再互相取消；`importPhotos` 返回 Boolean，
+   TheiaRoot 只有真启动了才 `consumeImport`（空闲等待放宽到 20 秒）；导入后强制 `savedPhotos.refresh()`。
+   落盘仍然进 MediaStore 自定义桶，所以「工作台 + 照片图库 + 系统相册自定义路径」三处都有。
+
+### 口径修正（与上一版的差别）
+
+- **取景默认关闭**：连上不再自动开取景，要看画面自己到「控制与取景」页点开。
+- **连拍排队只在取景打开时生效**（按设置页开关处说明执行，上一版擅自放宽了，这次改回来）：
+  取景关着 → 拍摄的照片照常自动取回；取景开着 → 只记在机身，攒够后一键「回传本组」。
+  「回传本组」按钮条件恢复为 `hold && liveActive && held > 0`，副标题同步。
+- **相机图库页去掉「新→旧」那个按钮**，换成与首页一致的「排列」三档菜单
+  （按导入顺序 / 日期 旧→新 / 日期 新→旧，独立存档键 `camera_gallery_sort`，默认日期新→旧）；
+  按日期排序时插日期分隔条——日期栏右侧折叠按钮 + 当天张数，长按多选态同一位置变「全选本日 /
+  取消本日」，折叠位离开页面即清空，全部复用首页那套 `LibraryDayDivider` / `LibraryDayCollapse`。
+  尼康不回日期（`GetObjectInfo` 返回 0）的文件不插假日期，单独收到最后一段「机身未报日期」按机身顺序排。
+
+### 取证
+
+- `note()` 同步镜像到 logcat（TAG `SpekLabTether`）：`adb logcat -s SpekLabTether` 现场可抓。
+
+### 已知边界
+
+- 图库行仍由自动修图（或手动保存）创建：关掉「自动修图」时，回传照片进工作台与系统相册，
+  照片图库里还是没有。要不要放宽成导入即建图库行，等你拍板。
+- USB 侧 bulkTransfer 超时 10 秒不可中断，极端卡死时自愈要等这一发超时走完。
