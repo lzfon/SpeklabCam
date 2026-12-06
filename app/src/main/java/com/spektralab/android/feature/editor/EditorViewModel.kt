@@ -2757,6 +2757,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * 联机回传的照片必须立刻在「照片图库」露面（并按你的口径同时在后台进工作台）。
+     * 原来那一行只在自动修图分析落库（EditStore.saveIfAbsent）时才建，所以关掉自动修图、
+     * 或分析被打断，照片图库里就一直缺这几张。自动修图开着时这里**不抢跑**：提前写默认值
+     * 会让 ensureSmartParams 把已存在的记录当成结果直接返回，建议参数反倒套不上去。
+     */
+    fun ensureTetherLibraryRows(uris: List<Uri>) {
+        if (uris.isEmpty() || smartAutoEnabled) return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                uris.count { uri -> runCatching { EditStore.saveIfAbsent(app, uri, EditorParams()) }.isSuccess }
+            }
+            if (ok > 0) {
+                savedPhotos.refresh()
+                android.util.Log.i("SpekLabTether", "已为 $ok 张联机回传照片补建照片图库记录（自动修图关闭）")
+            }
+        }
+    }
+
     /** Picker imports explicitly restore hidden library entries; session navigation does not.
      *  返回 true = 真的启动了导入；false = 当前正忙被挡下。联机自动取回要靠这个返回值决定
      *  要不要清自己的待导入队列，否则照片在这一步被静默丢掉（现场表现为相机回传了、图库里没有）。 */

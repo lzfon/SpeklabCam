@@ -486,6 +486,30 @@ private fun ControlPane(
     }
 }
 
+/** 文件名尾部的 IMG_/DSC_ 序号，就是拍摄先后；取不到数字退回对象句柄。 */
+private fun cameraSeq(file: CameraStorageFile): Long =
+    file.fileName.substringBeforeLast('.').reversed().takeWhile { it.isDigit() }.reversed()
+        .toLongOrNull() ?: file.handle.toLong()
+
+/**
+ * 机身没回日期时按 IMG_ 序号推一天：挑序号最邻近的那张有日期文件的日期。
+ * 距离相等取更晚的那个（连拍里没日期的那张通常是后写入的那张）。
+ * 一张有日期的都没有就不猜，退回界面上的「机身未报日期」那一段。
+ */
+private fun inferDayBySequence(seq: Long, anchors: List<Pair<Long, Long>>): Long {
+    if (anchors.isEmpty()) return 0L
+    var best = anchors.first()
+    var bestGap = Long.MAX_VALUE
+    anchors.forEach { (other, day) ->
+        val gap = kotlin.math.abs(other - seq)
+        if (gap < bestGap || (gap == bestGap && day > best.second)) {
+            bestGap = gap
+            best = other to day
+        }
+    }
+    return best.second
+}
+
 /** 相机图库页的日期折叠位单独一份 scope，不与首页/本地图库页互相影响。 */
 private const val CAM_GALLERY_SCOPE = "camera-gallery"
 
@@ -516,16 +540,24 @@ private fun cameraRows(filesIn: List<CameraStorageFile>, sortId: String, collaps
     val seenHandles = HashSet<Int>()
     filesIn.forEach { if (seenHandles.add(it.handle)) files.add(it) }
     if (sortId == UiPrefs.SORT_IMPORT) return files.map { CamRow.File(it) }
-    val dated = files.filter { it.dateModified > 0L }
-    val undated = files.filter { it.dateModified <= 0L }
-    val ordered = if (sortId == "date_asc") dated.sortedBy { it.dateModified }
-    else dated.sortedByDescending { it.dateModified }
+    // 机身不回日期的那批（尼康 GetObjectInfo 常回 0）按 **IMG_ 序号**推：序号就是拍摄先后，
+    // 取「序号最邻近的那张有日期文件」的日期顶上；同张连拍的 JPG/NEF 序号相同，会并进同一日。
+    val anchors = files.filter { it.dateModified > 0L }.map { cameraSeq(it) to it.dateModified }
+    val dayOf = HashMap<Int, Long>()
+    files.forEach { f ->
+        dayOf[f.handle] = if (f.dateModified > 0L) f.dateModified else inferDayBySequence(cameraSeq(f), anchors)
+    }
+    val dated = files.filter { dayOf[it.handle]!! > 0L }
+    val undated = files.filter { dayOf[it.handle]!! <= 0L }
+    val ordered = if (sortId == "date_asc") dated.sortedBy { dayOf[it.handle] }
+    else dated.sortedByDescending { dayOf[it.handle] }
     val groups = LinkedHashMap<Long, MutableList<CameraStorageFile>>()
-    ordered.forEach { groups.getOrPut(libraryDayKey(it.dateModified)) { mutableListOf() }.add(it) }
+    ordered.forEach { groups.getOrPut(libraryDayKey(dayOf.getValue(it.handle))) { mutableListOf() }.add(it) }
     val keys = groups.keys.toList()
     return buildList {
         keys.forEach { day ->
             val group = groups.getValue(day)
+            // 推断出来的日期与机身报的日期共用一段，不再额外标注，免得日期栏刷成一排小字。
             add(CamRow.Day(LibraryRow.Day(day, formatLibraryDay(day), true, group.size), group.map { it.handle }))
             if (day !in collapsed) group.forEach { add(CamRow.File(it)) }
         }

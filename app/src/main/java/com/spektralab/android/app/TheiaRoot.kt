@@ -162,7 +162,11 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 // importPhotos 忙的时候是直接拒收的。上一版不管有没有收都 consumeImport，
                 // 等于把这批已经从机身回传的照片从队列里抹掉——工作台与照片图库自然都见不到。
                 // 现在只有真启动了才清队列，没启动就留在原地等下一轮。
-                if (vm.importPhotos(fresh, addToSession = true)) NikonTether.consumeImport(fresh)
+                if (vm.importPhotos(fresh, addToSession = true)) {
+                    NikonTether.consumeImport(fresh)
+                    // 自动修图关着也要在照片图库看得到这几张：当场补建图库记录（工作台由上面那句负责）。
+                    vm.ensureTetherLibraryRows(fresh)
+                }
             }
         }
     }

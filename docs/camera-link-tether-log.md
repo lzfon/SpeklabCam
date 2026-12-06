@@ -2356,3 +2356,18 @@ r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条�
 - 版本：1019 / 1.4.2，代码提交 `044c9c6`；编译通过；**装机待发**（本轮 adb 无线端点已掉线）。
 - 取证提醒：1.4.1 起 `note()` 已镜像 logcat，`adb logcat -s SpekLabTether` 可直接看机身原话；
   下次这类问题不必只靠截图猜。
+## R72 · 两项口径按用户拍板落地（1.4.3 / versionCode 1020）
+
+- **① 回传即入照片图库**：`EditorViewModel.ensureTetherLibraryRows(uris)` 新增，
+  `TheiaRoot` 的尼康回传导入循环在 `importPhotos` 成功后调用。
+  门禁：`smartAutoEnabled` 为真时**什么都不做**——自动修图自己会在分析完成后
+  `EditStore.saveIfAbsent` 落库；提前写默认值会被 `ensureSmartParams` 开头的
+  `EditStore.load(...) != null → return` 挡掉建议参数。为假时逐张 `saveIfAbsent(app, uri, EditorParams())`
+  补建图库行，成功后 `savedPhotos.refresh()`，并镜像一条 logcat。
+  工作台侧不变：`importPhotos(fresh, addToSession = true)` 负责后台进工作台。
+- **② IMG_ 序号推日期**：`CameraLinkScreen` 新增 `cameraSeq`（文件名去扩展名后取尾部连续数字，
+  取不到退回对象句柄）与 `inferDayBySequence`（在「有日期文件」的 (序号, 日期) 锚点里取序号
+  最邻近者，同距取更晚日期）；`cameraRows` 先算 `dayOf[handle]` 再分组排序，
+  无锚点可推的仍归「机身未报日期」。推断日期与机身日期同段显示，不再额外加小字标注。
+- 版本 1020 / 1.4.3；编译通过；**装机待发**（adb 无线端点本轮仍为空）。
+  1.4.2（1019，快门参数补码 / 档位外值门禁 / 读卡句柄去重）同样尚未装机，两条一起验。

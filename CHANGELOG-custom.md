@@ -942,3 +942,23 @@ main 退回 1.3.9 的存档快照（15083ef），改动在快照之上重做为�
 `C:\dev\rel\speklabcam-1.4.2-arm64-release-signed.apk`，
 SHA-256 `FDD574C9C055CD2BB8D777E5F571205A2DB773135137B71E34FF4C48FF0DD381`，
 签名与前几版同一把钥匙（证书 SHA-256 `a11fc44c…c34b`），可直接覆盖 1018。
+## 2026-12-06 追加（未发布 · 1.4.3 / versionCode 1020，编译通过；装机待发）
+
+两个等你拍板的口径按你的答复落地：
+
+1. **联机回传的照片当场进「照片图库」**（同时照旧在后台进工作台）：
+   原来那一行只在自动修图分析落库（`EditStore.saveIfAbsent`）时才建，所以关掉自动修图、
+   或分析被打断，照片图库里就一直缺这几张。新增 `EditorViewModel.ensureTetherLibraryRows(uris)`，
+   由 `TheiaRoot` 在联机导入成功后调用——**自动修图开着时不抢跑**（提前写默认值会让
+   `ensureSmartParams` 把已存在记录当成结果直接返回，建议参数反倒套不上去），
+   只在自动修图关闭时补一条默认记录并 `savedPhotos.refresh()`。
+2. **机身不回日期的那批按 IMG_ 序号推日期**：相机图库页分组时，
+   `dateModified == 0` 的文件取「文件名尾部序号最邻近的那张有日期文件」的日期顶上
+   （`cameraSeq` + `inferDayBySequence`）；同一次拍摄的 JPG/NEF 序号相同，自然并进同一天；
+   距离相等取更晚的那天（连拍里没日期的那张通常是后写入的）。
+   整卡一张有日期的都没有时不猜，退回「机身未报日期」那一段。
+
+装机：本轮手机无线调试端点仍然掉线（`adb devices` 空），未直推。包体
+`C:\dev\rel\speklabcam-1.4.3-arm64-release-signed.apk`，
+SHA-256 `3659539F96EAAFE13854D06391A9BF2838E6B97704010C51847C8F580D69C9CC`，
+签名与前几版同一把钥匙（`a11fc44c…c34b`），可直接覆盖 1018 / 1019。
