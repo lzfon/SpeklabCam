@@ -64,6 +64,16 @@ object NikonTether {
     private val _cameraFiles = MutableStateFlow<List<com.spektralab.android.data.tether.nikon.CameraStorageFile>>(emptyList())
     val cameraFiles = _cameraFiles.asStateFlow()
 
+    /**
+     * 这一轮读回的原始值能不能显示：枚举位必须落在机身自己公布的档位里；
+     * 有范围位的落在范围内；两者都没有的只认非零值（0 一般是「没读到」）。
+     */
+    private fun PanelProp.showsFineAt(raw: Long): Boolean = when {
+        options.isNotEmpty() -> raw in options
+        max > min -> raw in min..max
+        else -> raw > 0L
+    }
+
     /** 图库排序：true=新照片在前。 */
     private val _sortNewestFirst = MutableStateFlow(true)
     val sortNewestFirst: StateFlow<Boolean> = _sortNewestFirst.asStateFlow()
@@ -808,7 +818,15 @@ object NikonTether {
         }
         if (values.isNullOrEmpty()) {
             pollFails++
-            if (pollFails >= 3) { pollBackoffMs = 10_000L; pollFails = 0 }
+            if (pollFails >= 3) {
+                pollFails = 0
+                pollBackoffMs = 10_000L
+                if (usb != null && usb.isConnected()) {
+                    // 会话刚自愈重开过，光靠 0x1015 问不回值：把整块描述（含档位表）重新读一遍。
+                    propsLoaded = false
+                    refreshProps(force = true)
+                }
+            }
             return
         }
         pollFails = 0
@@ -818,6 +836,13 @@ object NikonTether {
         for ((code, raw) in values) {
             val prop = props[code] ?: continue
             if (raw == prop.current) continue
+            // 现场「四个参数闪一下又全变横线」就是这么来的：第一次读描述拿到的是机身自己列出的
+            // 档位值，能认；2.5 秒后这轮 0x1015 报回一个不在它自己档位表里的数（半截包/没读全），
+            // 界面查不到档名就刷成「—」。这种值没有显示意义，保留上一次的好值，别刷空面板。
+            if (!prop.showsFineAt(raw)) {
+                note("机身同步 0x" + Integer.toHexString(code) + " 报了档位外的值 " + raw + "，保留上一次")
+                continue
+            }
             next = next + (code to prop.copy(current = raw))
             changed = "0x" + code.toString(16) + "：" + prop.current + " → " + raw
         }

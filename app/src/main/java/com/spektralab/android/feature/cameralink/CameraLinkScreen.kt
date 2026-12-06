@@ -509,7 +509,12 @@ private fun cameraSortLabel(sortId: String): String = when (sortId) {
  *     统一收到最后一段「机身未报日期」里，仍按机身顺序排，保持可预期。
  * 折叠的那些天只留分隔条，张数照样报。
  */
-private fun cameraRows(files: List<CameraStorageFile>, sortId: String, collapsed: Set<Long>): List<CamRow> {
+private fun cameraRows(filesIn: List<CameraStorageFile>, sortId: String, collapsed: Set<Long>): List<CamRow> {
+    // 同一句柄出现两次会把 LazyColumn 的 key 撞掉（Key was already used → 直接闪退），
+    // 读卡那条链路里根目录与关联目录可能都报同一个对象，这里先按句柄去重兜底。
+    val files = ArrayList<CameraStorageFile>(filesIn.size)
+    val seenHandles = HashSet<Int>()
+    filesIn.forEach { if (seenHandles.add(it.handle)) files.add(it) }
     if (sortId == UiPrefs.SORT_IMPORT) return files.map { CamRow.File(it) }
     val dated = files.filter { it.dateModified > 0L }
     val undated = files.filter { it.dateModified <= 0L }

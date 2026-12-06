@@ -421,16 +421,20 @@ class NikonUsbTether(context: Context, private val events: Events) {
             if (sid == 0L) return@call emptyList()
             val handles = s.objectHandles(sid).takeLast(limit)
             val out = ArrayList<CameraStorageFile>(handles.size)
+            val emitted = HashSet<Int>()
             for (handle in handles.asReversed()) {
                 val info = runCatching { s.objectInfo(handle) }.getOrNull() ?: continue
                 // 部分机身把 DCIM 里的日期目录当成关联对象（0x3001）返回，根下只有一个「文件夹」：
                 // 不递归下去就一张也读不出来（无线侧 R33 踩过同一个坑）。
                 if (info.objectFormat == 0x3001) {
-                    out += collectFromAssociation(s, sid, handle.toInt(), depth = 0)
+                    for (f in collectFromAssociation(s, sid, handle.toInt(), depth = 0)) {
+                        if (emitted.add(f.handle)) out += f
+                    }
                     continue
                 }
                 val name = info.filename
                 if (!looksLikeImage(name, info.objectFormat)) continue
+                if (!emitted.add(handle.toInt())) continue
                 out += CameraStorageFile(
                     handle = handle.toInt(),
                     fileName = name,
@@ -523,7 +527,11 @@ class NikonUsbTether(context: Context, private val events: Events) {
             var waited = 0
             while (liveStreaming && waited < 40) { delay(100); waited++ }
         }
-        val outcome = command("USB 快门", OP_AF_CAPTURE, listOf(-1L, 0L))
+        // 尼康 AF 释放 0x9207 第一参数「按下并释放」的原话是有符号 -1，但 PTP 参数一律按无符号
+        // 32 位编码（PtpProtocol 里 putU32 直接 require 0..0xFFFFFFFF），写 -1 会在打包阶段就抛
+        // "Value -1 does not fit in an unsigned 32-bit field."——现场那句快门报错就是这个，
+        // 根本没到机身。补码等价写法：0xFFFFFFFF。
+        val outcome = command("USB 快门", OP_AF_CAPTURE, listOf(AF_RELEASE_ALL, 0L))
         if (resume) liveWanted = true
         return outcome
     }
@@ -779,6 +787,8 @@ class NikonUsbTether(context: Context, private val events: Events) {
         const val NO_RESPONSE = -1
         const val OP_DEVICE_READY = 0x90C0
         const val OP_AF_CAPTURE = 0x9207
+        /** 0x9207 的「按下并释放」= 有符号 -1 的无符号 32 位补码写法。 */
+        const val AF_RELEASE_ALL = 0xFFFF_FFFFL
         const val OP_START_LIVE_VIEW = 0x9201
         const val OP_END_LIVE_VIEW = 0x9202
         const val OP_GET_LIVE_VIEW = 0x9203
