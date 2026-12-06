@@ -249,6 +249,22 @@ object PtpCodec {
 interface PtpTransport {
     suspend fun send(container: PtpContainer)
 
+    /**
+     * SPEKLAB-PATCH：把管线上还剩下的容器读干净，直到看见一个响应相（或读满上限）。
+     * 一次被中途取消的数据流操作（取景取帧最典型）会把响应相留在管线上，之后每一条命令都会
+     * 读到那个不相干的容器并抛协议错，整条链路就此废掉——读干它，会话还能继续用。
+     * 返回丢弃的容器数；读到响应相就立刻返回。
+     */
+    suspend fun drainUntilResponse(maxContainers: Int = 8): Int {
+        var dropped = 0
+        repeat(maxContainers) {
+            val container = receive(DEFAULT_PTP_METADATA_BYTES)
+            dropped++
+            if (container.type == PtpContainerType.RESPONSE) return dropped
+        }
+        return dropped
+    }
+
     suspend fun receive(maxPayloadBytes: Int = DEFAULT_PTP_METADATA_BYTES): PtpContainer
 
     suspend fun receiveTo(

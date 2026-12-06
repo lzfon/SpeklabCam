@@ -154,13 +154,15 @@ internal fun TheiaRoot(vm: EditorViewModel) {
             val fresh = NikonTether.pendingImport.value.distinct()
             if (fresh.isNotEmpty()) {
                 var waited = 0
-                while ((vm.busy || vm.isApplyingEdits || vm.isExporting || vm.isBatchExporting) && waited < 20) {
+                while ((vm.busy || vm.isApplyingEdits || vm.isExporting || vm.isBatchExporting) && waited < 40) {
                     kotlinx.coroutines.delay(500L)
                     waited++
                 }
                 fresh.forEach(vm::persistReadPermission)
-                vm.importPhotos(fresh, addToSession = true)
-                NikonTether.consumeImport(fresh)
+                // importPhotos 忙的时候是直接拒收的。上一版不管有没有收都 consumeImport，
+                // 等于把这批已经从机身回传的照片从队列里抹掉——工作台与照片图库自然都见不到。
+                // 现在只有真启动了才清队列，没启动就留在原地等下一轮。
+                if (vm.importPhotos(fresh, addToSession = true)) NikonTether.consumeImport(fresh)
             }
         }
     }

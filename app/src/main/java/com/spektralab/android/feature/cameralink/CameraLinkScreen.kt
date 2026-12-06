@@ -65,6 +65,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import com.spektralab.android.ui.components.LibraryDayCollapse
+import com.spektralab.android.ui.components.LibraryDayDivider
+import com.spektralab.android.ui.components.LibraryRow
+import com.spektralab.android.ui.components.UiPrefs
+import com.spektralab.android.ui.components.formatLibraryDay
+import com.spektralab.android.ui.components.libraryDayKey
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -156,7 +163,9 @@ internal fun CameraLinkScreen(
     var mode by rememberSaveable { mutableStateOf(LinkMode.CameraAp.name) }
     var modesOpen by rememberSaveable { mutableStateOf(true) }
     var ip by rememberSaveable { mutableStateOf(NikonTether.AP_DEFAULT_IP) }
-    var linkOn by rememberSaveable { mutableStateOf(false) }
+    // 「连接中」不再由界面自己记：一次尝试的开始/成功/失败/超时全由 NikonTether.connecting 决定，
+    // 否则一次没连上的尝试会把按钮永久钉在「连接中」，再点一下又变成断开（1.3.9 报的就是这个循环）。
+    val linkOn by NikonTether.connecting.collectAsState()
     var auto by rememberSaveable { mutableStateOf(NikonTether.autoTransfer) }
     var withRaw by rememberSaveable { mutableStateOf(NikonTether.transferRaw) }
     var hold by rememberSaveable { mutableStateOf(NikonTether.holdMode) }
@@ -175,7 +184,8 @@ internal fun CameraLinkScreen(
     val cameraProps by NikonTether.cameraProps.collectAsState()
     val cameraFiles by NikonTether.cameraFiles.collectAsState()
     val loadingFiles by NikonTether.loadingFiles.collectAsState()
-    val sortNewestFirst by NikonTether.sortNewestFirst.collectAsState()
+    // 相机图库排列方式：与首页照片图库同一套三档，独立存档不串味
+    val cameraSortId = UiPrefs.cameraGallerySortId
 
     val current = LinkMode.valueOf(mode)
     val currentTab = LinkTab.valueOf(tab)
@@ -192,9 +202,8 @@ internal fun CameraLinkScreen(
 
     val onLink: () -> Unit = {
         if (connected || linkOn) {
-            NikonTether.disconnect(); linkOn = false
+            NikonTether.disconnect()
         } else {
-            linkOn = true
             if (current == LinkMode.Usb) NikonTether.connectUsb(context)
             else NikonTether.connect(context, ip, current.mode ?: NikonPtpClient.ConnectionMode.CAMERA_AP)
         }
@@ -271,8 +280,11 @@ internal fun CameraLinkScreen(
                     downloading = downloading,
                     transfer = transfer,
                     ink = ink,
-                    sortNewestFirst = sortNewestFirst,
-                    onToggleSort = { NikonTether.toggleSort() },
+                    sortId = cameraSortId,
+                    onSortChange = {
+                        UiPrefs.updateCameraGallerySortId(it)
+                        NikonTether.applyGallerySort(UiPrefs.cameraGallerySortId)
+                    },
                     onLoad = { NikonTether.loadCameraFiles() },
                     onPull = { chosen -> NikonTether.downloadCameraFiles(chosen) },
                     onPreview = { NikonTether.requestPreview(it) },
@@ -474,6 +486,52 @@ private fun ControlPane(
     }
 }
 
+/** 相机图库页的日期折叠位单独一份 scope，不与首页/本地图库页互相影响。 */
+private const val CAM_GALLERY_SCOPE = "camera-gallery"
+
+/** 相机图库的一行：日期分隔条（带这一天的全部句柄）或者一个文件。 */
+private sealed class CamRow {
+    data class Day(val head: LibraryRow.Day, val handles: List<Int>) : CamRow()
+    data class File(val file: CameraStorageFile) : CamRow()
+}
+
+private fun cameraSortLabel(sortId: String): String = when (sortId) {
+    UiPrefs.SORT_IMPORT -> "按导入顺序"
+    "date_asc" -> "日期 旧→新"
+    else -> "日期 新→旧"
+}
+
+/**
+ * 按「排列方式」把机身文件摊成分隔条 + 行，口径与首页照片图库完全一致：
+ *  1. 按导入顺序 = 机身给什么顺序就什么顺序，不插分隔条；
+ *  2. 按日期 = 同一天并成一段（带张数、可折叠、多选态变「全选本日」）；
+ *  3. 尼康的 GetObjectInfo 经常不回日期（dateModified 为 0），这些不插假日期，
+ *     统一收到最后一段「机身未报日期」里，仍按机身顺序排，保持可预期。
+ * 折叠的那些天只留分隔条，张数照样报。
+ */
+private fun cameraRows(files: List<CameraStorageFile>, sortId: String, collapsed: Set<Long>): List<CamRow> {
+    if (sortId == UiPrefs.SORT_IMPORT) return files.map { CamRow.File(it) }
+    val dated = files.filter { it.dateModified > 0L }
+    val undated = files.filter { it.dateModified <= 0L }
+    val ordered = if (sortId == "date_asc") dated.sortedBy { it.dateModified }
+    else dated.sortedByDescending { it.dateModified }
+    val groups = LinkedHashMap<Long, MutableList<CameraStorageFile>>()
+    ordered.forEach { groups.getOrPut(libraryDayKey(it.dateModified)) { mutableListOf() }.add(it) }
+    val keys = groups.keys.toList()
+    return buildList {
+        keys.forEach { day ->
+            val group = groups.getValue(day)
+            add(CamRow.Day(LibraryRow.Day(day, formatLibraryDay(day), true, group.size), group.map { it.handle }))
+            if (day !in collapsed) group.forEach { add(CamRow.File(it)) }
+        }
+        if (undated.isNotEmpty()) {
+            // 没日期的这一组固定用 -1 当 key，既不会和真实日期段撞，也永远排在最后。
+            add(CamRow.Day(LibraryRow.Day(-1L, "机身未报日期", true, undated.size), undated.map { it.handle }))
+            if (-1L !in collapsed) undated.forEach { add(CamRow.File(it)) }
+        }
+    }
+}
+
 @Composable
 private fun GalleryPane(
     connected: Boolean,
@@ -482,8 +540,8 @@ private fun GalleryPane(
     downloading: Boolean,
     transfer: String,
     ink: Color,
-    sortNewestFirst: Boolean,
-    onToggleSort: () -> Unit,
+    sortId: String,
+    onSortChange: (String) -> Unit,
     onLoad: () -> Unit,
     onPull: (List<CameraStorageFile>) -> Unit,
     onPreview: (CameraStorageFile) -> Unit,
@@ -491,6 +549,12 @@ private fun GalleryPane(
     // 勾选按句柄存，不能用 remember(files)：懒加载补预览会替换整个列表，那样勾一次就丢一次
     var selection by remember { mutableStateOf(setOf<Int>()) }
     val chosen = files.filter { it.handle in selection }
+    var sortMenu by remember { mutableStateOf(false) }
+    // 折叠位每次离开本页都清空：与首页同口径，进来永远是全铺开
+    DisposableEffect(Unit) { onDispose { LibraryDayCollapse.reset(CAM_GALLERY_SCOPE) } }
+    val collapsed = LibraryDayCollapse.collapsed(CAM_GALLERY_SCOPE)
+    val rows = cameraRows(files, sortId, collapsed)
+    val selecting = selection.isNotEmpty()
 
     Column(Modifier.fillMaxSize()) {
         Column(
@@ -501,8 +565,28 @@ private fun GalleryPane(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("相机存储卡", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onToggleSort, enabled = files.isNotEmpty()) {
-                    Text(if (sortNewestFirst) "新→旧" else "旧→新", fontSize = 13.sp)
+                // 排列方式三档，和首页照片图库那套一致
+                Box {
+                    TextButton(onClick = { sortMenu = true }, enabled = files.isNotEmpty()) {
+                        Text("排列 · " + cameraSortLabel(sortId), fontSize = 13.sp)
+                    }
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = sortMenu,
+                        onDismissRequest = { sortMenu = false },
+                    ) {
+                        listOf(UiPrefs.SORT_IMPORT, "date_asc", "date_desc").forEach { id ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(cameraSortLabel(id), fontSize = 14.sp) },
+                                trailingIcon = {
+                                    if (id == sortId) Text("✓", fontSize = 14.sp, color = ink) else Spacer(Modifier.width(0.dp))
+                                },
+                                onClick = {
+                                    sortMenu = false
+                                    onSortChange(id)
+                                },
+                            )
+                        }
+                    }
                 }
                 TextButton(onClick = onLoad, enabled = connected && !loading) {
                     Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
@@ -530,15 +614,36 @@ private fun GalleryPane(
                     HintCard(if (loading) "正在读取相机图库…" else "还没有读到文件，点右上「读取」枚举机身存储卡")
                 }
                 else -> {
-                    items(files, key = { it.handle }) { file ->
-                        SelectableFileRow(
-                            file = file,
-                            checked = file.handle in selection,
-                            onChecked = {
-                                selection = if (it) selection + file.handle else selection - file.handle
-                            },
-                            onPreview = onPreview,
-                        )
+                    items(rows, key = { row ->
+                        when (row) {
+                            is CamRow.Day -> "day-${row.head.dayMillis}"
+                            is CamRow.File -> "file-${row.file.handle}"
+                        }
+                    }) { row ->
+                        when (row) {
+                            is CamRow.Day -> LibraryDayDivider(
+                                row = row.head,
+                                collapsed = LibraryDayCollapse.isCollapsed(CAM_GALLERY_SCOPE, row.head.dayMillis),
+                                selecting = selecting,
+                                selectedCount = row.handles.count { it in selection },
+                                onToggleCollapse = {
+                                    LibraryDayCollapse.toggle(CAM_GALLERY_SCOPE, row.head.dayMillis)
+                                },
+                                // 长按多选态点「全选本日」：整天的文件一次性勾上，再点取消
+                                onSelectDay = {
+                                    val day = row.handles.toSet()
+                                    selection = if (day.all { it in selection }) selection - day else selection + day
+                                },
+                            )
+                            is CamRow.File -> SelectableFileRow(
+                                file = row.file,
+                                checked = row.file.handle in selection,
+                                onChecked = {
+                                    selection = if (it) selection + row.file.handle else selection - row.file.handle
+                                },
+                                onPreview = onPreview,
+                            )
+                        }
                     }
                     item { Spacer(Modifier.height(8.dp)) }
                 }

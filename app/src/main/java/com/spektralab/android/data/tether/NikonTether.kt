@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 private const val USB_PERMISSION_ACTION = "com.spektralab.android.revamp.USB_PERMISSION"
@@ -73,6 +74,15 @@ object NikonTether {
         _cameraFiles.value = _cameraFiles.value.reversed()
     }
 
+    /**
+     * 相机图库页换排列方式（三档）：这里只调取数方向——只有「日期 旧→新」需要机身反过来给，
+     * 其余按机身默认顺序。分隔条、折叠、按日期全选都在界面里做，不再原地 reverse，
+     * 免得界面分了组又被这里翻一次。
+     */
+    fun applyGallerySort(sortId: String) {
+        _sortNewestFirst.value = sortId != "date_asc"
+    }
+
     private val _loadingFiles = MutableStateFlow(false)
     val loadingFiles = _loadingFiles.asStateFlow()
 
@@ -102,6 +112,17 @@ object NikonTether {
 
     /** 把排队里的照片一次性送入待入暗房队列。 */
     fun flushQueue() {
+        val usb = if (usingUsb) usbEngine else null
+        if (usb != null) {
+            scope.launch {
+                _downloading.value = true
+                _transfer.value = "正在回传本组 ${usb.heldCount()} 张"
+                val saved = runCatching { usb.flushHeld() }.getOrDefault(0)
+                _transfer.value = if (saved > 0) "本组已回传 $saved 个文件" else "本组没有取回文件"
+                _downloading.value = false
+            }
+            return
+        }
         if (_heldCount.value == 0) return
         scope.launch {
             _downloading.value = true
@@ -146,6 +167,8 @@ object NikonTether {
     private var pollBackoffMs = 2500L
     /** 面板只剩四格，空闲与取景期间读的是同一批属性，不再分两套清单。 */
     private val pollCodes = listOf(0x500E, 0x5007, 0x500D, 0x500F)
+    /** USB 首轮读取面板用的码表（顺序即面板顺序）。 */
+    private val USB_PANEL_CODES = listOf(0x500E, 0x5007, 0x500D, 0x500F)
 
     /** 空闲心跳：只要连着，30 秒发一发 GetDeviceInfo，不让命令通道长时间零流量。 */
     private var heartbeatJob: Job? = null
@@ -153,10 +176,30 @@ object NikonTether {
 
     private var appContext: Context? = null
 
-    /** 是否走 USB 有线通道（USB 下取景/快门用 UsbPtpClient，参数与读卡暂未接）。 */
+    /** 是否走 USB 有线通道。USB 与无线现在共用同一套参数表、图库与回传口径，只是引擎不同。 */
     @Volatile private var usingUsb = false
-    private val usbClient = com.spektralab.android.data.tether.nikon.UsbPtpClient()
+    /** USB 会话引擎（PTP over USB，复用 ptp 包的通用栈）；断开后置空。 */
+    @Volatile private var usbEngine: com.spektralab.android.data.tether.nikon.NikonUsbTether? = null
     private var usbReceiverRegistered = false
+
+    /** 「连接中」的唯一真相：一次尝试开始置 true，连上 / 失败 / 超时 / 取消都必须落回 false。 */
+    private val _connecting = MutableStateFlow(false)
+    val connecting: StateFlow<Boolean> = _connecting.asStateFlow()
+
+    /** 让「连接中」不会永远挂着：15 秒还没连上就判失败，用户可以直接再点一次重试。 */
+    private var connectWatchdog: Job? = null
+
+    /** 让「连接中」不会永远挂着：20 秒还没连上就判失败，用户可以直接再点一次重试。 */
+    private fun startConnectWatchdog() {
+        connectWatchdog?.cancel()
+        connectWatchdog = scope.launch {
+            delay(20_000)
+            if (_connecting.value && !connected.value) {
+                _connecting.value = false
+                note("连接超时：20 秒没有握手完成，检查数据线 / 相机 PTP 模式 / 授权后再试")
+            }
+        }
+    }
 
     private val listener = object : NikonPtpClient.NikonEventListener {
         private var deviceInfoLogged = false
@@ -167,6 +210,8 @@ object NikonTether {
             scope.launch { runCatching { client.dumpDeviceInfo() } }
         }
         everConnected = true
+        _connecting.value = false
+        connectWatchdog?.cancel(); connectWatchdog = null
         note("相机已连接")
         startHeartbeat()
         // 轮询跟着连接走，不跟页签走：离开参数页、切到别的 App、锁屏以后链路上仍然有包，
@@ -175,6 +220,7 @@ object NikonTether {
         }
         override fun onDisconnected(reason: String) {
             note("连接断开：$reason")
+            _connecting.value = false
             stopHeartbeat()
             stopPolling()
             scheduleReconnect()
@@ -199,6 +245,8 @@ object NikonTether {
 
     private fun note(message: String) {
         _log.value = (_log.value + message).takeLast(40)
+        // 同步进 logcat：现场只靠截图里的日志行太难取证，adb logcat -s SpekLabTether 才够定位。
+        android.util.Log.i("SpekLabTether", message)
     }
 
     /** 给前台服务用的日志入口：WLAN 链路保住/丢失这类系统层事件也要出现在联机日志里。 */
@@ -228,20 +276,50 @@ object NikonTether {
     }
 
 
-    /** USB 有线：找到 USB 上的尼康相机，拿到系统授权后连接。Z 50 只有 USB 通道能实时取景。 */
+    /** USB 上一轮断开的收尾协程；下一次连接开始前必须先等它把 CloseSession 发完。 */
+    private var usbCloseJob: Job? = null
+    /** 同一时刻只允许一次 USB 开会话：授权广播与轮询兜底可能同时到。 */
+    @Volatile private var usbOpening = false
+
+    /**
+     * 授权广播在 ColorOS 上不一定落地（现场表现是点了「允许」还卡在连接中，必须再点一次）。
+     * 广播照旧注册，另外加一条轮询兜底：最多等 20 秒，机身权限一到位就直接开会话。
+     */
+    private fun watchUsbPermission(app: Context, device: android.hardware.usb.UsbDevice, manager: android.hardware.usb.UsbManager) {
+        if (usbPermissionJob?.isActive == true) return
+        usbPermissionJob = scope.launch {
+            var waited = 0L
+            while (waited < 20_000L) {
+                delay(400); waited += 400
+                if (usbOpening || connected.value) break
+                if (manager.hasPermission(device)) {
+                    note("已确认系统放行 USB，正在连接")
+                    openUsb(app, device)
+                    break
+                }
+            }
+        }
+    }
+
+    private var usbPermissionJob: Job? = null
+
+    /** USB 有线：找到 USB 上的尼康相机，拿到系统授权后连接。 */
     fun connectUsb(context: Context) {
         val app = context.applicationContext
         appContext = app
         lastContext = app
         val manager = app.getSystemService(Context.USB_SERVICE) as android.hardware.usb.UsbManager
-        val device = manager.deviceList.values.firstOrNull { it.vendorId == 0x04B0 }
-            ?: manager.deviceList.values.firstOrNull { d ->
-                (0 until d.interfaceCount).any {
-                    d.getInterface(it).interfaceClass == android.hardware.usb.UsbConstants.USB_CLASS_STILL_IMAGE
-                }
+        // 尼康有两个厂商号：老机型 0x04B0、Z 系新固件 0x2D23；都没有就退回按 Still Image 接口找
+        val device = manager.deviceList.values.firstOrNull {
+            it.vendorId == 0x04B0 || it.vendorId == 0x2D23
+        } ?: manager.deviceList.values.firstOrNull { d ->
+            (0 until d.interfaceCount).any {
+                d.getInterface(it).interfaceClass == android.hardware.usb.UsbConstants.USB_CLASS_STILL_IMAGE
             }
+        }
         if (device == null) {
             client.publishStage("未发现 USB 相机")
+            _connecting.value = false
             note("没有找到 USB 相机：插好数据线，并在相机 USB 模式里选 PTP/图片传输")
             return
         }
@@ -252,7 +330,10 @@ object NikonTether {
                         if (intent?.action != USB_PERMISSION_ACTION) return
                         val granted = intent.getBooleanExtra(android.hardware.usb.UsbManager.EXTRA_PERMISSION_GRANTED, false)
                         note(if (granted) "USB 权限已允许，正在连接…" else "USB 权限被拒绝")
-                        if (granted) appContext?.let { openUsb(it, device) }
+                        if (granted) {
+                            usbPermissionJob?.cancel(); usbPermissionJob = null
+                            appContext?.let { openUsb(it, device) }
+                        } else _connecting.value = false
                     }
                 }
                 androidx.core.content.ContextCompat.registerReceiver(
@@ -263,6 +344,8 @@ object NikonTether {
                 )
                 usbReceiverRegistered = true
             }
+            _connecting.value = true
+            startConnectWatchdog()
             val pending = android.app.PendingIntent.getBroadcast(
                 app,
                 0,
@@ -272,54 +355,117 @@ object NikonTether {
             manager.requestPermission(device, pending)
             client.publishStage("等待系统 USB 授权")
             note("请在系统弹窗里点“允许”，授权后会自动连接")
+            watchUsbPermission(app, device, manager)
             return
         }
         openUsb(app, device)
     }
 
+    /**
+     * 真正建立 USB PTP 会话。整个过程只有一个入口、一个出口：
+     * 开头把状态清干净、连接中置 true；成功 / 失败 / 超时都必须在 finally 里把「连接中」放掉，
+     * 否则按钮就会永远停在「连接中」，用户再点一下又变成断开——这正是 1.3.9 用户报的那个循环。
+     */
     private fun openUsb(app: Context, device: android.hardware.usb.UsbDevice) {
+        if (usbOpening) {
+            note("已经在连接中了，这一次先不叠加")
+            return
+        }
+        usbOpening = true
         manualStop = false
         attemptSeq++
         reconnectJob?.cancel()
         reconnectJob = null
+        usbPermissionJob?.cancel(); usbPermissionJob = null
         usingUsb = true
         everConnected = false
+        _connecting.value = true
         client.publishStage("正在通过 USB 连接相机…")
-        val ok = runCatching {
-            usbClient.connectDevice(app, device, object : com.spektralab.android.data.tether.nikon.UsbPtpClient.UsbEventListener {
-                override fun onConnected(cameraName: String) {
-                    everConnected = true
-                    client.publishConnected(true)
-                    client.publishCameraLabel(cameraName)
-                    client.publishStage("USB 已连接（取景与快门可用）")
-                    note("USB 已连接：$cameraName")
+        startConnectWatchdog()
+        scope.launch {
+            var ok = false
+            val engine = com.spektralab.android.data.tether.nikon.NikonUsbTether(app, usbEvents)
+            try {
+                // **先把上一轮的会话关干净再开新的**：断开是异步的，上一发 CloseSession 迟到就会把
+                // 刚建立的新会话一起关掉，机身侧就此卡在残留会话里（现场表现为重连后参数全是横杠、
+                // 只能重启相机）。这里等收尾协程跑完，并把还活着的旧引擎就地关掉。
+                withTimeoutOrNull(8_000) { usbCloseJob?.join() }
+                usbCloseJob = null
+                val stale = usbEngine
+                if (stale != null) {
+                    usbEngine = null
+                    runCatching { stale.disconnect() }
                 }
+                val info = engine.connect(device)
+                usbEngine = engine
+                ok = true
+                everConnected = true
+                client.publishConnected(true)
+                client.publishCameraLabel(engine.cameraLabel())
+                client.publishStage("USB 已连接（取景 · 快门 · 参数 · 图库）")
+                note("USB 已连接：${info.model.ifBlank { engine.cameraLabel() }}")
+                // 连上不自动开取景：默认关掉，要看在「取景拍摄」页右下角自己开。
+                propsLoaded = false
+                refreshProps(force = true)
+            } catch (t: Throwable) {
+                runCatching { engine.disconnect() }
+                client.publishConnected(false)
+                val reason = t.message ?: t.javaClass.simpleName
+                client.publishStage("USB 连接失败：$reason")
+                note("USB 连接失败：$reason（确认数据线、相机处于 PTP/图片传输模式、系统已授权）")
+            } finally {
+                connectWatchdog?.cancel()
+                connectWatchdog = null
+                if (!ok) {
+                    usingUsb = false
+                    usbEngine = null
+                }
+                usbOpening = false
+                _connecting.value = false
+            }
+        }
+    }
 
-                override fun onDisconnected(reason: String) {
-                    if (!usingUsb) return
-                    client.publishConnected(false)
-                    client.publishStage("USB 已断开：$reason")
-                    note("USB 断开：$reason")
-                }
+    /** USB 引擎回调：全部转成与无线同一套 UI 状态。 */
+    private val usbEvents = object : com.spektralab.android.data.tether.nikon.NikonUsbTether.Events {
+        override fun onLog(message: String) = note(message)
 
-                override fun onLiveViewFrame(bitmap: android.graphics.Bitmap) {
-                    client.publishLiveView(true, bitmap)
-                }
+        override fun onConnected(label: String) {
+            client.publishConnected(true)
+            client.publishCameraLabel(label)
+        }
 
-                override fun onPhotoCaptured(handle: Int) {
-                    _shotsTaken.value = _shotsTaken.value + 1
-                }
-
-                override fun onLog(msg: String) {
-                    note(msg)
-                }
-            })
-        }.getOrDefault(false)
-        if (!ok) {
-            usingUsb = false
+        override fun onDisconnected(reason: String) {
+            if (!usingUsb) return
             client.publishConnected(false)
-            client.publishStage("USB 连接失败")
-            note("USB 连接失败：确认数据线、相机处于 PTP/图片传输模式、系统已授权")
+            client.publishStage("USB 已断开：$reason")
+            note("USB 断开：$reason")
+            _connecting.value = false
+        }
+
+        override fun onLiveViewFrame(bitmap: android.graphics.Bitmap) {
+            client.publishLiveView(true, bitmap)
+        }
+
+        /** 取景状态只认引擎自己报的：启动协程真发了 0x9201 才算开，收尾发完 0x9202 才算关。 */
+        override fun onLiveViewActive(active: Boolean) {
+            client.publishLiveView(active)
+        }
+
+        override fun onPhotoSeen(handle: Int) {
+            _shotsTaken.value = _shotsTaken.value + 1
+        }
+
+        override fun onHeldCount(count: Int) {
+            _heldCount.value = count
+        }
+
+        override fun onTransferStatus(text: String) {
+            _transfer.value = text
+        }
+
+        override suspend fun onPhotoReady(fileName: String, bytes: ByteArray) {
+            persist(fileName, bytes)
         }
     }
     fun prepare(context: Context) {
@@ -351,19 +497,37 @@ object NikonTether {
             context.startForegroundService(Intent(context, TetherService::class.java))
         }
         _transfer.value = "正在连接 $ip"
+        _connecting.value = true
+        startConnectWatchdog()
         client.startNikonWiWatch(context, ip, listener, mode)
     }
 
     fun disconnect() {
-        if (usingUsb) { runCatching { usbClient.disconnect() }; usingUsb = false }
+        // 断开必须同步收口：先把「连接中」放掉、把引擎置空，再让协程去关 PTP 会话，
+        // 免得下一次点连接又被上一轮的清理抢走链路。
+        _connecting.value = false
+        connectWatchdog?.cancel(); connectWatchdog = null
+        val engine = usbEngine
+        usbEngine = null
+        usingUsb = false
+        if (engine != null) {
+            // 收尾交给 usbCloseJob 记着：下一次 openUsb 必须先等它跑完，迟到的 CloseSession
+            // 才不会把刚建立的新会话关掉。
+            usbCloseJob = scope.launch { runCatching { engine.disconnect() } }
+        }
+        usbOpening = false
+        usbPermissionJob?.cancel(); usbPermissionJob = null
         manualStop = true
         attemptSeq++
         stopHeartbeat()
+        stopPolling()
         reconnectJob?.cancel(); reconnectJob = null
         client.stopNikonWatch()
         propsLoaded = false
         _cameraProps.value = emptyMap()
         _heldCount.value = 0
+        client.publishConnected(false)
+        client.publishLiveView(false)
         appContext?.let { runCatching { it.stopService(Intent(it, TetherService::class.java)) } }
         _transfer.value = ""
     }
@@ -402,37 +566,70 @@ object NikonTether {
     }
 
     fun startLiveView() {
-        if (usingUsb) { usbClient.startLiveView(); client.publishLiveView(true); return }
+        if (usingUsb) {
+            // 状态由引擎的 onLiveViewActive 回报，这里不抢着 publish，免得按钮显示开着其实没起帧。
+            usbEngine?.startLiveView()
+            return
+        }
         client.startLiveView()
     }
 
     fun stopLiveView() {
-        if (usingUsb) { usbClient.stopLiveView(); client.publishLiveView(false); return }
+        if (usingUsb) {
+            usbEngine?.stopLiveView()
+            return
+        }
         client.stopLiveView()
     }
 
     fun setAutoTransfer(enabled: Boolean) {
         autoTransfer = enabled
         client.autoTransferJpeg = enabled
+        usbEngine?.autoTransferJpeg = enabled
         note(if (enabled) "已开启拍完自动回传" else "已关闭拍完自动回传")
     }
 
     fun setTransferRaw(enabled: Boolean) {
         transferRaw = enabled
         client.autoTransferRaw = enabled
+        usbEngine?.autoTransferRaw = enabled
         note(if (enabled) "RAW（NEF）也会一起取回" else "只取机内 JPG")
     }
 
     fun setQueueOnly(enabled: Boolean) {
         holdMode = enabled
         client.holdNewPhotos = enabled
-        if (!enabled) _heldCount.value = client.heldCountNow()
+        val usb = usbEngine
+        if (usb != null && !enabled) {
+            _heldCount.value = usb.heldCount()
+            usb.holdNewPhotos = false
+        }
+        if (usb != null && enabled) usb.holdNewPhotos = true
+        if (usb == null && !enabled) _heldCount.value = client.heldCountNow()
         note(if (enabled) "连拍排队：拍完先不回传，攒够再一键取回" else "连拍排队已关闭，拍完照常自动回传")
     }
 
     /** 遥控按快门；返回码 0x2001 成功，0x200f 为机身拒绝。 */
     fun capture() {
-        if (usingUsb) { runCatching { usbClient.triggerCapture() }; note("USB 快门已触发"); return }
+        if (usingUsb) {
+            val engine = usbEngine ?: return
+            scope.launch {
+                // 上一版这里只把 -1 打成 0xffffffff，把真实原因全吞了；现在必须带 detail。
+                val outcome = runCatching { engine.capture() }
+                    .getOrElse { com.spektralab.android.data.tether.nikon.NikonUsbTether
+                        .CommandOutcome(false, -1, it.message ?: it.javaClass.simpleName) }
+                val text = when {
+                    outcome.ok -> "USB 快门已触发"
+                    outcome.responseCode == 0x200f -> "机身拒绝 USB 快门（0x200f）"
+                    outcome.responseCode == 0x2019 -> "机身正忙（0x2019），稍后再按"
+                    else -> "USB 快门失败：${outcome.detail}" +
+                        (if (outcome.responseCode != -1) "（0x${Integer.toHexString(outcome.responseCode)}）" else "")
+                }
+                note(text)
+                _transfer.value = text
+            }
+            return
+        }
         if (!connected.value) {
             note("还没连上相机，按不了快门")
             return
@@ -450,11 +647,19 @@ object NikonTether {
         }
     }
 
-    /** 取景中点击画面 → 点对焦。无线与 USB 都可调用（USB 走 UsbPtpClient 的 0x9206）。 */
+    /** 取景中点击画面 → 点对焦。无线与 USB 都走各自通道的 0x9206。 */
     fun focusAt(nx: Float, ny: Float, pixelW: Int, pixelH: Int) {
         if (usingUsb) {
-            runCatching { usbClient.setFocusPoint(nx, ny) }
-            note("USB 触摸对焦 X=${(nx * 100).toInt()}% Y=${(ny * 100).toInt()}%")
+            val engine = usbEngine ?: return
+            scope.launch {
+                val outcome = runCatching { engine.touchFocus(nx, ny) }
+                    .getOrElse { com.spektralab.android.data.tether.nikon.NikonUsbTether
+                        .CommandOutcome(false, -1, it.message ?: it.javaClass.simpleName) }
+                note(
+                    if (outcome.ok) "USB 触摸对焦 X=${(nx * 100).toInt()}% Y=${(ny * 100).toInt()}%"
+                    else "USB 触摸对焦失败：${outcome.detail}"
+                )
+            }
             return
         }
         if (!client.isLiveViewActive.value) {
@@ -495,6 +700,46 @@ object NikonTether {
         if (!connected.value) return
         if (propsLoaded && !force) return
         propsLoaded = true
+        val usb = if (usingUsb) usbEngine else null
+        if (usb != null) {
+            scope.launch {
+                runCatching {
+                    // 机身刚连上时常常先不回属性描述（忙、还没醒透）：空手而归就隔 800 毫秒再问一轮，
+                    // 最多三轮，省得用户看到四格横杠以为 USB 不支持参数。
+                    var desc = usb.readPanel(USB_PANEL_CODES)
+                    var round = 1
+                    while (desc.isEmpty() && round < 3 && usingUsb && usb.isConnected()) {
+                        delay(800)
+                        desc = usb.readPanel(USB_PANEL_CODES)
+                        round++
+                    }
+                    if (round > 1 && desc.isNotEmpty()) note("USB 参数第 $round 轮才读到")
+                    _cameraProps.value = desc.mapValues { (code, d) ->
+                        PanelProp(
+                            code = code,
+                            writable = d.writable,
+                            dataType = d.dataType,
+                            current = d.current,
+                            options = d.options,
+                            min = d.min,
+                            max = d.max,
+                            step = d.step,
+                        )
+                    }
+                    note(
+                        "USB 参数：光圈0x5007=" + (desc[0x5007]?.current ?: -1L) +
+                        " 快门0x500D=" + (desc[0x500D]?.current ?: -1L) +
+                        " ISO0x500F=" + (desc[0x500F]?.current ?: -1L) +
+                        " 曝光模式0x500E=" + (desc[0x500E]?.current ?: -1L) +
+                        "（可调档位：光圈 " + (desc[0x5007]?.options?.size ?: 0) +
+                        " / 快门 " + (desc[0x500D]?.options?.size ?: 0) +
+                        " / ISO " + (desc[0x500F]?.options?.size ?: 0) + "）"
+                    )
+                    note(if (desc.isEmpty()) "USB：机身没有放行拍摄参数" else "USB：已读取 ${desc.size} 项拍摄参数")
+                }.onFailure { note("USB 读取拍摄参数失败：${it.message}") }
+            }
+            return
+        }
         scope.launch {
             runCatching {
                 val desc = client.readPanelProps()
@@ -534,7 +779,7 @@ object NikonTether {
      * 连续失败三次退避到 10 秒，读通即恢复；正在读卡或批量下载时直接跳过本轮，别跟大文件抢通道。
      */
     fun startPolling() {
-        if (usingUsb || pollJob?.isActive == true) return
+        if (pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (true) {
                 if (connected.value) pollOnce()
@@ -554,9 +799,13 @@ object NikonTether {
         if (props.isEmpty()) return
         val codes = pollCodes.filter { props.containsKey(it) }
         if (codes.isEmpty()) return
-        val values = runCatching {
-            client.readPanelValues(codes) { props[it]?.dataType ?: -1 }
-        }.getOrNull()
+        val usb = if (usingUsb) usbEngine else null
+        val values = if (usb != null) {
+            val types = codes.associateWith { props[it]?.dataType ?: -1 }
+            runCatching { usb.readValues(types) }.getOrNull()
+        } else {
+            runCatching { client.readPanelValues(codes) { props[it]?.dataType ?: -1 } }.getOrNull()
+        }
         if (values.isNullOrEmpty()) {
             pollFails++
             if (pollFails >= 3) { pollBackoffMs = 10_000L; pollFails = 0 }
@@ -599,6 +848,40 @@ object NikonTether {
         }
         // 乐观更新：立刻把界面上的值换掉，避免"设成功了但显示还是旧值"
         _cameraProps.value = _cameraProps.value + (code to prop.copy(current = raw))
+        val usb = if (usingUsb) usbEngine else null
+        if (usb != null) {
+            scope.launch {
+                val result = runCatching { usb.writeProp(code, prop.dataType, raw) }.getOrNull()
+                if (result == null) {
+                    note("USB 参数写入异常：$hex = $raw")
+                    _cameraProps.value = _cameraProps.value + (code to prop)
+                    return@launch
+                }
+                if (!result.accepted) {
+                    val why = when (result.responseCode) {
+                        0x200f -> "拒绝访问，属于只读位"
+                        0x2015 -> "取值不在机身档位里"
+                        0x201c -> "机身不接受这个档位"
+                        0x2005 -> "机身不支持这条操作"
+                        else -> "PTP 0x" + Integer.toHexString(result.responseCode)
+                    }
+                    if (result.responseCode == 0x200f) denyWrites(code)
+                    note("USB 参数写入被拒：$hex = $raw（$why）")
+                    _cameraProps.value = _cameraProps.value + (code to prop)
+                    return@launch
+                }
+                val back = result.readback
+                if (back == Long.MIN_VALUE) {
+                    note("USB 参数已写入：$hex = $raw（回读失败）")
+                } else if (back == raw) {
+                    note("USB 参数已写入并确认：$hex = $raw")
+                } else {
+                    note("USB 机身改了值：$hex 发 $raw → 实际 $back（按机身值显示）")
+                    _cameraProps.value = _cameraProps.value + (code to prop.copy(current = back))
+                }
+            }
+            return
+        }
         scope.launch {
             val result = runCatching { client.writePanelProp(code.toShort(), prop.dataType, raw) }
                 .getOrNull()
@@ -644,10 +927,29 @@ object NikonTether {
 
     /** 相机图库：枚举机身卡上的照片（按最近优先）。预览只给前 [previewLimit] 张，其余滑到才补。 */
     fun loadCameraFiles(count: Int = 120, previewLimit: Int = 36) {
-        if (usingUsb) { _transfer.value = "USB 通道暂不支持读卡，切回无线再用图库"; return }
         if (!connected.value || _loadingFiles.value) return
         previewPending.clear()
         previewTried.clear()
+        val usb = if (usingUsb) usbEngine else null
+        if (usb != null) {
+            scope.launch {
+                _loadingFiles.value = true
+                _transfer.value = "正在读取相机图库（USB）…"
+                runCatching { usb.listFiles(count) }
+                    .onSuccess { files ->
+                        _cameraFiles.value = files
+                        _transfer.value = if (files.isEmpty()) "机身没有返回可显示的画面（确认存储卡有照片）"
+                        else "相机图库：${files.size} 个文件"
+                        note("USB 图库：${files.size} 个画面")
+                    }
+                    .onFailure {
+                        _transfer.value = "读取相机图库失败：${it.message}"
+                        note("USB 读取相机图库失败：${it.message}")
+                    }
+                _loadingFiles.value = false
+            }
+            return
+        }
         scope.launch {
             _loadingFiles.value = true
             _transfer.value = "正在读取相机图库…"
@@ -674,12 +976,27 @@ object NikonTether {
      * 取景中不抢命令通道（0x9203 每帧都在排队），下载中同理，等空闲再滑过去。
      */
     fun requestPreview(file: com.spektralab.android.data.tether.nikon.CameraStorageFile) {
-        if (usingUsb || !connected.value) return
+        if (!connected.value) return
         if (_loadingFiles.value || _downloading.value) return
-        if (client.isLiveViewActive.value) return
         if (file.thumb != null || file.exif != null) return
         if (!previewTried.add(file.handle)) return
         if (!previewPending.add(file.handle)) return
+        val usb = if (usingUsb) usbEngine else null
+        if (usb != null) {
+            scope.launch {
+                val thumb = try {
+                    withContext(Dispatchers.IO) { usb.thumbnail(file.handle) }
+                } finally {
+                    previewPending.remove(file.handle)
+                }
+                if (thumb == null) return@launch
+                _cameraFiles.value = _cameraFiles.value.map {
+                    if (it.handle == file.handle) it.copy(thumb = thumb) else it
+                }
+            }
+            return
+        }
+        if (client.isLiveViewActive.value) return
         scope.launch {
             val (thumb, exif) = try {
                 withContext(Dispatchers.IO) { client.fetchPreview(file.handle, file.isRaw) }
@@ -700,13 +1017,16 @@ object NikonTether {
         onDone: (Int) -> Unit = {},
     ) {
         if (files.isEmpty() || _downloading.value) return
+        val usb = if (usingUsb) usbEngine else null
         scope.launch {
             _downloading.value = true
             var saved = 0
             try {
                 files.forEachIndexed { index, file ->
                     _transfer.value = "正在取回 ${file.fileName}（${index + 1}/${files.size}）"
-                    val bytes = withContext(Dispatchers.IO) { client.downloadCameraPhoto(file.handle) }
+                    val bytes = withContext(Dispatchers.IO) {
+                        if (usb != null) usb.download(file.handle) else client.downloadCameraPhoto(file.handle)
+                    }
                     if (bytes == null || bytes.isEmpty()) {
                         note("下载失败：${file.fileName}")
                         return@forEachIndexed

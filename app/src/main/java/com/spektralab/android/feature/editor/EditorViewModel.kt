@@ -382,7 +382,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         get() = smartAutoState
         set(value) {
             smartAutoState=value;smartPreferences.edit().putBoolean("automatic",value).apply()
-            if(!value){smartQueueGeneration++;smartQueueJob?.cancel();smartImportRunning=false}
+            if(!value){smartQueueGeneration++;smartQueueJob?.cancel();smartQueueJob=null;smartPending.clear();smartImportRunning=false}
         }
     internal var smartStyle: SmartDevelopStyle
         get() = smartStyleState
@@ -2685,16 +2685,40 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * 还排着队、没轮到分析的照片。联机连续回传时一张接一张往里加。
+     */
+    private val smartPending = java.util.Collections.synchronizedList(ArrayList<Uri>())
+
+    /**
+     * 把新导入的照片排进自动修图队列。
+     *
+     * 原来每次导入都 smartQueueJob?.cancel() 重来，联机连拍必然踩雷：第 2 张一到就把第 1 张的
+     * 分析掐了，第 3 张又掐第 2 张——一张都跑不完，而照片图库那条记录是分析落库
+     * （ensureSmartParams → EditStore.saveIfAbsent）时才建的，于是「回传的照片只在工作台见得到、
+     * 照片图库里没有」。现在改成累加：队列在跑就只加总数，跑完自己接着吃下一张。
+     */
     private fun queueSmartDevelop(uris: List<Uri>) {
         if(!smartAutoEnabled || uris.isEmpty())return
-        smartQueueJob?.cancel()
+        val running=smartQueueJob?.isActive==true
+        synchronized(smartPending){ uris.forEach{ if(it !in smartPending) smartPending.add(it) } }
+        if(running){
+            smartImportTotal+=uris.size
+            return
+        }
         val generation=++smartQueueGeneration
         val style=smartStyle
-        smartImportTotal=uris.size;smartImportCompleted=0;smartImportRunning=true
+        smartImportCompleted=0
+        smartImportTotal=synchronized(smartPending){ smartPending.size }
+        smartImportRunning=true
         smartQueueJob=viewModelScope.launch {
             try {
-                for(uri in uris){
-                    if(uri !in photos)continue
+                while(true){
+                    val uri=synchronized(smartPending){ if(smartPending.isEmpty())null else smartPending.removeAt(0) }?:break
+                    if(uri !in photos){
+                        if(generation==smartQueueGeneration)smartImportCompleted++
+                        continue
+                    }
                     try {
                         ensureSmartParams(uri,style,true)
                     } catch (error: EditStore.StorageException) {
@@ -2733,9 +2757,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Picker imports explicitly restore hidden library entries; session navigation does not. */
-    fun importPhotos(uris: List<Uri>, addToSession: Boolean = false) {
-        if (uris.isEmpty() || busy || isApplyingEdits || isExporting || isBatchExporting) return
+    /** Picker imports explicitly restore hidden library entries; session navigation does not.
+     *  返回 true = 真的启动了导入；false = 当前正忙被挡下。联机自动取回要靠这个返回值决定
+     *  要不要清自己的待导入队列，否则照片在这一步被静默丢掉（现场表现为相机回传了、图库里没有）。 */
+    fun importPhotos(uris: List<Uri>, addToSession: Boolean = false): Boolean {
+        if (uris.isEmpty() || busy || isApplyingEdits || isExporting || isBatchExporting) return false
         viewModelScope.launch {
             try {
                 // 系统选择器里的「空位」（索引还挂着、原图已删）当场拦下，别让它混进图库和工作台。
@@ -2752,9 +2778,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 // 重新导入说明原片又回来了：从「已删」名单里摘掉，否则这张永远打不开。
                 deadSources.removeAll(usable.toSet())
                 if (addToSession) addPhotos(usable, openSelected = true) else openPhotos(usable)
+                // 联机回传的照片要立刻在「照片图库」露面：新建的图库行不会自己把列表拉一遍。
+                savedPhotos.refresh()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { fail(app.getString(com.spektralab.android.R.string.photos_import_restore_error)) }
         }
+        return true
     }
 
     /** 单击图库里一张不在当前工作台上的照片：先挂起来问一句「追加还是新建」，
