@@ -86,21 +86,27 @@ object NikonTether {
     /** 日志/提示用的档位名：认不出来就写「未知档位」，别把 null 印给用户。 */
     fun modeNameText(modeRaw: Long?): String = modeName(modeRaw) ?: "未知档位"
 
-    /**
+        /**
      * 按曝光模式判断这一格是不是机身自己定死的：返回要拦的中文格名，null 表示可以下发。
-     * 口径（用户拍板）：A 档只锁快门，S 档只锁光圈，P / AUTO 这两格都锁，M 与 U1/U2 全放开，
-     * 读不到模式或认不出码也全放开 —— 拦错一格就是「手机改了机身回 400 → 管线错位 → 掉线」。
+     *
+     * 口径（现场拍板）：只有 A / S / M / P / AUTO 这五档的参数是机身自己在动、手机能跟着设；
+     * **其余一切档位**（场景、特效、夜景、U1/U2 以及认不出来的码）机身上根本不给设光圈快门，
+     * 手机一下发必然被拒并掉线，所以光圈、快门两格一律锁死，只留 ISO 可调、其余照实回显机身值。
+     * - A：光圈机身自定 → 锁快门；S：快门机身自定 → 锁光圈；
+     * - P / AUTO：两格都是机身定的 → 都锁；M：两格都归手机；
+     * - 档位还没读到（null）先不锁：刚连上那半秒面板本来就空，别把整块弄成灰的。
      * （0x500D 快门 / 0x5007 光圈：面板上那两个常量在界面文件里是私有的，这里按 PTP 码直写。）
      */
-    fun cellLockedByMode(code: Int, modeRaw: Long?): String? = when (modeName(modeRaw)) {
-        "A" -> if (code == 0x500D) "快门" else null
-        "S" -> if (code == 0x5007) "光圈" else null
-        "P", "AUTO" -> when (code) {
-            0x500D -> "快门"
-            0x5007 -> "光圈"
-            else -> null
+    fun cellLockedByMode(code: Int, modeRaw: Long?): String? {
+        if (code != 0x500D && code != 0x5007) return null // ISO 等其余格子任何档位都可调
+        if (modeRaw == null) return null
+        return when (modeName(modeRaw)) {
+            "A" -> if (code == 0x500D) "快门" else null
+            "S" -> if (code == 0x5007) "光圈" else null
+            "M" -> null
+            "P", "AUTO" -> if (code == 0x500D) "快门" else "光圈"
+            else -> if (code == 0x500D) "快门" else "光圈" // 场景/特效/U1/U2/未知：机身不给设
         }
-        else -> null
     }
 
     /**
@@ -111,6 +117,29 @@ object NikonTether {
         options.isNotEmpty() -> raw in options
         max > min -> raw in min..max
         else -> raw > 0L
+    }
+
+        /**
+     * 机身这轮报回的描述里，USB 面板四格有几格拿到了「真能显示」的当前值。
+     *
+     * 只判「描述非空」不够严：机身刚醒时 GetPropDesc 会把四项描述都列出来、Current 却全是 0，
+     * 界面就是四道横杠；而面板非空，补读整块描述那条路永远走不到 —— 现场反复出现的
+     * 「参数要切一下页面再切回来才显示」就是这么来的（切页面那一次走了 force 重读才捞到真值）。
+     */
+    private fun usbTrustedCells(desc: Map<Int, com.spektralab.android.data.tether.nikon.NikonUsbTether.PropInfo>): Int =
+        USB_PANEL_CODES.count { code ->
+            val info = desc[code] ?: return@count false
+            when {
+                info.options.isNotEmpty() -> info.current in info.options
+                info.max > info.min -> info.current in info.min..info.max
+                else -> info.current > 0L
+            }
+        }
+
+    /** 界面上那格面板值能不能算出值：和 pollOnce 用的 showsFineAt 同一口径。 */
+    private fun Map<Int, PanelProp>.trustedCells(): Int = USB_PANEL_CODES.count { code ->
+        val prop = this[code] ?: return@count false
+        prop.showsFineAt(prop.current)
     }
 
     /** 图库排序：true=新照片在前。 */
@@ -478,8 +507,13 @@ object NikonTether {
                 client.publishCameraLabel(engine.cameraLabel())
                 client.publishStage("USB 已连接（取景 · 快门 · 参数 · 图库）")
                 note("USB 已连接：${info.model.ifBlank { engine.cameraLabel() }}")
-                // 连上不自动开取景：默认关掉，要看在「取景拍摄」页右下角自己开。
+                                // 连上不自动开取景：默认关掉，要看在「取景拍摄」页右下角自己开。
                 propsLoaded = false
+                // startPolling() 只挂在无线那条 onConnected 回调里，USB 走的是 publishConnected 直接置状态，
+                // 从来没起过轮询：连接尾部这一次 GetPropDesc 只要空手而归（机身还没醒透、或值还是 0），
+                // 之后就没有任何人再补读，四格一路停在「—」，直到用户切页面触发那一次 force 重读才出值。
+                // 这条被反复提了三遍，根子在这里，不在 refreshProps 的门禁上（r74/r76 都改偏了）。
+                startPolling()
                 refreshProps(force = true)
             } catch (t: Throwable) {
                 runCatching { engine.disconnect() }
@@ -509,9 +543,11 @@ object NikonTether {
             client.publishCameraLabel(label)
         }
 
-        override fun onDisconnected(reason: String) {
+                override fun onDisconnected(reason: String) {
             if (!usingUsb) return
             client.publishConnected(false)
+            // 链路断了就别再对着死管子轮询；重连成功后尾部会重新 startPolling()。
+            stopPolling()
             client.publishStage("USB 已断开：$reason")
             note("USB 断开：$reason")
             _connecting.value = false
@@ -787,11 +823,13 @@ object NikonTether {
         if (usb != null) {
             scope.launch {
                 runCatching {
-                    // 机身刚连上时常常先不回属性描述（忙、还没醒透）：空手而归就隔 800 毫秒再问一轮，
-                    // 最多三轮，省得用户看到四格横杠以为 USB 不支持参数。
+                                        // 机身刚连上时常常先不回属性描述（忙、还没醒透），也可能四项描述齐全而 Current 全是 0。
+                    // 两种都算「没出值」：空手而归就隔 800 毫秒再问一轮，最多三轮。
+                    // 判据必须是「出了几格可信值」而不是「desc 空不空」——读到 0 值时 desc 非空，
+                    // 面板是四道横杠却再没人补读，用户看到的就是「参数要切页面才显示」。
                     var desc = usb.readPanel(USB_PANEL_CODES)
                     var round = 1
-                    while (desc.isEmpty() && round < 3 && usingUsb && usb.isConnected()) {
+                    while (usbTrustedCells(desc) < 3 && round < 3 && usingUsb && usb.isConnected()) {
                         delay(800)
                         desc = usb.readPanel(USB_PANEL_CODES)
                         round++
@@ -830,10 +868,11 @@ object NikonTether {
                         " / 快门 " + (desc[0x500D]?.options?.size ?: 0) +
                         " / ISO " + (desc[0x500F]?.options?.size ?: 0) + "）"
                     )
-                        note(if (desc.isEmpty()) "USB：机身没有放行拍摄参数（保留上一次的值）" else "USB：已读取 ${desc.size} 项拍摄参数")
-                        // 一轮都没读到就别把 propsLoaded 钉成 true：上一版正是这里置了 true，之后每次「补读一次描述」都
-                        // 被 if (propsLoaded && !force) 挡回去，四格整场会议都是横线。
-                        if (desc.isEmpty()) propsLoaded = false
+                                                note(if (usbTrustedCells(desc) == 0) "USB：机身没有放行拍摄参数（保留上一次的值）"
+                            else "USB：已读取 ${desc.size} 项拍摄参数，出值 ${usbTrustedCells(desc)} 格（第 $round 轮）")
+                        // 三轮都拿不到可信值就别把 propsLoaded 钉成 true：钉上之后每次「补读一次描述」都
+                        // 被 if (propsLoaded && !force) 挡回去，四格整场会议都是横线，只能靠切页面重读捞。
+                        if (usbTrustedCells(desc) < 3) propsLoaded = false
                 }.onFailure { note("USB 读取拍摄参数失败：${it.message}") }
             }
             return
@@ -880,7 +919,7 @@ object NikonTether {
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (true) {
-                if (connected.value) pollOnce()
+                                if (connected.value || (usingUsb && usbEngine?.isConnected() == true)) pollOnce()
                 delay(pollBackoffMs)
             }
         }
@@ -893,9 +932,11 @@ object NikonTether {
 
     private suspend fun pollOnce() {
         if (_downloading.value || _loadingFiles.value) return
-                val props = _cameraProps.value
-        if (props.isEmpty()) {
-            // 四格空着 = 一次描述都没读成功，光问当前值永远问不出来：USB 侧按节流补读整块描述（含档位表）。
+                        val props = _cameraProps.value
+        if (props.isEmpty() || props.trustedCells() < 3) {
+            // 四格空着或读回的全是 0 = 一次描述都没真读成功，光问当前值永远问不出来：
+            // USB 侧按节流补读整块描述（含档位表）。判据不能只写 isEmpty()——机身忙的时候
+            // 描述齐全、Current 全 0，面板非空却一道值都没有，这条补读路永远进不来。
             if (usingUsb && usbEngine?.isConnected() == true) {
                 emptyPropsPolls++
                 if (emptyPropsPolls % 3 == 0) {

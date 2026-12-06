@@ -2483,3 +2483,63 @@ r74 只解决了「一次都没读到」，没防住「读到了但当前值是 
 仍待用户拍板：要不要把取景页的对焦点入口在 USB 下直接灰掉并写明「本机不支持」，而不是留着点了挨提示。
 
 版本：1024 / 1.4.7，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1024）。真机验收待发落。
+
+## R77（2026-12-06，1.4.8 / 1025）USB 补起参数轮询 / 0x201e 通配 CloseSession(0) / 触摸对焦对齐无线候选 / 非五档只读
+
+真机取证（用户 23:09 截图，设置页联机日志，新在上）：
+
+    USB 触摸对焦失败：自愈没有成功
+    USB 触摸对焦已停用：这台机身不认，点对焦请半按快门或在机身上选对焦点
+    USB 触摸对焦：4 种写法机身都不认（最后一次 0xffffffff）
+    USB 触摸对焦 第2种 0x9206 像素 204, 277 -> 0xffffffff
+    USB 断开：USB 链路异常：0x201e（SessionAlreadyOpen）
+    自愈失败：0x201e（SessionAlreadyOpen）
+    USB 清完残留会话仍然开不起来：PtpResponseException PTP operation 0x1002 failed with SessionAlreadyOpen (0x201E).
+    USB 机身回 0x201e 却没带会话号，退回只关我们自己那个旧号
+    USB 开会话机身回 0x201e：机身挂着残留会话，先按探针读到的号关掉再重开
+    USB 链路里有错位的包，正在重开会话自愈…
+    USB 触摸对焦 第1种 0x9205 像素 204, 277 -> 0xa00b
+    管线里有多出来的包，下一条命令会先自愈重开会话
+
+拉黑生效了（第二次点不再发包），但这一轮**已经发出去的那一发仍然把链路搞死**，而且日志把 r74/r75 的核心假设直接否证。
+
+### 1. 首连参数不出值：USB 全程没有轮询（前三版都改偏了）
+`startPolling()` 的唯一调用点在 `listener.onConnected()` —— 那是**无线** `NikonPtpClient` 的回调。USB 连接尾部是 `client.publishConnected(true)` 直接置 StateFlow，不经过这条回调，所以 USB 联机下 `pollJob` 从未启动：
+- 尾部那次 `refreshProps(force = true)` 空手而归（或读回 Current 全 0）之后，`_cameraProps` 停在「四格都有、值都是空」；
+- `pollOnce()` 里那条「面板空着就按节流补读整块描述」的保险根本没人执行；
+- 只有切页面时 `LaunchedEffect(currentTab, connected)` 的 force 重读会捞回来 —— 与用户描述逐字吻合。
+
+改法（四处）：
+1. USB 连接尾部加 `startPolling()`；`usbEvents.onDisconnected()` 里 `stopPolling()`，别对死管子空转。
+2. 轮询循环条件补认 USB：`if (connected.value || (usingUsb && usbEngine?.isConnected() == true)) pollOnce()`（`connected` 依旧是无线侧状态，USB 不能靠它）。
+3. 「面板空不空」换成「出了几格可信值」：新增 `usbTrustedCells(desc: Map<Int, PropInfo>)` 与 `Map<Int, PanelProp>.trustedCells()`，判据与 `showsFineAt` 同源（枚举位落在机身公布的档位表 / 有范围落在范围内 / 否则非零）。首读阶梯与 pollOnce 的节流补读都改成 `< 3` 才停手。
+4. `propsLoaded` 只有在 `usbTrustedCells(desc) >= 3` 时才钉成 true，否则 `if (propsLoaded && !force) return` 会把后面所有补读挡死（r73 就栽过一次）。日志加「出值 M 格（第 X 轮）」，下次一眼能分清「机身没报」还是「没去读」。
+
+### 2. 0x201e：读号那条路在 Z50 上不成立，改通配 CloseSession(0)
+现场三行连起来是：探针回 0x201e **却没带会话号** → 回退只关我们自己那个旧号 → `0x1002` 仍然 `SessionAlreadyOpen`。`PtpResponseException(operationCode, responseCode)` 本来就不带响应参数，`PtpCodec.responseParameters()` 只在正常响应上有意义，而 Z50 在这种拒绝里一个参数都不填。
+新逻辑（`openOnce` 的 catch + `clearBodySessions`）：
+- 只在真撞到 0x201e 后才动，干净链路零额外包（这条 r75 的结论保留）；
+- `CloseSession(0)` —— PTP 规范里参数 0 关的就是**当前会话**，不需要知道号；再补关本轮正式号与 `lastSessionId`；
+- 每发 `withTimeoutOrNull(1_500)`，**第一发没等到回包本轮就收手**，不再逐发等满 10 秒传输超时（r74 首连挂死几十秒的教训）；
+- 清一轮重试一轮 `initialize`，最多三轮；第二轮前 `link.close()` + `AndroidUsbPtpTransport.open` 重建整条 transport（`candidate` 因此从 `val` 改 `var`）；
+- 仍然开不起来才抛，日志明确「清完残留会话仍然开不起来」。
+删除 `clearStaleSessionByProbe` / `sweepStaleSessions`（探针号 0x7FFF_FFFE 那套已无意义）。
+
+### 3. 触摸对焦：对齐无线候选，残留包绝不留给下一条命令
+无线侧 `NikonPtpClient.focusAt`（已现场验证可用）的口径：取景未开直接返回 -2 不发包；候选 `0x9205 像素 / 0x9205 千分比 / 0x9206 像素 / 0x9206 千分比 / 0x9205 翻转Y`；命中 0x2001 才停，其余一律继续；成功后补 0x90C1 AF 驱动（参数 空 / 0 / -1，回 0x2001/0x2005/0x200f 都算收工）。同一家文件里 `0x9202` 的收尾甚至把 `0xa00b` 当可接受码 —— 说明 0xa00b 在尼康侧不是「链路故障」，只是「这次不认」。
+USB 侧两处改动：
+- 候选顺序与判定照无线那份补齐（加 `0x9205 翻转Y`），命中即停；
+- 每发被拒后**当场** `withTimeoutOrNull(2_500) { transport?.drainUntilResponse(6) }`：收干净就把 `poisoned` 复位并写「链路继续用」；收不干净就 `break`，剩下的写法不再试 —— 因为下一条命令会走 `selfHeal()` 重开会话，而重开会话正是撞 0x201e 的那一步（本次掉线的完整链条）。
+- 保险照旧：候选全不认即 `touchAfBanned=true`，重启 App 才重新探测。取景未开仍本地短路，一个字节不发。
+
+### 4. 档位锁格：非五档一律只读，只留 ISO
+`cellLockedByMode(code, modeRaw)` 重写：`code` 不是 0x500D/0x5007（即 ISO 等）永远可写；`modeRaw == null` 先不锁；A 锁快门、S 锁光圈、M 两格都放、P/AUTO 两格都锁，**其余档名（含 U1/U2、场景、特效、未知码）两格都锁**。UI 侧 `CameraLinkScreen` 的 `lockedByMode != null` 与数据层 `writeProp` 的拦截各走一次，口径同源。
+
+### 5. 现场遗留
+- 取景页 USB 下的「点对焦」入口是否直接灰掉并写明本机不支持，仍未拍板（现在点了会走候选，最坏一次后拉黑）。
+- ⑧ 照片图库同名重复条目未动。
+- 1.4.1~1.4.8 未推送、未建 Release，仍未拍板。
+
+版本：1025 / 1.4.8，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1025），启动无崩溃（crash 缓冲里那条 21:25 是通讯录 app）。`adb logcat -d -s SpekLabTether:*` 依旧为空，取证仍以用户截图为准。
+
+
