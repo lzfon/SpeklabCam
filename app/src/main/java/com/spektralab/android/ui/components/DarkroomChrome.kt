@@ -76,7 +76,7 @@ internal fun DarkroomTopBar(
             when {
                 exportView -> TextButton(onClick = onHelp, enabled = enabled, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("帮助", fontSize = 11.sp) }
                 // 冲印 / 调色：右上角齿轮点开与首页同一层级的菜单
-                // ——中断的任务 / 设置 / 关于 / 参数说明（参数说明从设置抽屉里提到这一层）。
+                // ——中断的任务 / 参数说明 / 设置 / 关于（参数说明从设置抽屉里提到这一层）。
                 parameterView -> Box {
                     IconButton(onClick = { gearMenuOpen = true }, enabled = enabled,
                         modifier = Modifier.size(buttonSize).semantics { contentDescription = "菜单" }) {
@@ -86,12 +86,12 @@ internal fun DarkroomTopBar(
                     DropdownMenu(expanded = gearMenuOpen, onDismissRequest = { gearMenuOpen = false }) {
                         if (onOpenTasks != null) DropdownMenuItem(text = { Text("中断的任务") },
                             onClick = { gearMenuOpen = false; onOpenTasks() })
+                        DropdownMenuItem(text = { Text("参数说明") },
+                            onClick = { gearMenuOpen = false; onHelp() })
                         if (onOpenSettings != null) DropdownMenuItem(text = { Text("设置") },
                             onClick = { gearMenuOpen = false; onOpenSettings() })
                         if (onOpenAbout != null) DropdownMenuItem(text = { Text("关于") },
                             onClick = { gearMenuOpen = false; onOpenAbout() })
-                        DropdownMenuItem(text = { Text("参数说明") },
-                            onClick = { gearMenuOpen = false; onHelp() })
                     }
                 }
                 // 撤销 / 重做 / 前后对比已整体移除（撤销重做在参数行控制条里，前后对比在预览右上角）。

@@ -73,7 +73,7 @@ internal fun MeteringContent(vm: EditorViewModel) {
         hint = "左滑减曝（成片更暗） · 右滑加曝（成片更亮）") {
         vm.params.exposureEv = it; vm.scheduleRender()
     }
-    OptionsDropdown("测光方法", listOf("balanced", "center", "protect_highlights", "protect_shadows"), vm.params.autoExposureMethod, Modifier.fillMaxWidth(), optionLabel = ::editorOptionLabel) {
+    OptionsDropdown("测光方法", listOf("balanced", "protect_highlights", "protect_shadows"), vm.params.autoExposureMethod, Modifier.fillMaxWidth(), optionLabel = ::editorOptionLabel) {
         vm.params.autoExposureMethod = it; vm.scheduleRender()
     }
     ToggleRow("自动测光", vm.params.autoExposure) { vm.params.autoExposure = it; vm.scheduleRender() }

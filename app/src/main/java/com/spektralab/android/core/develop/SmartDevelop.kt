@@ -27,8 +27,10 @@ internal data class SmartPhotoAnalysis(
     val neutralBalance: Float, val detail: Float,
 ) {
     val span get() = high - low
-    val lowLight get() = median < .24f && darkFraction > .3f
-    val highContrast get() = span > .75f || clippedHighlights > .04f
+    // 护阴影：整体明显偏暗且暗部成规模，才提暗部；避免把带灯光的夜景提得高光溢出。
+    val lowLight get() = median < .28f && darkFraction > .25f
+    // 保高光：高反差且近白成片溢出才整体压高光；另设大片过曝旁路（>12%），低反差大亮场也不漏。
+    val highContrast get() = (span > .88f && clippedHighlights > .07f) || clippedHighlights > .12f
     val muted get() = saturation < .17f
     fun summary(): String = buildList {
         add(when { lowLight -> "暗部较多"; median > .68f -> "画面明亮"; else -> "明暗均衡" })

@@ -164,6 +164,7 @@ internal fun HomeScreen(
     val preview = vm.rendered ?: vm.sourceBitmap
     val busy = vm.busy || vm.isExporting || vm.isBatchExporting
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -172,7 +173,7 @@ internal fun HomeScreen(
                     Text("SpeklabCam", Modifier.align(Alignment.CenterStart).padding(start = 12.dp),
                         fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary)
-                    // 齿轮菜单与编辑页齿轮同一层级：中断的任务 / 设置 / 关于 / 参数说明。
+                    // 齿轮菜单与编辑页齿轮同一层级：中断的任务 / 参数说明 / 设置 / 关于。
                     Box(Modifier.align(Alignment.CenterEnd)) {
                       Row(verticalAlignment = Alignment.CenterVertically) {
                         // 相机配链接口：左边一个链环图标，点开是品牌列表（目前只有尼康可用）。
@@ -215,12 +216,12 @@ internal fun HomeScreen(
                         DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
                             DropdownMenuItem(text = { Text("中断的任务") },
                                 onClick = { moreExpanded = false; onOpenTasks() })
+                            DropdownMenuItem(text = { Text("参数说明") },
+                                onClick = { moreExpanded = false; helpVisible = true })
                             DropdownMenuItem(text = { Text("设置") },
                                 onClick = { moreExpanded = false; onOpenSettings() })
                             DropdownMenuItem(text = { Text("关于") },
                                 onClick = { moreExpanded = false; onOpenAbout() })
-                            DropdownMenuItem(text = { Text("参数说明") },
-                                onClick = { moreExpanded = false; helpVisible = true })
                         }
                     }
                 }
@@ -289,15 +290,18 @@ internal fun HomeScreen(
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
             )
-            if (helpVisible) {
-                ParamHelpScreen(onBack = { helpVisible = false },
-                    modifier = Modifier.fillMaxSize().zIndex(5f))
-            }
         }
 
         if (smartVisible) SmartDevelopSheet(vm, onDismiss = { smartVisible = false },
             onOpenRecipes = { smartVisible = false; recipesVisible = true })
         if (recipesVisible) EditToolsSheet(vm, presets = true, onDismiss = { recipesVisible = false })
+    }
+
+    // 参数说明是整块独立覆盖层：挂在 Scaffold 之外，盖住首页顶栏与底栏，口径与编辑页一致。
+    if (helpVisible) {
+        ParamHelpScreen(onBack = { helpVisible = false },
+            modifier = Modifier.fillMaxSize().zIndex(5f))
+    }
     }
 }
 

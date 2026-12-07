@@ -322,12 +322,7 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 onOpenEditor = { route = AppRoute.Editor },
             )
             AppRoute.ExportTasks -> ExportTasksScreen(vm, onBack = { route = AppRoute.Home }, modifier = Modifier.fillMaxSize())
-            AppRoute.Settings -> SettingsScreen(settingsController, onBack = { route = AppRoute.Home },
-                workspace = com.spektralab.android.data.diagnostics.DiagnosticReport.Workspace(
-                    photos = vm.photos.size, hasPhoto = vm.hasPhoto, raw = vm.currentIsRaw,
-                    previewWidth = vm.lastResult?.width ?: 0, previewHeight = vm.lastResult?.height ?: 0,
-                    exporting = vm.isExporting || vm.isBatchExporting,
-                ))
+            AppRoute.Settings -> SettingsScreen(settingsController, onBack = { route = AppRoute.Home })
             AppRoute.About -> AboutScreen(onBack = { route = AppRoute.Home }, modifier = Modifier.fillMaxSize())
           }
         }

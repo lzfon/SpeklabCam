@@ -32,11 +32,18 @@ internal data class ViewingPhoto(
     val sourceWidth: Int = 0,
     val sourceHeight: Int = 0,
     val sourceFormat: String = "",
+    val dateTaken: String = "",
+    val focalLength: String = "",
+    val aperture: String = "",
+    val exposure: String = "",
+    val iso: String = "",
+    val cameraModel: String = "",
     val appearance: com.spektralab.android.core.model.TableAppearance? = null,
 )
 
-private data class ViewingMetadata(val name: String, val caption: String,
-    val width: Int, val height: Int, val format: String)
+private data class ViewingMetadata(val name: String, val width: Int, val height: Int, val format: String,
+    val dateTaken: String, val focalLength: String, val aperture: String, val exposure: String,
+    val iso: String, val cameraModel: String)
 
 /** One contact sheet, shared by session photos and independent imports. */
 @Composable
@@ -74,7 +81,6 @@ internal fun GalleryScreen(
             thumbnail = thumb ?: current ?: vm.galleryPreviews[uri],
             detail = current ?: developed ?: thumb?.takeIf { effect } ?: vm.galleryPreviews[uri] ?: independent[key] ?: thumb,
             name = metadata[key]?.name ?: uri.lastPathSegment?.substringAfterLast('/') ?: "照片",
-            caption = metadata[key]?.caption.orEmpty(),
             error = vm.galleryPreviewErrors[uri],
             // A decoded original must never replace an already-developed edit.
             wallDetail = current ?: developed ?: thumb?.takeIf { effect } ?: vm.galleryPreviews[uri],
@@ -82,6 +88,12 @@ internal fun GalleryScreen(
             sourceWidth = metadata[key]?.width ?: 0,
             sourceHeight = metadata[key]?.height ?: 0,
             sourceFormat = metadata[key]?.format.orEmpty(),
+            dateTaken = metadata[key]?.dateTaken.orEmpty(),
+            focalLength = metadata[key]?.focalLength.orEmpty(),
+            aperture = metadata[key]?.aperture.orEmpty(),
+            exposure = metadata[key]?.exposure.orEmpty(),
+            iso = metadata[key]?.iso.orEmpty(),
+            cameraModel = metadata[key]?.cameraModel.orEmpty(),
             appearance = if (developed != null || effect || uri == vm.currentUri && vm.rendered != null)
                 com.spektralab.android.core.model.TableAppearance.EDITED else com.spektralab.android.core.model.TableAppearance.ORIGINAL,
         )
@@ -147,13 +159,8 @@ internal fun GalleryScreen(
         backDescription=backDescription,
         onPhotoActions = { ui.placement = it },
         onVisibleItems = { if (project != null) projects.visibleItems(it) },
-        projectControls = { lightOn ->
-            TableProjectToolbar(projects, if (project == null) draft else projects.canvas, ui, lightOn,
-                !vm.busy && !vm.isExporting && !vm.isBatchExporting && shown.isNotEmpty(), onExport = ::openOutput) {
-                vm.prepareVersionBoundary()
-                if (project == null) ui.naming = true else projects.saveCurrent(shown)
-            }
-        },
+        onProjects = { projects.showProjects() },
+        onExport = ::openOutput,
     ) }
     TableProjectPanels(projects, ui, photos, draft, !vm.busy && !vm.isExporting && !vm.isBatchExporting, vm::prepareVersionBoundary)
     TableOutputSheet(vm)
@@ -176,22 +183,22 @@ private fun readViewingMetadata(context: Context, uri: Uri): ViewingMetadata {
     val height = (if (rotated) bounds.outWidth else bounds.outHeight).coerceAtLeast(0)
     val format = name.substringAfterLast('.', "").uppercase(Locale.ROOT).takeIf { it.isNotBlank() }
         ?: bounds.outMimeType?.substringAfter('/')?.uppercase(Locale.ROOT).orEmpty()
-    val details = buildList {
-        if (format.isNotBlank()) add(format)
-        if (width > 0 && height > 0) add("$width × $height")
-        exif?.getAttribute(ExifInterface.TAG_MODEL)?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
-        exif?.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0)?.takeIf { it > 0 && it.isFinite() }
-            ?.let { add(String.format(Locale.ROOT, "%.0f mm", it)) }
-        exif?.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0)?.takeIf { it > 0 && it.isFinite() }
-            ?.let { add(String.format(Locale.ROOT, "f/%.1f", it)) }
-        exif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)?.takeIf { it > 0 }
-            ?.let { add("ISO $it") }
-        (exif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-            ?: exif?.getAttribute(ExifInterface.TAG_DATETIME))?.let { raw ->
-            runCatching {
-                SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.ROOT).apply { isLenient = false }.parse(raw)
-            }.getOrNull()?.let { add(SimpleDateFormat("yyyy.MM.dd", Locale.getDefault()).format(it)) }
-        }
-    }
-    return ViewingMetadata(name, details.joinToString(" · "), width, height, format)
+    val model = exif?.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
+    val focal = exif?.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0)
+        ?.takeIf { it > 0 && it.isFinite() }?.let { String.format(Locale.ROOT, "%.0f mm", it) }.orEmpty()
+    val aperture = exif?.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0)
+        ?.takeIf { it > 0 && it.isFinite() }?.let { String.format(Locale.ROOT, "f/%.1f", it) }.orEmpty()
+    val exposure = exif?.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0)
+        ?.takeIf { it > 0 && it.isFinite() }?.let { sec ->
+            if (sec < 1.0) "1/" + Math.round(1.0 / sec) + " s" else String.format(Locale.ROOT, "%.1f s", sec)
+        }.orEmpty()
+    val iso = exif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)
+        ?.takeIf { it > 0 }?.let { "ISO $it" }.orEmpty()
+    val dateTaken = (exif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+        ?: exif?.getAttribute(ExifInterface.TAG_DATETIME))?.let { raw ->
+        runCatching {
+            SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.ROOT).apply { isLenient = false }.parse(raw)
+        }.getOrNull()?.let { SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.getDefault()).format(it) }
+    }.orEmpty()
+    return ViewingMetadata(name, width, height, format, dateTaken, focal, aperture, exposure, iso, model)
 }

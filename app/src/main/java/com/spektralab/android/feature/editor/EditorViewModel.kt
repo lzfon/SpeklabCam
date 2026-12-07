@@ -2911,6 +2911,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (currentIndex < photos.lastIndex) selectPhoto(currentIndex + 1)
     }
 
+    fun prevPhoto() {
+        if (currentIndex > 0) selectPhoto(currentIndex - 1)
+    }
+
     fun removeCurrentPhoto() {
         if (isExporting || isBatchExporting || isApplyingEdits || currentIndex !in photos.indices) return
         saveCurrentSidecar()

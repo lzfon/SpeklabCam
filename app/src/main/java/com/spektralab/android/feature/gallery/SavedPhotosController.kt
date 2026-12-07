@@ -89,6 +89,15 @@ internal class SavedPhotosController(
     fun refresh() = fetch(false)
     fun more() { if (hasMore && !loading) fetch(true) }
 
+    /** 下拉刷新：退出多选，回到全部照片 + 默认排序 + 无星级 / 色标 / 相册筛选，再重拉条目与效果图。 */
+    fun swipeRefresh() {
+        selection.clear()
+        filter = PhotoLibraryFilter()
+        com.spektralab.android.ui.components.UiPrefs.updateLibrarySortId(
+            com.spektralab.android.ui.components.UiPrefs.SORT_IMPORT)
+        fetch(false)
+    }
+
     /** 排列方式（默认 / 日期正序 / 日期倒序）：只改顺序不改筛选，选择结果与滚动位置一并保住。 */
     fun applySort(sort: com.spektralab.android.core.model.PhotoSortOrder) {
         if (filter.sort == sort) return
