@@ -3,6 +3,7 @@ package com.spektralab.android.data.tether
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.content.ContentUris
 import android.os.Build
 import android.provider.MediaStore
 
@@ -42,6 +43,11 @@ object CameraImportStore {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val resolver = context.contentResolver
         val isRaw = isRawName(name)
+        // 同一机身文件被二次取回（自动回传后又在相机图库手动取回、或事件重复派发）时，先按 文件名+大小
+        // 查已有条目：命中就复用它的 uri，不再 insert 第二份物理文件——否则库按 uri 去重，第二份必然再出一行。
+        findExisting(context, name, bytes.size.toLong())?.let {
+            return Item(name, it, bytes.size.toLong(), isRaw)
+        }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, if (isRaw) "image/x-nikon-nef" else "image/jpeg")
@@ -63,8 +69,22 @@ object CameraImportStore {
         }
     }
 
+    private fun findExisting(context: Context, name: String, size: Long): Uri? {
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        runCatching {
+            context.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.SIZE}=?",
+                arrayOf(name, size.toString()),
+                null,
+            )?.use { c -> if (c.moveToFirst()) return ContentUris.withAppendedId(collection, c.getLong(0)) }
+        }
+        return null
+    }
+
     private fun isRawName(name: String): Boolean =
-        name.substringAfterLast('.', "").lowercase() in setOf("nef", "nrw")
+        name.substringAfterLast('.', "").lowercase() in setOf("nef", "nrw", "dng")
 
     private fun sanitize(name: String, bytes: ByteArray): String {
         var cleaned = name.trim()

@@ -796,9 +796,10 @@ object NikonTether {
         }
     }
 
-    private fun applyDescs(desc: Map<Short, NikonPtpClient.PropDesc>) {
+        private fun applyDescs(desc: Map<Short, NikonPtpClient.PropDesc>) {
+        val before = _cameraProps.value
         _cameraProps.value = desc.mapKeys { (code, _) -> code.toInt() }.mapValues { (code, d) ->
-            PanelProp(
+            val fresh = PanelProp(
                 code = code,
                 writable = d.writable,
                 dataType = d.dataType,
@@ -808,6 +809,8 @@ object NikonTether {
                 max = d.rangeMax,
                 step = d.rangeStep,
             )
+            val old = before[code]
+            if (old == null || fresh.showsFineAt(fresh.current) || !old.showsFineAt(old.current)) fresh else old
         }
     }
 
@@ -817,7 +820,11 @@ object NikonTether {
         // 刚连上那一次读不到参数、切个页面回来才有的原因就在这句：connected 是无线侧的 StateFlow，
         // publishConnected(true) 要等主线程派发才见得到值，而 USB 连接尾部紧接着就调了本函数。
         // USB 引擎自己说连着，就该让它读。
-        if (!connected.value && !(usingUsb && usbEngine?.isConnected() == true)) return
+                // USB 会话中只认 USB 引擎：引擎还没就绪（connect 竞态窗口）就等下一轮，绝不回退无线 client——
+        // 无线 socket 此刻不代表机身，读出的空/坏描述会把已经显示好的面板整块刷空（闪一下又横杠）。
+        if (usingUsb) {
+            if (usbEngine?.isConnected() != true) return
+        } else if (!connected.value) return
         if (propsLoaded && !force) return
         propsLoaded = true
         val usb = if (usingUsb) usbEngine else null
@@ -881,8 +888,9 @@ object NikonTether {
                         if (usbTrustedCells(desc) < 3) propsLoaded = false
                 }.onFailure { note("USB 读取拍摄参数失败：${it.message}") }
             }
-            return
+                        return
         }
+        if (usingUsb) return
         scope.launch {
             runCatching {
                 val desc = client.readPanelProps()

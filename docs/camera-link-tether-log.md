@@ -2577,3 +2577,29 @@ USB 侧两处改动：
 - 1.4.1~1.4.9 未推送、未建 Release，仍未拍板。
 
 版本：1026 / 1.4.9，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1026）。下一步需复现抓 `adb logcat -d -s SpekLabTether:*`，重点看对焦命令收发容器的 type/code/txid/长度与参数回空每轮 desc 的 current/options。
+
+## R79（2026-12-07，1.4.10 / 1027）参数竞态回退无线分支堵死 / 相机回传落盘按名+大小去重
+
+### 0. 现场反馈
+- 图二（联机日志，新在上）：`USB 已读取 4 项，出值 4 格`、`光圈450/快门2500/ISO200/模式3，档位齐全` 出现在两条 USB 好值之间，夹着一组无线分支坏描述：`参数 raw 快门/光圈/ISO/模式=-1`、`快门/ISO 域 type=0xffffffff 可写=false 档位数=0`、`相机没有放行任何拍摄参数（无线 profile 限制）`；最旧 `USB 已连接：Z50`、`已记录机身基线 146 个对象`。用户描述：停在连拍导出页，几秒后参数才刷新出来。
+- 图一（照片图库）：两张同名 `IMG20261206115214.d…` 缩略图相同，是同一张导入两次；`22282.jpg` 等手机拍的 JPG 不重复。
+
+### 1. 参数闪空根因（代码层确证）
+- `refreshProps(force)` 入口：`usb = if (usingUsb) usbEngine else null`，`usb != null` 走 USB 分支并 `return`，否则落无线分支 `client.readPanelProps()` → `applyDescs(desc)` 整块 `_cameraProps.value = ...`。
+- USB `openUsb` 里 `usingUsb=true` 在协程外 483 行先置，`usbEngine=engine` 在 `engine.connect()` 成功后 503 行才赋；483→503 之间若有一次 refreshProps（UI 切页面/轮询），`usbEngine` 还是 null，`usb` 判空 → 落无线分支。无线 socket 未连机身，返回空/坏描述，`applyDescs` 整块覆盖 USB 好面板。
+- 旧门禁 `!connected.value && !(usingUsb && usbEngine?.isConnected())` 在 `usbEngine==null` 时后半段为 false，挡不住落无线。
+- 修复：① 门禁按链路分开——`usingUsb` 时 `usbEngine?.isConnected() != true` 直接 return；否则才看 `connected.value`。② 无线分支前 `if (usingUsb) return` 双保险。③ `applyDescs` 单格合并：`old==null || fresh.showsFineAt(fresh.current) || !old.showsFineAt(old.current)` 才换新，否则保留旧格整格。
+
+### 2. 图库重复根因（代码层确证）
+- 去重全链：`persist` → `CameraImportStore.save` → MediaStore `insert`（每次新条目、新 uri）→ `enqueueImport(uri)` → `EditStore.saveIfAbsent` → `repository.save(uri,...)` → `read(uri)` 按 `key(uri)=fingerprint("uri-v1:"+uri字符串)` 查 `assets.source_key`，查不到即 `insert` 新行。
+- 库里没有按文件名/大小/内容哈希的第二道去重；`assets.name` 存了导入时 DISPLAY_NAME 但没参与判重。同一文件二次取回拿到不同 MediaStore uri → key 不同 → 第二行。
+- USB 上游 `seenHandles` 按 object handle 去重，只挡同一会话内重复事件；跨会话、手动从相机图库再次取回同一文件挡不住。
+- 修复（层1 落盘）：`insertIntoMediaStore` 写入前 `findExisting` 按 `DISPLAY_NAME=? AND SIZE=?` 查 `Images.Media`，命中 `ContentUris.withAppendedId` 复用已有 uri 返回 `Item`，不再 insert；`isRawName` 补 dng。复用同一 uri 后入库判重自然成立。
+
+### 3. 边界与遗留
+- 存量已成对的重复图库行不自动清理，需用户手动移除。
+- 判重口径为「文件名+大小」；若出现同名不同内容被复用，再上内容 SHA-256。
+- #49 仍含：选择器导入同文件换 uri 也可能新行（本轮只覆盖相机回传落盘路径）。
+- 1.4.1~1.4.10 未推送、未建 Release，仍未拍板。
+
+版本：1027 / 1.4.10，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1027）。
