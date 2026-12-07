@@ -406,6 +406,7 @@ class NikonUsbTether(context: Context, private val events: Events) {
         call("读取拍摄参数") { s ->
             val out = LinkedHashMap<Int, PropInfo>()
             for (code in codes) {
+                                delay(40)
                 val desc = runCatching { s.devicePropertyDescriptor(code) }.getOrNull()
                 if (desc != null) {
                     out[code] = desc.toPropInfo()
@@ -607,7 +608,7 @@ class NikonUsbTether(context: Context, private val events: Events) {
         /**
      * 屏幕点对焦。上一版只发一种写法（0x9206 + 千分比），Z50 直接回 0x2006（参数不支持），
      * 而这条命令插在帧流中间又把管线搞错位，于是「点一下对焦 = 整条 USB 断线」。
-     * 现在照无线侧那套已验证的口径来：取景先让路（跟快门一样），候选写法依次试；
+     * 现在照无线侧那套已验证的口径来：取景中直接发命令（对焦不像快门需要让路），候选写法依次试；
      * 机身明确回「这个码 / 这组参数我不认」（0x2002/0x2005/0x2006）只算这一种写法不对，换下一种，
      * 绝不升级成链路故障。
      */
@@ -631,16 +632,9 @@ class NikonUsbTether(context: Context, private val events: Events) {
             add(Triple(OP_TOUCH_AF, permille, "0x9206 千分比"))
             if (flippedY != null) add(Triple(OP_MOVE_AF_AREA, flippedY, "0x9205 翻转Y"))
         }
-        if (!liveWanted && !liveStreaming)
+                if (!liveWanted && !liveStreaming)
             return CommandOutcome(false, NO_RESPONSE, "取景没开着：机身只在取景中认这条命令")
-        val resume = liveWanted
-        if (resume) {
-            liveWanted = false
-            var waited = 0
-            while (liveStreaming && waited < 40) { delay(100); waited++ }
-        }
         var last = CommandOutcome(false, NO_RESPONSE, "没有可发的写法")
-        try {
             for ((index, trial) in attempts.withIndex()) {
                 val outcome = command("USB 触摸对焦 第${index + 1}种", trial.first, trial.second)
                 last = outcome
@@ -668,11 +662,16 @@ class NikonUsbTether(context: Context, private val events: Events) {
                     poisoned = false
                     events.onLog("USB 触摸对焦：已收掉管线上多出来的包，链路继续用")
                 }
+                                // bulk read/write -1、endpoint 停摆、设备已脱离都是传输层坏了：再发下一条只会
+                // 撞自愈重开会话、把整条链路判死，当场收手停在「这种写法不对」这一层。
+                if (outcome.detail.contains("bulk", true) ||
+                    outcome.detail.contains("endpoint", true) ||
+                    outcome.detail.contains("attached", true)) {
+                    events.onLog("USB 触摸对焦：传输层已坏（${outcome.detail}），剩下的写法不再发")
+                    break
+                }
                 if (outcome.responseCode == NO_RESPONSE) break
             }
-        } finally {
-            if (resume) liveWanted = true
-        }
         if (!last.ok) {
             events.onLog("USB 触摸对焦：${attempts.size} 种写法机身都不认（最后一次 0x" +
                 Integer.toHexString(last.responseCode) + "）")

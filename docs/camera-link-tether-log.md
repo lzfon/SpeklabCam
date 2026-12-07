@@ -2542,4 +2542,38 @@ USB 侧两处改动：
 
 版本：1025 / 1.4.8，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1025），启动无崩溃（crash 缓冲里那条 21:25 是通讯录 app）。`adb logcat -d -s SpekLabTether:*` 依旧为空，取证仍以用户截图为准。
 
+## R78（2026-12-07，1.4.9 / 1026）参数回空整格保留 + 对焦对齐无线 / 全面排查两条遗留问题
 
+### 0. 现场事实（用户两张截图）
+- 图一（设置页联机日志，新在上）：`USB 断开：no longer attached` → `自愈失败：no longer attached` → `正在重开会话自愈…` → `管线里有多出来的包` → `触摸对焦失败：bulk read endpoint 0x81 result -1` → `触摸对焦已停用` → `5 种写法机身都不认（最后一次 0xffffffff）` → `检查机身新照片 失败：bulk write endpoint 0x2 result -1` → `管线没收干净，剩下的写法不再试` → `第2种 0x9205 千分比 633,429 -> 0xffffffff` → 最旧 `第2种 失败：bulk read 0x81 -1`。
+- 图二：右上角「在线」，状态卡片 `Nikon Corporation Z 50 · USB 已连接（取景·快门·参数·图库）`，残留一行无线阶段文案 `正在连接 192.168.1.1`，四格（曝光模式/光圈/快门/感光度）全 `—`，本次拍摄 0 张、已回传 0。
+
+### 1. 静态排查结论（代码层已确证）
+- **传输层**：`AndroidUsbPtpTransport` 用 16KB `PtpBufferedInput` 缓冲；`bulkTransfer` 返回 `<=0` 抛 `usbTransferFailure`。`result -1` 是 Android USB 控制器级 I/O 错（端点停摆/设备掉线/接口被占），`0` 才是超时；`no longer attached` 来自重开 transport 时 `findRequestedDevice` 按 deviceName 在 deviceList 找不到设备（系统重枚举/掉线/接口被抢）。
+- **会话串行**：`PtpSession` 内部 `mutex` 串行所有命令（`transaction/executeOperation/executeDataInOperation` 都持锁）；`executeLocked/receiveResponseLocked` 跳过 EVENT(4) 容器，但校验事务号，不匹配抛 `transaction mismatch`。容器头：length u32@0 / type u16@4 / code u16@6 / txid u32@8。
+- **`0xffffffff` 回码**：只可能来自 `PtpResponseException.responseCode=0xFFFFFFFF`；全 F 强烈提示**解包错位**（DATA 残留/填充字节被当 RESPONSE code 解），不是机身 PTP 错误码。
+- **无线对照**：`NikonPtpClient` 命令 socket 与事件 socket **分离**（事件走独立流，命令通道不混事件包）；`operation()` 用 mutex 把取景帧与控制命令一起串行；`focusAt` **不停取景**直接发命令；候选 0x9205 像素→千分比→0x9206 像素→千分比→0x9205 翻转Y，命中 0x2001 即停再补 0x90C1；非 0x2001/0x2005 也继续下一种。无线读 desc 每项 delay(80)、读值每项 delay(12)。
+- **USB 并发协程**：liveLoop 跑 0x9203 取帧、photoWatch 每 2-3s 发 0x1007、pollJob 每 2.5s 发 0x1015、用户快门/对焦/读卡。`heavyOp` 只是让路标志不是互斥锁，真正串行靠 session mutex。
+- **面板回空链路**：`paramDisplay` 快门/光圈 raw<=0 显 `—`、ISO 0xFFFFFFFF 显 AUTO、模式码认不出显 `—`；四格全横杠 = 四格 current 都 ≤0 或模式码认不出，格本身保留不丢。`refreshProps` USB 分支旧口径：fresh 某格不可信且旧格可信时只保 `old.current`，options/min/max/writable 仍被 fresh 空域覆盖。`pollOnce` 面板 `trustedCells()<3` 走节流 force 重读描述（每 3 轮一次），否则读 0x1015 当前值，值 `!showsFineAt` 则保留旧值不刷空。
+- **描述解析**：USB 走严格 `PtpPropertyCodec.decodeDescriptor`（非法 getSet/不支持 formFlag 直接抛）；无线另有 `lenientDesc` 宽松兜底，USB 侧未接这套。
+
+### 2. 本轮落地改动（1026/1.4.9）
+1. 合并口径：旧格整格保留（档位表/可写位/类型），不只留 current（`NikonTether.refreshProps`）。
+2. 首连阶梯三轮累积最可信一轮（`best`/`bestScore`），间隔 500ms。
+3. `readPanel` 每码前 `delay(40)`。
+4. USB 连上清 `_transfer` 无线残留文案。
+5. `touchFocus` 去掉先停取景让路段（快门仍让路）；去掉 finally 恢复取景（对应 `resume` 变量一并删）。
+6. 候选结果 detail 含 `bulk/endpoint/attached` 即 `break`，不再继续剩余候选。
+
+### 3. 待取证假设（均未验证，不当结论）
+1. 停取景动作与 0x9202 收尾、残留 0x9203 帧竞争管线，0x9205 命令吃进残留 DATA → 错位；16KB 缓冲下 drain 无法重新对齐。
+2. 0x9205/0x9206 参数编码/语义与 Z50 USB 固件期望不符，机身拒绝后 bulk 端点进入错误态；自愈重开会话撞 0x201e，设备被系统重枚举 → no longer attached。
+3. 参数回空：半截 desc 把 options 清空后旧 current 落进空表；或 `refreshProps` 的 `scope.launch` 与 pollOnce 协程并发写 `_cameraProps` 互相覆盖。
+4. 图二 `正在连接 192.168.1.1` 是无线 stage 文案在 USB 连上时没清掉（本轮已清）。
+
+### 4. 现场遗留
+- 取景页 USB 点对焦入口是否直接灰掉，仍未拍板。
+- ⑧ 照片图库同名重复条目未动。
+- 1.4.1~1.4.9 未推送、未建 Release，仍未拍板。
+
+版本：1026 / 1.4.9，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1026）。下一步需复现抓 `adb logcat -d -s SpekLabTether:*`，重点看对焦命令收发容器的 type/code/txid/长度与参数回空每轮 desc 的 current/options。

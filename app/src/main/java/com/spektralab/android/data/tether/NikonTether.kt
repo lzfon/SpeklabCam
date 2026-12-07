@@ -506,7 +506,8 @@ object NikonTether {
                 client.publishConnected(true)
                 client.publishCameraLabel(engine.cameraLabel())
                 client.publishStage("USB 已连接（取景 · 快门 · 参数 · 图库）")
-                note("USB 已连接：${info.model.ifBlank { engine.cameraLabel() }}")
+                                note("USB 已连接：${info.model.ifBlank { engine.cameraLabel() }}")
+                _transfer.value = ""
                                 // 连上不自动开取景：默认关掉，要看在「取景拍摄」页右下角自己开。
                 propsLoaded = false
                 // startPolling() 只挂在无线那条 onConnected 回调里，USB 走的是 publishConnected 直接置状态，
@@ -824,20 +825,25 @@ object NikonTether {
             scope.launch {
                 runCatching {
                                         // 机身刚连上时常常先不回属性描述（忙、还没醒透），也可能四项描述齐全而 Current 全是 0。
-                    // 两种都算「没出值」：空手而归就隔 800 毫秒再问一轮，最多三轮。
+                    // 两种都算「没出值」：没出值就隔 500 毫秒再问一轮，最多三轮；三轮里留最可信的那一轮，不被后面更差的覆盖。
                     // 判据必须是「出了几格可信值」而不是「desc 空不空」——读到 0 值时 desc 非空，
                     // 面板是四道横杠却再没人补读，用户看到的就是「参数要切页面才显示」。
-                    var desc = usb.readPanel(USB_PANEL_CODES)
+                                        var desc = usb.readPanel(USB_PANEL_CODES)
+                    var best = desc
+                    var bestScore = usbTrustedCells(desc)
                     var round = 1
-                    while (usbTrustedCells(desc) < 3 && round < 3 && usingUsb && usb.isConnected()) {
-                        delay(800)
+                    while (bestScore < 3 && round < 3 && usingUsb && usb.isConnected()) {
+                        delay(500)
                         desc = usb.readPanel(USB_PANEL_CODES)
+                        val score = usbTrustedCells(desc)
+                        if (score > bestScore) { best = desc; bestScore = score }
                         round++
                     }
+                    desc = best
                 if (round > 1 && desc.isNotEmpty()) note("USB 参数第 $round 轮才读到")
-                // 「连上闪一下又全变横线、切个页面回来又有了」出在这里：机身忙的那一轮 GetPropDesc
-                // 回上来的当前值是 0（压根没填），上一版整块替换，把已经显示好的四格一起刷没了。
-                // 现在按格合并：新描述这一格的当前值不可信，就留着上一轮那个好值；档位表 / 可写位照常更新。
+                // 「连上闪一下又全变横线、切个页面回来又有了」：机身忙的那一轮 GetPropDesc 当前值是 0、
+                // 档位表也是空的，整块替换会把已显示好的四格刷没。按格合并：新描述这一格不可信，
+                // 就把上一轮可信的整格（档位表/可写位/类型）原样保留，只在新格可信时才整体换新。
                 val before = _cameraProps.value
                 _cameraProps.value = desc.mapValues { (code, d) ->
                     val fresh = PanelProp(
@@ -854,9 +860,9 @@ object NikonTether {
                     if (old == null || fresh.showsFineAt(fresh.current) || !old.showsFineAt(old.current)) {
                         fresh
                     } else {
-                        note("USB 机身这轮 0x" + Integer.toHexString(code) + " 的描述里当前值是 " + fresh.current +
-                            "（不像话），先留着上一轮的 " + old.current)
-                        fresh.copy(current = old.current)
+                                                note("USB 机身这轮 0x" + Integer.toHexString(code) + " 描述当前值 " + fresh.current +
+                            " 不像话，保留上一轮可信整格（档位表/可写位/类型沿用旧格）")
+                        old
                     }
                 }
                     note(
