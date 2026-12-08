@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import com.spektralab.android.core.model.AlbumNames
 import com.spektralab.android.core.model.EditVersion
-import com.spektralab.android.core.model.EditVersionUri
 import java.util.UUID
 import org.json.JSONObject
 

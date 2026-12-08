@@ -28,7 +28,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.ViewList
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import com.spektralab.android.core.model.SavedEditSession
 import com.spektralab.android.data.library.SavedPhoto
 import androidx.compose.ui.platform.LocalContext
@@ -164,7 +164,7 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
             IconButton(onClick = {
                 UiPrefs.updateGalleryViewMode(if (grid) UiPrefs.GALLERY_LIST else UiPrefs.GALLERY_GRID_3)
             }, enabled = canAct) {
-                Icon(if (grid) Icons.Rounded.ViewList else Icons.Rounded.GridView,
+                Icon(if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
                     stringResource(if (grid) R.string.gallery_view_list else R.string.gallery_view_grid))
             }
             IconButton(onClick = onImport, enabled = canAct) {

@@ -2,7 +2,6 @@ package com.spektralab.android.data.tether.canon
 
 import android.content.Context
 import com.spektralab.android.data.tether.ptp.AndroidUsbPtpTransport
-import com.spektralab.android.data.tether.ptp.CanonEosEventCode
 import com.spektralab.android.data.tether.ptp.CanonEosLiveViewGeometry
 import com.spektralab.android.data.tether.ptp.CanonEosObjectTransferRequest
 import com.spektralab.android.data.tether.ptp.CanonEosOperationCode
@@ -15,7 +14,6 @@ import com.spektralab.android.data.tether.ptp.PtpDevicePropertyDescriptor
 import com.spektralab.android.data.tether.ptp.PtpDeviceInfo
 import com.spektralab.android.data.tether.ptp.PtpOperationCode
 import com.spektralab.android.data.tether.ptp.PtpProtocolException
-import com.spektralab.android.data.tether.ptp.PtpPropertyCodec
 import com.spektralab.android.data.tether.ptp.PtpPropertyForm
 import com.spektralab.android.data.tether.ptp.PtpPropertyValue
 import com.spektralab.android.data.tether.ptp.PtpResponseCode

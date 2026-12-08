@@ -22,14 +22,6 @@ import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
 
-class AndroidUsbPtpTransportFactory(context: Context) : PtpTransportFactory {
-    private val applicationContext = context.applicationContext
-
-    override suspend fun open(connection: UsbCameraTarget  /* SPEKLAB-PATCH: 原 CameraConnection.AndroidUsbPtp */): PtpTransport =
-        withContext(Dispatchers.IO) {
-            AndroidUsbPtpTransport.open(applicationContext, connection)
-        }
-}
 
 class AndroidUsbPtpTransport private constructor(
     private val deviceConnection: UsbDeviceConnection,

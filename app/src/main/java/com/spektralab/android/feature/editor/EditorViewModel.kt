@@ -16,7 +16,6 @@ import androidx.compose.runtime.setValue
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.spektralab.android.core.color.DisplayP3Icc
 import com.spektralab.android.core.develop.SmartDevelop
 import com.spektralab.android.core.develop.SmartDevelopStyle
 import com.spektralab.android.core.model.EditPreset
@@ -3322,82 +3321,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // ---- 效果细节检查：按 2048px 预览分辨率渲染成片后放大查看，只读不写文件 ----
     internal val detail = DetailController(viewModelScope)
 
-    internal fun openFullDetail() {
-        val e = engine ?: return
-        val uri = currentUri ?: return
-        if (!hasPhoto) { toast("先导入或拍一张照片"); return }
-        if (isExporting || isBatchExporting) { toast("正在导出，稍等一下"); return }
-        if (busy) { toast("正在生成预览，稍等一下再试"); return }
-        val edit = EditSnapshot.capture(params)
-        val exportParams = edit.toParams()
-        val photo = photoGeneration
-        // 检查后期效果不需要原尺寸全分辨率：限到 2048px，渲染快、平移缩放不卡。
-        val options = captureExportOptions().copy(resolution = 2048, customSize = null)
-        val lease = try { com.spektralab.android.engine.host.RenderHostLease.begin(app) }
-            catch (failure: Exception) { fail("无法启动细节处理: ${failure.message}"); return }
-        detail.begin()
-        isExporting = true
-        exportCancelRequested = false
-        isExportCommitCompleted = false
-        renderProgress = 0f
-        renderStage = "准备效果细节"
-        viewModelScope.launch {
-            engineTasks.run("detail") {
-                var made: com.spektralab.android.data.preview.FullDetailSession? = null
-                var restore = false
-                try {
-                    com.spektralab.android.data.export.PhotoExportPipeline(app).write(
-                        uri, queryDisplayName(uri) ?: "photo", edit, options, ::checkExportCancellation,
-                        beforeNative = {
-                            withContext(engineDispatcher) {
-                                restore = true
-                                e.park()
-                                RenderAdmission.check(app)
-                            }
-                        },
-                        progress = { stage, percent ->
-                            renderStage = exportStageLabel(stage)
-                            renderProgress = if (stage == "encoding") 96f
-                                else max(renderProgress ?: 8f, 8f + percent * .86f).coerceAtMost(94f)
-                        },
-                        recordReceipt = false,
-                    ) { pixels, _, task ->
-                        made = com.spektralab.android.data.preview.FullDetailSession.create(
-                            app, pixels,
-                            if (pixels.gradeApplied) com.spektralab.android.engine.EditorGrade.identity else grade(exportParams),
-                            options.outputColorSpace, task.request.toJson(), ::checkExportCancellation,
-                            quantize8Bit = options.format != "TIFF",
-                        )
-                        task.verifySource()
-                        "internal-detail-view"
-                    }
-                    checkExportCancellation()
-                    check(photo == photoGeneration) { "照片已更换" }
-                    val session = made ?: error("细节未生成")
-                    if (detail.opened) { detail.ready(session); made = null }
-                    append("效果细节: ${session.width}×${session.height} · ${session.colorSpace}")
-                } catch (_: ExportCancelled) { detail.close(); append("效果细节已取消") }
-                catch (cancelled: CancellationException) { detail.close(); throw cancelled }
-                catch (_: OutOfMemoryError) { detail.failed("内存不足，请关闭其他应用后重试") }
-                catch (error: Exception) { detail.failed(error.message ?: "效果细节失败") }
-                finally {
-                    withContext(NonCancellable + Dispatchers.IO) { made?.close() }
-                    val linear = previewLinear
-                    if (restore && linear != null) {
-                        try {
-                            withContext(NonCancellable) { lease.releaseDevice() }
-                            withContext(NonCancellable + engineDispatcher) {
-                                e.open(linear, previewW, previewH, 3,
-                                    params.openJson(previewW, previewH, inputColorSpace = previewInputColorSpace))
-                            }
-                        } catch (ex: Exception) { append("恢复编辑预览: ${ex.message}") }
-                    }
-                    renderProgress = null; renderStage = ""
-                    isExporting = false; exportCancelRequested = false; isExportCommitCompleted = false
-                }
-            }
-        }.invokeOnCompletion { lease.close() }
-    }
 
     internal fun closeFullDetail() {
         detail.close()
@@ -3742,16 +3665,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
 
 
-    private fun saveTiff(result: SpkResult, suffix: String, editParams: EditorParams, options: ExportOptions,
-                         sourceUri: Uri? = currentUri): String {
-        val g = grade(editParams)
-        val icc = if (options.colorSpace == "Display P3") DisplayP3Icc.generate() else readSrgbIcc()
-        val legacyMetadata = ExportMetadata.from(sourceExif, options.keepCapture, options.keepLocation)
-        return exportPublisher(legacyMetadata.takenMillis()).write("${exportBaseName(sourceUri, options, editParams)}.tiff", "image/tiff") { out ->
-            TiffWriter.writeRgba16(result.rgba16, result.width, result.height, g, icc, out, ::checkExportCancellation,
-                legacyMetadata)
-        }
-    }
 
     // DI TIFF：无调色、无 ICC（设备 RGB 密度）。
     private fun saveDiTiff(result: NativeRenderResult, suffix: String, options: ExportOptions,

@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.spektralab.android.R
 import com.spektralab.android.core.color.NeutralWhiteBalance
 import com.spektralab.android.core.model.EditSnapshot
 import com.spektralab.android.data.export.ExportSourceSnapshot

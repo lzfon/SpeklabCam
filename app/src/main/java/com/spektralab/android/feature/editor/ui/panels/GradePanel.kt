@@ -9,8 +9,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Crop
-import androidx.compose.material.icons.rounded.RotateLeft
-import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.automirrored.rounded.RotateLeft
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Icon
@@ -104,10 +104,10 @@ internal fun VignetteContent(vm: EditorViewModel) {
 internal fun PerspectiveCropContent(vm: EditorViewModel) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         IconButton(onClick = { vm.params.quarterTurns = (vm.params.quarterTurns + 3) % 4; vm.scheduleRender() }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Rounded.RotateLeft, contentDescription = "左转90度")
+            Icon(Icons.AutoMirrored.Rounded.RotateLeft, contentDescription = "左转90度")
         }
         IconButton(onClick = { vm.params.quarterTurns = (vm.params.quarterTurns + 1) % 4; vm.scheduleRender() }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Rounded.RotateRight, contentDescription = "右转90度")
+            Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = "右转90度")
         }
         IconToggleButton(checked = vm.params.flipH, onCheckedChange = { vm.params.flipH = it; vm.scheduleRender() }, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Rounded.SwapHoriz, contentDescription = "水平翻转")

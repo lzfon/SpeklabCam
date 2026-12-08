@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.automirrored.rounded.RotateLeft
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -161,8 +163,8 @@ private fun TablePlacementSheet(key: String, name: String, state: FilmCanvasStat
                         onValueChangeFinished = { state.finishGesture() }, valueRange = -180f..180f,
                         modifier = Modifier.semantics { contentDescription = "旋转角度" })
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = { state.rotate(key, normalize(rotation - 90f)) }, enabled = enabled) { Icon(Icons.Rounded.RotateLeft, stringResource(R.string.table_rotate_left)) }
-                        OutlinedButton(onClick = { state.rotate(key, normalize(rotation + 90f)) }, enabled = enabled) { Icon(Icons.Rounded.RotateRight, stringResource(R.string.table_rotate_right)) }
+                        OutlinedButton(onClick = { state.rotate(key, normalize(rotation - 90f)) }, enabled = enabled) { Icon(Icons.AutoMirrored.Rounded.RotateLeft, stringResource(R.string.table_rotate_left)) }
+                        OutlinedButton(onClick = { state.rotate(key, normalize(rotation + 90f)) }, enabled = enabled) { Icon(Icons.AutoMirrored.Rounded.RotateRight, stringResource(R.string.table_rotate_right)) }
                     }
                 }
                 item { FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

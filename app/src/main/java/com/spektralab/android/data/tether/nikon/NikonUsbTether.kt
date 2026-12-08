@@ -33,7 +33,6 @@ import android.graphics.BitmapFactory
 import android.hardware.usb.UsbDevice
 import com.spektralab.android.data.tether.ptp.AndroidUsbPtpTransport
 import com.spektralab.android.data.tether.ptp.DEFAULT_PTP_METADATA_BYTES
-import com.spektralab.android.data.tether.ptp.PtpContainer
 import com.spektralab.android.data.tether.ptp.PtpCodec
 import com.spektralab.android.data.tether.ptp.PtpContainerType
 import com.spektralab.android.data.tether.ptp.PtpDataType

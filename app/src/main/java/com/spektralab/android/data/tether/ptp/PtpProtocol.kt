@@ -313,9 +313,6 @@ interface PtpTransport {
     fun close()
 }
 
-fun interface PtpTransportFactory {
-    suspend fun open(connection: UsbCameraTarget  /* SPEKLAB-PATCH: 原 CameraConnection.AndroidUsbPtp */): PtpTransport
-}
 
 data class PtpDeviceInfo(
     val standardVersion: Int,

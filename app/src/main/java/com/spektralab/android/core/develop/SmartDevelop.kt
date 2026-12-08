@@ -5,7 +5,6 @@ import android.graphics.Color
 import com.spektralab.android.core.model.EditTemplate
 import com.spektralab.android.core.model.EditorParams
 import com.spektralab.android.engine.Stock
-import com.spektralab.android.engine.StockCatalog
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min

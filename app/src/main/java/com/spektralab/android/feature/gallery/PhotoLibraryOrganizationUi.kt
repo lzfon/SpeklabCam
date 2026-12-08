@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -120,7 +121,7 @@ internal fun LibraryFilterBar(controller: SavedPhotosController, enabled: Boolea
                 OutlinedButton(onClick = { sortMenu = true }, enabled = enabled, shape = TheiaShapes.control,
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier.heightIn(min = 40.dp)) {
-                    Icon(Icons.Rounded.Sort, null, Modifier.size(17.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Sort, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(sortShortLabel(controller.filter.sort), maxLines = 1, fontSize = 13.sp)
                 }

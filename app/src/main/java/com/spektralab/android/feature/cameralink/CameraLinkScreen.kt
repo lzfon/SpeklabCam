@@ -7,7 +7,6 @@ import com.spektralab.android.ui.components.rememberDragSelectState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +50,6 @@ import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -525,11 +523,6 @@ private sealed class CamRow {
     data class File(val file: CameraStorageFile) : CamRow()
 }
 
-private fun cameraSortLabel(sortId: String): String = when (sortId) {
-    UiPrefs.SORT_IMPORT -> "按导入顺序"
-    "date_asc" -> "日期 旧→新"
-    else -> "日期 新→旧"
-}
 
 /**
  * 按「排列方式」把机身文件摊成分隔条 + 行，口径与首页照片图库完全一致：

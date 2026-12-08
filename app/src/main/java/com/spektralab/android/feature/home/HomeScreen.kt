@@ -103,7 +103,6 @@ import com.spektralab.android.ui.components.captureDay
 import com.spektralab.android.ui.components.captureReadouts
 import com.spektralab.android.ui.components.rememberSourcePhotoInfo
 import com.spektralab.android.ui.components.UiPrefs
-import com.spektralab.android.ui.components.LibraryDayDivider
 import com.spektralab.android.ui.components.LibraryDayLine
 import com.spektralab.android.ui.components.LibraryDayCollapse
 import com.spektralab.android.ui.components.LibraryRow
