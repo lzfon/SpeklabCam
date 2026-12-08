@@ -1246,6 +1246,17 @@ object NikonTether {
     private suspend fun persist(fileName: String, bytes: ByteArray): Boolean {
         val context = appContext ?: return false
         val name = normalizeName(fileName, bytes)
+        // 自动冲印模式下：JPG 只写应用私有目录，不进图库/工作台；RAW 仍落公共目录供显影导出。
+        if (com.spektralab.android.data.auto.AutoModeStore.isEnabled(context) &&
+            !CameraImportStore.isRaw(name)
+        ) {
+            val privateFile = withContext(Dispatchers.IO) { CameraImportStore.savePrivate(context, name, bytes) }
+            if (privateFile == null) { note("保存失败：$name"); return false }
+            _savedTotal.value += 1
+            _transfer.value = "已暂存原图：$name"
+            note("JPG 私有暂存：${privateFile.name}")
+            return true
+        }
         val item = withContext(Dispatchers.IO) { CameraImportStore.save(context, name, bytes) }
         if (item == null) {
             note("保存失败：$name")

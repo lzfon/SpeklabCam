@@ -61,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -182,6 +183,29 @@ internal fun HomeScreen(
                             }
                             DropdownMenu(expanded = cameraMenuExpanded,
                                 onDismissRequest = { cameraMenuExpanded = false }) {
+                                // 自动冲印（暗房代班）：开关置顶；开启后回传照片自动显影并按导出规则出片。
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("暗房代班")
+                                            Text(
+                                                if (vm.autoModeEnabled)
+                                                    "已开启 · 拍完自动显影导出"
+                                                else "开启后相机只管拍，其余自动完成",
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = {
+                                        Switch(
+                                            checked = vm.autoModeEnabled,
+                                            onCheckedChange = { vm.toggleAutoMode(it) },
+                                        )
+                                    },
+                                    onClick = { /* 开关单独接管切换，避免行点击与 Switch 双触发 */ },
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f), thickness = .5.dp)
                                 // 界面一律不出现厂商名（品牌名不写进对外包），只用字母代号区分档位；
                                 // 可用项直接进联机页，其余标「正在开发」且不可点。
                                 DropdownMenuItem(text = { Text("连接 N 相机") },

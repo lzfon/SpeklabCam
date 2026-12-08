@@ -138,6 +138,19 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 // 办完才碰下一张。慢一点没关系，用户要的是别报错。
                 fresh.forEach { uri ->
                     vm.persistReadPermission(uri)
+                    if (vm.autoModeEnabled) {
+                        // 自动冲印模式：只把 RAW 送入后台流水；JPG 不进工作台。
+                        val name = runCatching {
+                            context.contentResolver.query(
+                                uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null
+                            )?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else uri.lastPathSegment.orEmpty() }
+                        }.getOrDefault(uri.lastPathSegment.orEmpty())
+                        val isRaw = runCatching {
+                            com.spektralab.android.engine.RawDecoder.isRaw(context, uri, name)
+                        }.getOrDefault(false)
+                        if (isRaw) vm.enqueueAuto(uri)
+                        return@forEach
+                    }
                     var settled = false
                     var lastSize = -1L
                     repeat(24) {
@@ -188,12 +201,17 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 // 现场那句“拍摄后文件还没写完”就是这么来的。等下一张办完再动，慢一点没关系。
                 fresh.forEach { uri ->
                     var guard = 0
-                    while (!vm.importPhotos(listOf(uri), addToSession = true) && guard < 40) {
-                        kotlinx.coroutines.delay(500L); guard++
+                    if (vm.autoModeEnabled) {
+                        // 自动冲印模式：进后台流水队列；队列满或重复时留在待导入队列，下一轮再试。
+                        if (vm.enqueueAuto(uri)) NikonTether.consumeImport(listOf(uri))
+                    } else {
+                        while (!vm.importPhotos(listOf(uri), addToSession = true) && guard < 40) {
+                            kotlinx.coroutines.delay(500L); guard++
+                        }
+                        // 自动修图关着也要在照片图库看得到这几张：当场补建图库记录（工作台由上面那句负责）。
+                        vm.ensureTetherLibraryRows(listOf(uri))
+                        NikonTether.consumeImport(listOf(uri))
                     }
-                    // 自动修图关着也要在照片图库看得到这几张：当场补建图库记录（工作台由上面那句负责）。
-                    vm.ensureTetherLibraryRows(listOf(uri))
-                    NikonTether.consumeImport(listOf(uri))
                 }
             }
         }

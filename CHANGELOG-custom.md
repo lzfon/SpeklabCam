@@ -1143,3 +1143,28 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **留档说明**：此前曾从 archive 功能线误出一版 1055/1.4.38（53,630,833 B，SHA-256 `9A0F77D6CACC0A4AB862C6B4D7C5EE5B20CEC4BCCB11EA36AFCB2C619C3F8694`，分支 `release/1.4.38-1055`，commit `fddbe8d`），已被本包覆盖；rel 目录留档为 `speklabcam-1.4.38-1055-archive-line.apk`，勿再装机。
 - F5 维持原样（不补界面提示）；#49 图库同名重复、#53 USB 对焦掉线已确认关闭。
 - 遗留：main 审计基线与 archive 功能线尚未合并；1.4.1~1.4.38 未推送、未建 Release。
+
+## 1.4.39 / 1057（2026-12-09）暗房代班：回传即拍即出的自动冲印流水
+
+- **功能**：首页相机链接菜单最上方新增「暗房代班」开关（≤4 字）。开启瞬间把当前「导入后自动显影」口径、选中的智能配方（系统自带 / 我的配方）、手动胶片与相纸、调参 / 暗房 / 调色各级参数、测光口径、整份导出规格与导出目录快照持久化到 `filesDir/auto-mode.json`（原子写 `.tmp` 再改名）；之后回传 / 拍摄的照片按这份冻结快照逐张自动显影 → 自动导出，微单联机与手机本机拍摄两路都接。
+- **显影口径**（快照内 `autoDevelop`）：
+  - 自动显影**开**：有选中配方走 `recommendWithRecipe`，无配方走 `recommend` 按选中影调；
+  - 自动显影**关**：套用开启时冻结的胶片 / 相纸与各级参数；测光开关打开时按画面分析（高反差 → 保高光、低光 → 保阴影、其余 → 平衡）自动选测光方法，关闭则沿用冻结值；已有侧车（手动 / 历史编辑）优先保留，不被自动口径覆盖。
+- **流水节拍**：内存队列上限 **15** 张，张间间隔 **0.5s**；处理走 `EngineTaskQueue` 的 `batch-export` 档（EXPORT 优先级）并占 `:render` 进程租约，与前台预览 / 手动导出互斥等待，不抢引擎；队列空即释放租约。
+- **去重**：已出片的源 uri 身份写入 `done` 列表（上限 500，满则滚动保留最新）；重复回传 / 重复入队均不再二次显影导出；队列满时照片留在待导入队列下一轮重试，不静默丢片。
+- **JPG 处置**：自动模式下非 RAW（nef/nrw/dng/cr2/cr3/crw/arw/rw2/raf 等）回传图落 `filesDir/auto-jpg` 私有目录，**不进照片图库、不进工作台**；只对 RAW 跑自动显影导出。尼康 / 佳能 / 索尼三路 persist 与索尼 capture/pullFiles 均按此走。
+- **工作台**：开启自动模式瞬间清空当前工作台（侧车 / 会话持久化同步复位），之后自动流水不落工作台。
+- **保活**：开启即起 `TetherService` 前台服务（PARTIAL_WAKE_LOCK + FULL_LOW_LATENCY WifiLock + TRANSPORT_WIFI NetworkRequest + `START_STICKY` + `stopWithTask=false`），前台 / 后台 / 锁屏息屏 / 切其他应用接电话看微信都保持回传与流水；进程重启后若快照 `enabled=true`，init 阶段自动恢复前台服务，流水等下一张回传再启动。关闭自动模式后停止接新片、清空内存队列、持久化 `enabled=false`；任一品牌联机仍连着时不停保活服务，由各自 disconnect 收口。
+- **改动文件**：
+  - 新增 `data/auto/AutoModeStore.kt`（快照 / 选项 JSON 往返 / done 去重表）；
+  - `feature/editor/EditorViewModel.kt`（`arm/disarm/enqueueAuto/startAutoDrain/processAutoPhoto/resolveAutoParams`、服务启停、init 恢复、队列常量并入既有 companion）；
+  - `data/tether/CameraImportStore.kt`（`savePrivate`、`isRaw`、RAW 扩展名扩充）；
+  - `data/tether/NikonTether.kt`、`data/tether/CanonTether.kt`、`data/tether/sony/SonyTether.kt`（armed 非 RAW 私有落盘分支）；
+  - `data/tether/TetherService.kt`（通知文案随 armed 切「自动冲印进行中」/「尼康联机拍摄中」）；
+  - `app/TheiaRoot.kt`（联机轮询与系统相机两路 armed 接 `enqueueAuto`，队列满不消费）；
+  - `feature/home/HomeScreen.kt`（菜单最上方「暗房代班」Switch 项 + 分隔线）；
+  - `app/build.gradle.kts`：versionCode 1056→**1057**，versionName 1.4.38→**1.4.39**。
+- **装机取证**：无线 adb `install -r -g` Success；`versionCode=1057 / versionName=1.4.39`，`firstInstallTime=2026-11-24 11:49:04` 未变、既有数据保留；monkey 拉起后进程存活，logcat 无 FATAL / AndroidRuntime。
+- 产物 53,601,143 B，SHA-256 `3851159E4A84BBAA4570340BE2370BAED140F22585AF0EA46660F5506F400E2B`；归档 `C:\dev\rel\speklabcam-1.4.39-arm64-release-signed.apk`。
+- **已知边界**：系统相机拍下的 JPG 仍先由系统相机写进系统相册，自动模式下只是不进本 App 工作台 / 图库，没有搬进私有目录；索尼本就 JPG-only，armed 时落私有但无 RAW 可导；快照里 `exportDir` 字段留档，实际导出目录仍读导出目录持久化偏好。
+- 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.39 未推送、未建 Release；自动流水协程挂 viewModelScope，进程被系统回收后的完整恢复路径需真机后台长跑复核。

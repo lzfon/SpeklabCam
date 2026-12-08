@@ -6,6 +6,7 @@ import android.net.Uri
 import android.content.ContentUris
 import android.os.Build
 import android.provider.MediaStore
+import java.io.File
 
 /**
  * 相机回传落盘：只写系统公共目录 `Pictures/SpeklabNikon`（MediaStore），JPG / NEF 保留原始字节。
@@ -38,6 +39,24 @@ object CameraImportStore {
         if (bytes.isEmpty()) return null
         return insertIntoMediaStore(context, sanitize(rawName, bytes), bytes)
     }
+
+    /**
+     * 自动模式下的 JPG 原样落盘：只写应用私有目录，不进 MediaStore 图库、不进工作台。
+     * 返回私有文件；写不出来返回 null（不影响 RAW 出片主流程）。
+     */
+    fun savePrivate(context: Context, rawName: String, bytes: ByteArray): File? {
+        if (bytes.isEmpty()) return null
+        val dir = File(context.filesDir, "auto-jpg")
+        if (!dir.exists()) dir.mkdirs()
+        val name = sanitize(rawName, bytes)
+        val file = File(dir, name)
+        return runCatching {
+            file.writeBytes(bytes)
+            file
+        }.getOrNull()
+    }
+
+    fun isRaw(name: String) = isRawName(name)
 
     private fun insertIntoMediaStore(context: Context, name: String, bytes: ByteArray): Item? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
@@ -84,7 +103,7 @@ object CameraImportStore {
     }
 
     private fun isRawName(name: String): Boolean =
-        name.substringAfterLast('.', "").lowercase() in setOf("nef", "nrw", "dng")
+        name.substringAfterLast('.', "").lowercase() in setOf("nef", "nrw", "dng", "cr2", "cr3", "crw", "arw", "rw2", "raf")
 
     private fun sanitize(name: String, bytes: ByteArray): String {
         var cleaned = name.trim()

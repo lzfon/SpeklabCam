@@ -527,6 +527,18 @@ object SonyTether {
                     return@launch
                 }
                 val name = "SONY_%04d.jpg".format(System.currentTimeMillis() % 10000)
+                val armed = ctx?.let { com.spektralab.android.data.auto.AutoModeStore.isEnabled(it) } == true
+                if (armed) {
+                    val privateFile = ctx?.let { CameraImportStore.savePrivate(it, name, jpeg) }
+                    if (privateFile != null) {
+                        _savedTotal.value += 1
+                        _transfer.value = "已暂存原图：$name"
+                        log("JPG 私有暂存：${privateFile.name}")
+                    } else {
+                        _transfer.value = "已拍摄，入库失败"
+                    }
+                    return@launch
+                }
                 val item = ctx?.let { CameraImportStore.save(it, name, jpeg) }
                 if (item != null && autoTransfer()) {
                     _savedTotal.value += 1
@@ -666,6 +678,16 @@ object SonyTether {
                 }.getOrNull()
                 if (bytes != null && bytes.size > 1024) {
                     val name = "SONY_%08X.jpg".format(handle)
+                    val armed = ctx?.let { com.spektralab.android.data.auto.AutoModeStore.isEnabled(it) } == true
+                    if (armed) {
+                        val privateFile = ctx?.let { CameraImportStore.savePrivate(it, name, bytes) }
+                        if (privateFile != null) {
+                            ok++
+                            _savedTotal.value += 1
+                            _downloaded.value = _downloaded.value + id
+                        }
+                        return@forEach
+                    }
                     val item = ctx?.let { CameraImportStore.save(it, name, bytes) }
                     if (item != null) {
                         ok++

@@ -70,10 +70,11 @@ class TetherService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val armed = com.spektralab.android.data.auto.AutoModeStore.isEnabled(this)
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_export)
-            .setContentTitle("尼康联机拍摄中")
-            .setContentText("后台保持连接，回传照片继续接收")
+            .setContentTitle(if (armed) "自动冲印进行中" else "尼康联机拍摄中")
+            .setContentText(if (armed) "后台自动显影并导出，锁屏息屏不中断" else "后台保持连接，回传照片继续接收")
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

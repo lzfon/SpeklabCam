@@ -39,6 +39,7 @@ import com.spektralab.android.data.local.EditPresetStore
 import com.spektralab.android.data.local.EditStore
 import com.spektralab.android.data.local.GeoTagStore
 import com.spektralab.android.data.local.RecipeStore
+import com.spektralab.android.data.auto.AutoModeStore
 import com.spektralab.android.data.metadata.DateImprintMetadata
 import com.spektralab.android.feature.export.ExportTasksController
 import com.spektralab.android.engine.CameraWhiteBalance
@@ -403,6 +404,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var smartQueueGeneration = 0L
     private val smartAnalysisMutex = kotlinx.coroutines.sync.Mutex()
     private val freshlySmartDeveloped = mutableSetOf<Uri>()
+
+    // ── 自动冲印模式（暗房代班）：开启后微单/手机回传的照片逐张自动显影并导出 ──
+    var autoModeEnabled by mutableStateOf(AutoModeStore.isEnabled(app)); private set
+    var autoRunning by mutableStateOf(false); private set
+    var autoCompleted by mutableStateOf(0); private set
+    var autoTotal by mutableStateOf(0); private set
+    var autoMessage by mutableStateOf(""); private set
+    private var autoJob: Job? = null
+    private val autoPending = java.util.Collections.synchronizedList(ArrayList<Uri>())
+    private var autoSnapshot: AutoModeStore.Snapshot = AutoModeStore.load(app)
+    private val autoMutex = kotlinx.coroutines.sync.Mutex()
     var log by mutableStateOf("（未创建引擎）\n")
         private set
     var currentUri by mutableStateOf<Uri?>(null)
@@ -556,6 +568,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             papers = p
         }
         createEngine()
+        // 上次会话已开启自动冲印：进程重启后恢复前台保活，流水等下一张回传再启动。
+        if (autoModeEnabled) startAutoService()
         // HEIF 是否可导出取决于系统编码器，开机探测一次，没有就不给这个格式。
         viewModelScope.launch {
             try {
@@ -2794,6 +2808,200 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ── 自动冲印模式（暗房代班） ──
+
+    /** 开关入口：开 = 冻结当前配方/参数/导出规格并清空工作台；关 = 停止接新片，队列跑完收口。 */
+    fun toggleAutoMode(enable: Boolean) {
+        if (enable) armAutoMode() else disarmAutoMode()
+    }
+
+    private fun armAutoMode() {
+        if (isExporting || isBatchExporting || isApplyingEdits) {
+            toast("当前有导出在进行，稍后再开启自动模式")
+            return
+        }
+        val frozenParams = params.copy()
+        val options = captureExportOptions()
+        autoSnapshot = AutoModeStore.Snapshot(
+            enabled = true,
+            autoDevelop = smartAutoEnabled,
+            recipeId = smartRecipeId,
+            styleId = smartStyle.id,
+            frozenParamsJson = frozenParams.toJson().toString(),
+            options = options,
+            exportDir = exportDirUri?.toString(),
+            done = AutoModeStore.load(app).done,
+        )
+        AutoModeStore.save(app, autoSnapshot)
+        autoModeEnabled = true
+
+        // 开启自动模式时清空当前工作台照片。
+        invalidatePhotoWork()
+        photos = emptyList()
+        batchExportSelection = emptySet()
+        currentUri = null
+        currentIndex = 0
+        clearPhotoState()
+        persistWorkbench()
+
+        autoCompleted = 0
+        autoTotal = synchronized(autoPending) { autoPending.size }
+        autoMessage = "自动冲印已就绪：回传照片将自动显影并导出"
+        startAutoService()
+        startAutoDrain()
+    }
+
+    private fun disarmAutoMode() {
+        autoModeEnabled = false
+        autoJob?.cancel(); autoJob = null
+        synchronized(autoPending) { autoPending.clear() }
+        autoRunning = false
+        autoMessage = ""
+        AutoModeStore.save(app, autoSnapshot.copy(enabled = false))
+        stopAutoServiceIfIdle()
+    }
+
+    /** 新回传/拍摄的照片进自动流水队列。false = 未开启 / 重复 / 达到 15 张上限。 */
+    internal fun enqueueAuto(uri: Uri): Boolean {
+        if (!autoModeEnabled) return false
+        if (AutoModeStore.isDone(app, uri.toString())) return false
+        val added = synchronized(autoPending) {
+            if (uri in autoPending) return false
+            if (autoPending.size >= AUTO_QUEUE_LIMIT) return false
+            autoPending.add(uri); true
+        }
+        if (!added) return false
+        autoTotal++
+        startAutoDrain()
+        return true
+    }
+
+    private fun startAutoDrain() {
+        if (autoJob?.isActive == true) return
+        autoRunning = true
+        autoJob = viewModelScope.launch {
+            engineTasks.onEngine("batch-export") {
+                val lease = try {
+                    com.spektralab.android.engine.host.RenderHostLease.begin(app)
+                } catch (failure: Exception) {
+                    withContext(Dispatchers.Main.immediate) { fail("无法启动自动冲印服务: ${failure.message}") }
+                    return@onEngine
+                }
+                try {
+                    while (currentCoroutineContext().isActive) {
+                        val uri = synchronized(autoPending) {
+                            if (autoPending.isEmpty()) null else autoPending.removeAt(0)
+                        } ?: break
+                        if (!autoModeEnabled) { autoPending.clear(); break }
+                        // 等前台预览 / 手动导出空闲，避免抢引擎造成卡顿。
+                        var waited = 0
+                        while (waited < 600 && (busy || isExporting || isBatchExporting || isApplyingEdits)) {
+                            delay(100); waited++
+                        }
+                        checkExportCancellation()
+                        runCatching { processAutoPhoto(uri) }
+                            .onFailure { error ->
+                                withContext(Dispatchers.Main.immediate) {
+                                    append("自动冲印跳过一张: ${error.message ?: error::class.simpleName}")
+                                }
+                            }
+                        autoCompleted++
+                        delay(AUTO_BEAT_MS)
+                    }
+                } finally {
+                    activeExportTask = null
+                    withContext(NonCancellable) {
+                        runCatching { lease.releaseDevice() }
+                    }
+                    lease.close()
+                    withContext(Dispatchers.Main.immediate) {
+                        autoRunning = false
+                        if (autoModeEnabled) autoMessage = "本轮已出 ${autoCompleted} 张"
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun processAutoPhoto(uri: Uri) {
+        val snapshot = autoSnapshot
+        val prepared = resolveAutoParams(uri, snapshot)
+            ?: throw IllegalStateException("无法读取原片或编辑记录")
+        val edit = EditSnapshot.capture(prepared)
+        val options = snapshot.options
+        val output = com.spektralab.android.data.export.PhotoExportPipeline(app).write(
+            uri, queryDisplayName(uri) ?: "photo", edit, options,
+            ::checkExportCancellation,
+            beforeNative = { RenderAdmission.check(app) },
+            progress = { stage, _ -> renderStage = "自动冲印：${exportStageLabel(stage)}" },
+        ) { result, metadata, task ->
+            activeExportTask = task
+            saveNativeResult(result, "auto-${System.nanoTime()}", prepared, options, metadata, uri)
+        }
+        activeExportTask = null
+        AutoModeStore.markDone(app, uri.toString())
+        withContext(Dispatchers.Main.immediate) {
+            append("自动冲印 ${autoCompleted + 1}/${autoTotal}: ${output.width}×${output.height} → ${output.path}")
+        }
+    }
+
+    /** 按开启时冻结的口径显影：自动显影开=套选中智能配方；关=套冻结胶片/相纸与各级参数。 */
+    private suspend fun resolveAutoParams(uri: Uri, snapshot: AutoModeStore.Snapshot): EditorParams? {
+        // 已有侧车（手动/历史）优先保留，不被自动口径覆盖。
+        EditStore.load(app, uri)?.let { return it }
+        val catalog = withContext(Dispatchers.Main.immediate) { films.toList() to papers.toList() }
+        if (catalog.first.isEmpty() || catalog.second.isEmpty()) return null
+        val rawSource = withContext(Dispatchers.IO) {
+            runCatching { RawDecoder.isRaw(app, uri, queryDisplayName(uri).orEmpty()) }.getOrDefault(false)
+        }
+        val bitmap = withContext(Dispatchers.IO) { decodeSmartPreview(uri) }
+        try {
+            val analysis = withContext(Dispatchers.Default) { SmartDevelop.analyze(bitmap) }
+            val suggested = when {
+                snapshot.autoDevelop -> {
+                    val recipe = snapshot.recipeId.takeIf { it.isNotEmpty() }?.let { id ->
+                        withContext(Dispatchers.IO) { EditPresetStore.load(app).presets.firstOrNull { it.id == id } }
+                    }
+                    analysis?.let { a ->
+                        if (recipe != null)
+                            SmartDevelop.recommendWithRecipe(EditorParams(), a, recipe.template, rawSource, catalog.first, catalog.second)
+                        else SmartDevelop.recommend(EditorParams(), a, SmartDevelopStyle.from(snapshot.styleId), catalog.first, catalog.second)
+                    }
+                }
+                else -> {
+                    val base = EditorParams.fromJson(JSONObject(snapshot.frozenParamsJson))
+                    // 自动测光开关打开时，测光方法按画面分析自动选择；关闭则沿用冻结值。
+                    if (base.autoExposure && analysis != null) {
+                        base.autoExposureMethod = when {
+                            analysis.highContrast -> "protect_highlights"
+                            analysis.lowLight -> "protect_shadows"
+                            else -> "balanced"
+                        }
+                    }
+                    base
+                }
+            } ?: return null
+            if (!currentCoroutineContext().isActive) return null
+            return withContext(Dispatchers.IO) { EditStore.saveIfAbsent(app, uri, suggested) }
+        } finally { bitmap.recycle() }
+    }
+
+    private fun startAutoService() {
+        runCatching {
+            app.startForegroundService(android.content.Intent(app, com.spektralab.android.data.tether.TetherService::class.java))
+        }
+    }
+
+    private fun stopAutoServiceIfIdle() {
+        // 任一品牌联机仍连着时由各自 disconnect() 收口，这里不强行停保活服务。
+        val anyTetherConnected = com.spektralab.android.data.tether.NikonTether.connected.value ||
+            com.spektralab.android.data.tether.CanonTether.connected.value ||
+            com.spektralab.android.data.tether.sony.SonyTether.connected.value
+        if (!anyTetherConnected) {
+            runCatching { app.stopService(android.content.Intent(app, com.spektralab.android.data.tether.TetherService::class.java)) }
+        }
+    }
+
     /** Picker imports explicitly restore hidden library entries; session navigation does not.
      *  返回 true = 真的启动了导入；false = 当前正忙被挡下。联机自动取回要靠这个返回值决定
      *  要不要清自己的待导入队列，否则照片在这一步被静默丢掉（现场表现为相机回传了、图库里没有）。 */
@@ -3792,6 +4000,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val GALLERY_PREVIEW_CACHE_SIZE = 6
+        const val AUTO_QUEUE_LIMIT = 15
+        const val AUTO_BEAT_MS = 500L
         const val KEY_FRAME_ROLL = "frame_roll"
     const val KEY_FRAME_MANUAL = "frame_manual"
     const val KEY_MANUAL_FRAME = "frame_manual_number"
