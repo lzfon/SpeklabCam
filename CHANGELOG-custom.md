@@ -1132,3 +1132,14 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - 主源码 Kotlin 告警 **15 条 → 3 条**：剩余 3 条全部是台账里判定保留的项 —— `TetherService.kt:55/57` 的 `WIFI_MODE_FULL_HIGH_PERF`（G2，标为择机改低延迟双写）与 `SpkResult.kt:21` 的 `inline` 提示（P4，判定收益不足以改动）。
 - 台账里标为「择机 / 不要混做 / 不予处理」的项本轮有意未动：C2（联机页与 `EditorViewModel`↔`ExportSourceDecoder` 的 Orientation→Matrix 表 33 组跨文件重复）、F2（liveview 每帧新建 Bitmap 改 `inBitmap` 复用）、G2（`WIFI_MODE_FULL_HIGH_PERF` 低延迟双写）、C5（R8 收缩）、D 组字体子集与体积、B2（`UsbPtpDiagnostics` 保留）。
 - 待拍板后取号出包：实机现装 1054 同签名不可降级覆盖，要么先卸载重装 1.4.21 基线（会丢配方、编辑侧车与自定义 LUT 库），要么在基线上继续推进、下包直接取 1.4.22 / 1039 之后的新号。
+
+## 1.4.38 / 1056（2026-12-09）审计基线覆盖升级包
+
+- **来源线**：main（`fa39cc8`，r81 清理 + r82 P2 修复后的 1.4.21 审计基线），**不含** `archive/1.4.37-1054-spot-points` 分支上 1.4.22→1.4.37 的 LUT 全链 / 自动测光 / 宽容度 / 库存空项来回 / `SourceDenoise` / `SpotSuppress` / `previewTier` / `fullTier` 等功能实验内容；这些文件在本线工作树中不存在（`LutController.kt` / `LutResolver.kt` / `LutLibrary.kt` / `Lut3D.kt` / `SourceDenoise.kt` / `SpotSuppress.kt` 均无）。
+- **取号**：versionCode 1038→**1056**（须高于设备上一版 1055 才能同签名覆盖），versionName 1.4.21→**1.4.38**；除版本号外无代码改动。
+- **签名**：证书 SHA-256 `A1:1F:C4:4C:97:63:81:9D:F7:67:06:0A:D9:A4:15:DA:53:7F:B1:DF:F9:F3:BB:FA:3B:EE:B3:93:71:3C:C3:4B`，与设备包及发布库一致。
+- **装机**：无线 adb（`192.168.31.131:5555`）`install -r -g` Success；手机端 `versionCode=1056 / versionName=1.4.38`，`firstInstallTime=2026-11-24 11:49:04` 未变，配方 / 编辑侧车 / 自定义库保留。
+- 产物 `app/build/outputs/apk/release/app-release.apk`，53,601,145 B，SHA-256 `D2E2F3A1CCDF98C327687DB0B0AD62F7F6B7F0248A2C1E2994AB25003385B796`；归档 `C:\dev\rel\speklabcam-1.4.38-arm64-release-signed.apk`。
+- **留档说明**：此前曾从 archive 功能线误出一版 1055/1.4.38（53,630,833 B，SHA-256 `9A0F77D6CACC0A4AB862C6B4D7C5EE5B20CEC4BCCB11EA36AFCB2C619C3F8694`，分支 `release/1.4.38-1055`，commit `fddbe8d`），已被本包覆盖；rel 目录留档为 `speklabcam-1.4.38-1055-archive-line.apk`，勿再装机。
+- F5 维持原样（不补界面提示）；#49 图库同名重复、#53 USB 对焦掉线已确认关闭。
+- 遗留：main 审计基线与 archive 功能线尚未合并；1.4.1~1.4.38 未推送、未建 Release。
