@@ -395,7 +395,14 @@ object NikonTether {
         val app = context.applicationContext
         appContext = app
         lastContext = app
-        val manager = app.getSystemService(Context.USB_SERVICE) as android.hardware.usb.UsbManager
+        val manager = app.getSystemService(Context.USB_SERVICE) as? android.hardware.usb.UsbManager
+        if (manager == null) {
+            // 个别 ROM 在受限场景（工作资料/无障碍隔离）会返回 null，直接 NPE 会让"点了没反应"
+            client.publishStage("系统 USB 服务不可用")
+            _connecting.value = false
+            note("系统没有交出 USB 服务：请确认当前用户环境允许访问 USB，或重启手机后重试")
+            return
+        }
         // 尼康有两个厂商号：老机型 0x04B0、Z 系新固件 0x2D23；都没有就退回按 Still Image 接口找
         val device = manager.deviceList.values.firstOrNull {
             it.vendorId == 0x04B0 || it.vendorId == 0x2D23
@@ -964,13 +971,18 @@ object NikonTether {
         val codes = pollCodes.filter { props.containsKey(it) }
         if (codes.isEmpty()) return
         val usb = if (usingUsb) usbEngine else null
+        var readFailure: Throwable? = null
         val values = if (usb != null) {
             val types = codes.associateWith { props[it]?.dataType ?: -1 }
-            runCatching { usb.readValues(types) }.getOrNull()
+            runCatching { usb.readValues(types) }.onFailure { readFailure = it }.getOrNull()
         } else {
-            runCatching { client.readPanelValues(codes) { props[it]?.dataType ?: -1 } }.getOrNull()
+            runCatching { client.readPanelValues(codes) { props[it]?.dataType ?: -1 } }.onFailure { readFailure = it }.getOrNull()
         }
         if (values.isNullOrEmpty()) {
+            // #53 取证：参数读回空时到底抛的是什么，原先被 runCatching 直接丢掉。连续失败只在首轮记一条，不刷屏。
+            if (pollFails == 0 && readFailure != null) {
+                note("参数读取失败原因：${readFailure::class.java.simpleName}: ${readFailure.message}")
+            }
             pollFails++
             if (pollFails >= 3) {
                 pollFails = 0
@@ -1038,7 +1050,8 @@ object NikonTether {
         val usb = if (usingUsb) usbEngine else null
         if (usb != null) {
             scope.launch {
-                val result = runCatching { usb.writeProp(code, prop.dataType, raw) }.getOrNull()
+                val result = runCatching { usb.writeProp(code, prop.dataType, raw) }
+                    .onFailure { note("写入抛错 $hex = $raw：${it::class.java.simpleName}: ${it.message}") }.getOrNull()
                 if (result == null) {
                     note("USB 参数写入异常：$hex = $raw")
                     _cameraProps.value = _cameraProps.value + (code to prop)

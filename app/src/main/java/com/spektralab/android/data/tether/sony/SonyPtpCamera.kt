@@ -449,7 +449,7 @@ class SonyPtpCamera(private val transport: PtpTransport) {
 
             // Check for new object handles
             val currentHandles = getObjectHandles(storageId)
-            if (currentHandles != null && beforeHandles != null &&
+            if (currentHandles != null &&
                 currentHandles.size > beforeHandles.size) {
                 // New object appeared — find the new handle
                 val newHandle = currentHandles.lastOrNull { it !in beforeHandles }

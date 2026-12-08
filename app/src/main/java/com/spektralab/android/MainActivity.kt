@@ -2,7 +2,9 @@ package com.spektralab.android
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.spektralab.android.app.TheiaRoot
 import com.spektralab.android.feature.editor.EditorViewModel
@@ -22,11 +24,12 @@ class MainActivity : ComponentActivity() {
         if (resources.configuration.isScreenWideColorGamut) {
             window.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
         }
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.rgb(21, 21, 21)
-        val insetsController = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-        insetsController.isAppearanceLightStatusBars = false
-        insetsController.isAppearanceLightNavigationBars = false
+        // API 35 起系统强制边到边，window.statusBarColor / navigationBarColor 已失效（空操作）。
+        // 改用 enableEdgeToEdge 声明系统栏样式：透明状态栏 + 深色底导航栏，图标保持浅色，与主题一致。
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.rgb(21, 21, 21)),
+        )
         vm.restoreUri(savedInstanceState?.getString("currentUri"))
         setContent {
             TheiaTheme {

@@ -45,6 +45,7 @@ internal object NeutralWhiteBalance {
         val scale = minOf(viewWidth / imageWidth, viewHeight / imageHeight)
         val width = imageWidth * scale; val height = imageHeight * scale
         val left = (viewWidth - width) / 2; val top = (viewHeight - height) / 2
+        if (width <= 0f || height <= 0f) return null   // 视图极小时 scale 下溢会让宽高归零，避免除零产出 Infinity
         if (x < left || x > left + width || y < top || y > top + height) return null
         return ((x - left) / width).toDouble() to ((y - top) / height).toDouble()
     }

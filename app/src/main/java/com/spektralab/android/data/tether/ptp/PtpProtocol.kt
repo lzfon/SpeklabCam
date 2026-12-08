@@ -767,6 +767,7 @@ class PtpSession(
 
         var bytesTransferred = 0L
         var receivedData = false
+        var eventBudget = MAX_PTP_EVENT_CONTAINERS
         while (true) {
             val receipt = if (!receivedData) {
                 transport.receiveTo(
@@ -782,7 +783,12 @@ class PtpSession(
                 PtpContainerReceipt(container.header, container.payload)
             }
             val header = receipt.header
-            if (header.type == PtpContainerType.EVENT) continue
+            if (header.type == PtpContainerType.EVENT) {
+                if (--eventBudget < 0) throw PtpProtocolException(
+                    "GetObject received more than $MAX_PTP_EVENT_CONTAINERS event containers."
+                )
+                continue
+            }
             validateTransaction(header, transactionId)
             when (header.type) {
                 PtpContainerType.DATA -> {
@@ -885,9 +891,15 @@ class PtpSession(
     ): ByteArray? {
         transport.send(PtpCodec.command(operationCode, transactionId, parameters))
         var data: ByteArray? = null
+        var eventBudget = MAX_PTP_EVENT_CONTAINERS
         while (true) {
             val container = transport.receive(maxPayloadBytes)
-            if (container.type == PtpContainerType.EVENT) continue
+            if (container.type == PtpContainerType.EVENT) {
+                if (--eventBudget < 0) throw PtpProtocolException(
+                    "Operation 0x${operationCode.toHex(4)} received more than $MAX_PTP_EVENT_CONTAINERS event containers."
+                )
+                continue
+            }
             validateTransaction(container.header, transactionId)
             when (container.type) {
                 PtpContainerType.DATA -> {
@@ -917,9 +929,15 @@ class PtpSession(
     }
 
     private suspend fun receiveResponseLocked(operationCode: Int, transactionId: Long): PtpContainer {
+        var eventBudget = MAX_PTP_EVENT_CONTAINERS
         while (true) {
             val container = transport.receive()
-            if (container.type == PtpContainerType.EVENT) continue
+            if (container.type == PtpContainerType.EVENT) {
+                if (--eventBudget < 0) throw PtpProtocolException(
+                    "Operation 0x${operationCode.toHex(4)} was answered only by event containers."
+                )
+                continue
+            }
             validateTransaction(container.header, transactionId)
             when (container.type) {
                 PtpContainerType.RESPONSE -> {
@@ -1125,3 +1143,5 @@ const val DEFAULT_PTP_METADATA_BYTES = 16 * 1024 * 1024
 const val MAX_PTP_THUMBNAIL_BYTES = 8 * 1024 * 1024
 const val UINT32_MAX = 0xFFFF_FFFFL
 const val MAX_PTP_OBJECT_BYTES = UINT32_MAX - PTP_USB_CONTAINER_HEADER_BYTES
+/** 单个事务内容忍的 EVENT 容器上限：超出即判定相机异常刷屏，避免无上限 continue 死循环。 */
+const val MAX_PTP_EVENT_CONTAINERS = 64

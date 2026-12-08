@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12(API 31)及以上的备份/迁移规则，对应 android:dataExtractionRules。
+  合法 domain 只有 file | database | sharedpref | external | root | device_*；
+  cacheDir 与 noBackupFilesDir 由系统默认排除，无需在此声明。
+  这里保留配方、预设、设置、编辑侧车、观片台工程与图库数据库，只剔除可再生产物。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- filesDir/engine 是 assets/engine 的解压副本，启动时 prepareResources 会重新覆盖，备份它只是白占云端配额 -->
+        <exclude domain="file" path="engine" />
+        <!-- 导出成品已写入系统相册（MediaStore），getExternalFilesDir/Pictures 只是分享/待办副本 -->
+        <exclude domain="external" path="Pictures" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="engine" />
+        <exclude domain="external" path="Pictures" />
+    </device-transfer>
+</data-extraction-rules>

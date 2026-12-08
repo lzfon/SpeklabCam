@@ -130,11 +130,14 @@ internal class FilmCanvasState(zoom: Float = 1f, x: Float = 0f, y: Float = 0f) {
     }
     /** Explicit mapping only: one scene unit becomes one mm; existing coordinates stay put. */
     fun changeUnits(enabled: Boolean) = edit { millimeters = enabled }
-    fun width(key: String, width: Float) = edit {
+    fun width(key: String, width: Float) {
         require(width.isFinite() && width in 1f..10000f)
-        val size = photoSizes.getValue(key)
-        require(size.height * width / size.width <= 10000f)
-        photoSizes[key] = Size(width, size.height * width / size.width)
+        // 该照片不在当前场景（或尺寸退化）时直接忽略：不抛 NoSuchElementException，也不产生空撤销步
+        val size = photoSizes[key] ?: return
+        if (size.width <= 0f || !size.width.isFinite() || !size.height.isFinite()) return
+        val height = size.height * width / size.width
+        require(height.isFinite() && height <= 10000f)
+        edit { photoSizes[key] = Size(width, height) }
     }
     fun scene(): LightTableScene = LightTableScene(members.sortedBy { photoOrder.indexOf(it.id) }.map { item ->
         val point = photoPositions[item.id] ?: Offset(item.x, item.y)
@@ -155,13 +158,14 @@ internal class FilmCanvasState(zoom: Float = 1f, x: Float = 0f, y: Float = 0f) {
                 JSONArray(state.photoOrder.toList()).toString(), state.scene().toJson(),
                 JSONObject().apply { state.rotations.forEach { (key, value) -> put(key, value) } }.toString(),
                 JSONObject().apply { state.photoSizes.forEach { (key, value) -> put(key, JSONArray(listOf(value.width, value.height))) } }.toString())
-        }, restore = { values -> FilmCanvasState(values[0].toFloat(), values[1].toFloat(), values[2].toFloat()).apply {
+        }, restore = { values -> FilmCanvasState(values.getOrNull(0)?.toFloatOrNull() ?: 1f,
+            values.getOrNull(1)?.toFloatOrNull() ?: 0f, values.getOrNull(2)?.toFloatOrNull() ?: 0f).apply {
             val scene = values.getOrNull(5)?.let(LightTableScene::fromJson)
             scene?.let(::restore)
             if (scene == null || scene.items.isEmpty()) {
-                val positions = JSONObject(values[3])
+                val positions = values.getOrNull(3)?.let(::JSONObject) ?: JSONObject()
                 positions.keys().forEach { key -> positions.getJSONArray(key).let { photoPositions[key] = Offset(it.getDouble(0).toFloat(), it.getDouble(1).toFloat()) } }
-                val order = JSONArray(values[4]); for (i in 0 until order.length()) photoOrder.add(order.getString(i))
+                val order = values.getOrNull(4)?.let(::JSONArray) ?: JSONArray(); for (i in 0 until order.length()) photoOrder.add(order.getString(i))
                 values.getOrNull(6)?.let(::JSONObject)?.let { angles -> angles.keys().forEach { rotations[it] = angles.getDouble(it).toFloat() } }
                 values.getOrNull(7)?.let(::JSONObject)?.let { sizes -> sizes.keys().forEach { key ->
                     sizes.getJSONArray(key).let { photoSizes[key] = Size(it.getDouble(0).toFloat(), it.getDouble(1).toFloat()) }

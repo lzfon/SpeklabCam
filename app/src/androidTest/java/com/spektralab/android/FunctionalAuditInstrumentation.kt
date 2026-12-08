@@ -96,6 +96,7 @@ class FunctionalAuditInstrumentation : Instrumentation() {
     private var photoSelectionOnly = false
     private var displayStripOnly = false
     private var changedParamsOnly = false
+    private var paramsKeyParityOnly = false
     private var curveLayoutOnly = false
     private var editingBoundariesOnly = false
     private var stockComparisonOnly = false
@@ -205,6 +206,7 @@ class FunctionalAuditInstrumentation : Instrumentation() {
         appearanceOnly = audit == "export-appearance"
         exportLifecycleOnly = audit == "export-lifecycle"
         changedParamsOnly = audit == "changed-params"
+        paramsKeyParityOnly = audit == "params-key-parity"
         curveLayoutOnly = audit == "curve-layout"
         editingBoundariesOnly = audit == "editing-boundaries"
         stockComparisonOnly = audit == "stock-comparison"
@@ -591,6 +593,13 @@ class FunctionalAuditInstrumentation : Instrumentation() {
         }
         if (curveLayoutOnly) {
             case("editor.curves_photo_layout") { CurveAudit(this, output).capturePhoto() }
+            val failed = (0 until rows.length()).count { rows.getJSONObject(it).optString("status") == "FAIL" }
+            finish(if (failed == 0) Activity.RESULT_OK else Activity.RESULT_CANCELED,
+                Bundle().apply { putString("stream", rows.toString(2)) })
+            return
+        }
+        if (paramsKeyParityOnly) {
+            case("params.engine_sidecar_key_parity") { ParamsKeyParityAudit.run() }
             val failed = (0 until rows.length()).count { rows.getJSONObject(it).optString("status") == "FAIL" }
             finish(if (failed == 0) Activity.RESULT_OK else Activity.RESULT_CANCELED,
                 Bundle().apply { putString("stream", rows.toString(2)) })

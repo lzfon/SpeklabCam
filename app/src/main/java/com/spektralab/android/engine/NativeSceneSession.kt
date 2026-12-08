@@ -40,9 +40,11 @@ internal object NativeSceneSession {
     fun update(pointer: Long, json: String) = nativeUpdate(pointer, checkNotNull(engineJson(json)))
     fun preview(pointer: Long, tier: String): SpkResult {
         val limit = when (tier) { "live" -> 1600; "preview" -> 3400; else -> 0 }
-        return nativeRender(pointer, limit, true) as SpkResult
+        return nativeRender(pointer, limit, true) as? SpkResult
+            ?: throw IllegalStateException("NATIVE_RENDER_TYPE preview")
     }
-    fun export(pointer: Long): NativeRenderResult = nativeRender(pointer, 0, false) as NativeRenderResult
+    fun export(pointer: Long): NativeRenderResult = nativeRender(pointer, 0, false) as? NativeRenderResult
+        ?: throw IllegalStateException("NATIVE_RENDER_TYPE export")
     fun release(pointer: Long) = nativeRelease(pointer)
     fun cancel(pointer: Long) = nativeCancel(pointer)
     fun progress(pointer: Long) = nativeProgress(pointer)

@@ -1092,3 +1092,43 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 
 - **图库下拉刷新**：列表 / 宫格顶部下拉即重拉，条目变化与效果图预览一并刷新；刷新时退出多选，相册选择、星级 / 色标筛选、未分组 / 未评分条件与排列方式一并回到出厂默认（全部照片、按导入序）。
 - **首页参数说明改整页覆盖**：参数说明页从首页内容区提到 Scaffold 之外，作为整块覆盖层盖住首页顶栏与底部导航，与编辑页参数说明页同一形态；返回手势 / 返回箭头先关说明页。
+
+## r81 + r82（2026-12-08，1.4.21/1038 基线上的整理，**未取号未出包**）静态审计台账落地
+
+依据「1.4.21 基线全量只读审计」台账，把「零风险清理」与「P2 修复」两档分两个提交落地。版本号为推进到 1.4.22 / 1039 需先解决「实机现装 1054 不能降级覆盖」的取号问题（见下），本轮只改代码不出包。
+
+### 提交 A（`13f64de`）零风险清理 · 38 文件 +17 / −564
+
+- **删除三个整文件（无任何引用）**：`feature/editor/ui/DetailWorkspace.kt`（81 行）、`data/export/TablePhotoRenderer.kt`（54 行）、`data/library/EditHistoryRepository.kt`（185 行，含从未建表的 `edit_history_heads` / `edit_history_steps`，顺带消除两处字符串内插 SQL 疑点）。
+- **删除七处死声明**：`EditorViewModel.openFullDetail`（76 行）、`EditorViewModel.saveTiff`（10 行）、`CameraLinkScreen.cameraSortLabel`、`SonyPtpCamera.extractLargestJpeg`（40 行）、`SonyPtpCamera.setControlDeviceA16`、`AndroidUsbPtpTransportFactory`、`fun interface PtpTransportFactory`。
+- **删除未用 import 74 处 / 27 文件**（保守判据：符号在正文含注释与字符串里 0 次出现；`getValue/setValue/provideDelegate` 运算符代理与通配 import 一律不动）。
+- **Material 图标 AutoMirrored 迁移 9 处**：`Icons.Rounded.ArrowBack / ArrowForward / Sort / RotateLeft / RotateRight` → `Icons.AutoMirrored.Rounded.*`，涉及 AboutScreen、CurveEditor、GradePanel、PhotoLibraryOrganizationUi、SavedPhotosScreen、LightTableProjectUi；其中两文件走的是 `icons.rounded.*` 通配导入，补了三条显式导入。已核验 material-icons-extended 1.7.6 的 aar 内 6 个图标的 `automirrored/rounded` 变体均存在。
+- **保留项**（台账 P4，非遗漏）：`UsbPtpDiagnostics.kt` 整文件（NOTICE.md:123 与 docs/camera-link-tether-log.md:1163 登记在案，且 #53 USB 排查要用）、`PtpObjectFormat`、`ExportCoordinator.hasIsolatedHost`、`TiffWriter.kt`（被 5 个以上数学回归用例当参考实现）。
+- 引擎资产不动：162 个「未见引用」的 `.spv` / `.cube` 里 52 个文件名直命中 `libspektralab.so` 字符串表，其余由 .so 内 `spk_` / `bounded` / `windowed-v3` / `DI view` / `.spv` 片段拼名加载，**禁止按未引用删除**。
+
+### 提交 B P2 修复与零风险加固
+
+- **A1 观片台导出**：`TableOutputController.update` 原先在协程里回读可变的 `request!!`，关闭弹层置空后触发 NPE；改为调用时取本次快照 `planned`，协程内不再回读字段。
+- **A2 中性白平衡取样**：`NeutralPickController` 对 `readCameraInfo` 返回值做 `info!!.copyOfRange(0,9) / (9,13)`，短数组直接越界；改为 `size >= 13` 前置判定，缺信息走既有「无法读取原片，请重试」可见提示（不再 NPE）。
+- **A3 PTP 事件刷屏**：`PtpProtocol` 的 GET_OBJECT / `executeLocked` / `receiveResponseLocked` 三处循环都是 `EVENT -> continue` 且无上限，机身连发事件会持锁死转（与遗留 #53 同源风险）。新增 `MAX_PTP_EVENT_CONTAINERS = 64` 事件配额，超配额抛 `PtpProtocolException`，回传不再无限挂住。
+- **A5 工作台改宽**：`FilmCanvasState.width()` 原用 `photoSizes.getValue(key)`，键不在当前场景即抛 `NoSuchElementException`；`size.width` 为 0 时还会产出 Infinity。改为键缺失/尺寸退化直接忽略（不产生空撤销步），并保留对用户输入区间的 `require`。
+- **A6 工作台存档回读**：`Saver.restore` 原来裸取 `values[0..4]`，旧版本存档被截断即越界；改 `getOrNull(...) ?: 默认值`（zoom 1f、平移 0f、空 positions / order）。
+- **A7 编辑版本并发**：`EditVersionRepository.current()` 在默认版本分支 `list(assetId).first()`，与并发删除撞上即崩；改 `firstOrNull() ?: throw IllegalStateException("EDIT_VERSION_CHANGED")`，沿用既有「版本已变更」语义。
+- **A10 系统服务判空 6 处**：`NikonTether.connectUsb`（USB 服务为 null 时改为 publishStage「系统 USB 服务不可用」+ 日志早退，不再 NPE 让按钮"点了没反应"）、`AndroidUsbPtpTransport.open`（抛 `PtpProtocolException` 说明原因）、`UsbPtpDiagnostics` 两处、`SonyUsbSession`（`requireNotNull` 带原因）、`RenderAdmission.check`（拿不到 ActivityManager 就跳过内存准入，不误伤）、`TheiaApplication`（改安全转接，null 时按原逻辑跳过后台维护）。
+- **A9 原生返回类型**：`NativeSceneSession.preview / export` 的 `nativeRender(...) as SpkResult / as NativeRenderResult` 改 `as?` + 明确异常 `NATIVE_RENDER_TYPE`。
+- **A4 除零复核改判**：`ToneCurve` 构造为 private 且 `fromJson` 走 `of()` 的 `MIN_GAP` require，相邻点 x 不可能相等 → 台账原判为误报，不改动；`NeutralWhiteBalance.imagePoint` 补 `width/height <= 0` 兜底（极小视图下 scale 下溢会让分母归零）。
+- **A8 空判复核改判**：`GalleryDelete.consent`（上游 248 行已 `targets.isEmpty()` 早退）、`CameraLinkScreen.inferDayBySequence`（504 行已 `anchors.isEmpty()` 早退）、`TheiaRoot.readableImageHeader`（`head` 为 12 字节定长且 399 行已判 `read < 4`）三处均为误报，不改动。
+- **E1 备份规则**：新增 `res/xml/data_extraction_rules.xml`（API 31+）与 `res/xml/backup_rules.xml`（API ≤30），Manifest 挂上两个属性。排除项只放**可再生产物**：`filesDir/engine`（每次启动由 `prepareResources` 从 assets 重新解压覆盖）与 `getExternalFilesDir/Pictures`（成品已入系统相册）。与台账原建议的偏差及理由：**不排除 `databases/`** —— 配方库 / 编辑版本 / 相册分组都在 SQLite 里，是用户资产唯一载体，排除等于换机丢配方；`cache` 与 `no_backup` 在 Auto Backup 中本就默认不备份（且官方合法 domain 只有 `file|database|sharedpref|external|root|device_*`，写 `cache` 会被解析器拒绝）。
+- **G1 边到边**：`MainActivity` 的 `window.statusBarColor / navigationBarColor` 在 API 35+ 已失效（系统强制边到边，原写法是空操作）；改用 `enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(rgb(21,21,21)))`，图标明暗随 dark 样式一并声明，删掉冗余的 `WindowCompat.getInsetsController` 手工置位。观感与 `Theme.Theia` 现有 `statusBarColor=@color/theia_background` / `windowLightStatusBar=false` 保持一致。
+- **C4 参数键集守护**：新增用例 `app/src/androidTest/.../ParamsKeyParityAudit.kt` 并在 runner 注册 `-e audit params-key-parity`。它按四个参数状态（默认 / 胶片颗粒放印 / 裁剪几何 / 调色测光片边）比对 `toJson()`（侧车 106 键）与 `deltaJson()`（即私有 `baseJson()`，引擎 74 键），把当前允许不对称的键名固化成 `ENGINE_ONLY` 18 项 + `SIDECAR_ONLY` 50 项白名单（56 键共有）；新增参数只写进一份清单即 FAIL，共有键的取值口径差异只汇总打印不判失败。运行：`adb shell am instrument -w -e audit params-key-parity com.spektralabcam.android.test/com.spektralab.android.FunctionalAuditInstrumentation`（注意 `applicationId` 是 `com.spektralabcam.android`，`namespace` 才是 `com.spektralab.android`）。**本轮只验证编译，未实机跑**（设备仍装 1054，1.4.21 的测试 APK 无法对旧版目标包做仪表化）。
+- **F5 静默失败补日志（零风险半边）**：只加日志、不改判定与文案口径 —— `NikonTether` 参数轮询读空时记一次「参数读取失败原因：异常类型: 信息」（连续失败只记首轮，避免刷屏）、USB 写参数抛错记原因（**#53 参数回空的第一手取证点**）；`SonyTether` 快门后取图与 ARW 探测抛错记原因；`EditStore.hidePhotosByUri` 解析不出 URI 记 warn。其余 300+ 处 `runCatching` 属探测型降级（null 即走回退路径），保留现状。
+- **F1 / F4 复核改判**：`CanonTether:265` / `NikonTether:440` 都是**注册成功后才置标志位**，注册抛异常时标志仍为 false、下次自然重试，台账「标志位不会回滚」的判断写反了 → 不改动；`EditorViewModel.onCleared` 的引擎 close 挂在全新 `CoroutineScope(SupervisorJob())` 上，没有任何东西会取消它，包 `NonCancellable` 是空操作，而改 `runBlocking` 会引入主线程 ANR 风险 → 不改动。
+- **编译告警清零**：`SonyPtpCamera.waitAndDownloadCapturedImage` 里 `beforeHandles != null` 恒真（该值来自 `?: emptySet()`）已删。至此 `:app:compileReleaseKotlin` 在 `--rerun-tasks` 下的 15 条告警全部消除（图标弃用 8 条 + 恒真 1 条 + 其余随死代码删除消失）。
+
+### 验证与未做项
+
+- `:app:compileReleaseKotlin` 与 `:app:compileDebugAndroidTestKotlin` 均 BUILD SUCCESSFUL，86 个既有 androidTest 用例未被破坏。
+- `:app:assembleRelease --offline --rerun-tasks` 全量出包通过（2m43s）：APK 53,601,146 B（51.12 MB），SHA-256 `ED89401AD4D540703DE0E24FB25E6446B43049C310019A6D86CE6D2769DE5794`，`versionCode=1038 / versionName=1.4.21` 未动。**该包不能装进现装 1054 的 PLJ110**（同签名不可降级），仅作构建与资源验证留证。
+- 主源码 Kotlin 告警 **15 条 → 3 条**：剩余 3 条全部是台账里判定保留的项 —— `TetherService.kt:55/57` 的 `WIFI_MODE_FULL_HIGH_PERF`（G2，标为择机改低延迟双写）与 `SpkResult.kt:21` 的 `inline` 提示（P4，判定收益不足以改动）。
+- 台账里标为「择机 / 不要混做 / 不予处理」的项本轮有意未动：C2（联机页与 `EditorViewModel`↔`ExportSourceDecoder` 的 Orientation→Matrix 表 33 组跨文件重复）、F2（liveview 每帧新建 Bitmap 改 `inBitmap` 复用）、G2（`WIFI_MODE_FULL_HIGH_PERF` 低延迟双写）、C5（R8 收缩）、D 组字体子集与体积、B2（`UsbPtpDiagnostics` 保留）。
+- 待拍板后取号出包：实机现装 1054 同签名不可降级覆盖，要么先卸载重装 1.4.21 基线（会丢配方、编辑侧车与自定义 LUT 库），要么在基线上继续推进、下包直接取 1.4.22 / 1039 之后的新号。

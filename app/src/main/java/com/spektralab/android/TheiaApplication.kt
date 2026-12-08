@@ -18,7 +18,7 @@ class TheiaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val process = if (Build.VERSION.SDK_INT >= 28) getProcessName() else
-            (getSystemService(ACTIVITY_SERVICE) as ActivityManager).runningAppProcesses
+            (getSystemService(ACTIVITY_SERVICE) as? ActivityManager)?.runningAppProcesses
                 ?.firstOrNull { it.pid == Process.myPid() }?.processName
         if (process != packageName) return
         maintenance.launch {

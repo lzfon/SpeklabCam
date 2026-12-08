@@ -107,7 +107,9 @@ enum class UsbDiagnosticState(
 
 class UsbPtpDiagnosticScanner {
     fun scan(context: Context): UsbPtpDiagnostics {
-        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        val usbManager = requireNotNull(context.getSystemService(Context.USB_SERVICE) as? UsbManager) {
+            "USB_SERVICE 不可用"
+        }
         val devices = usbManager.deviceList.values
             .sortedWith(compareBy<UsbDevice> { it.vendorId }.thenBy { it.productId }.thenBy { it.deviceName })
             .map { device -> device.toUsbCameraDevice(usbManager) }
@@ -119,7 +121,9 @@ class UsbPtpDiagnosticScanner {
     }
 
     suspend fun requestPermission(context: Context, deviceName: String): Boolean {
-        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        val usbManager = requireNotNull(context.getSystemService(Context.USB_SERVICE) as? UsbManager) {
+            "USB_SERVICE 不可用"
+        }
         val device = usbManager.deviceList[deviceName] ?: return false
         if (usbManager.hasPermission(device)) return true
 
