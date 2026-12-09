@@ -1214,3 +1214,19 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **改动文件**：`feature/home/HomeScreen.kt`（开关标题文案）；`feature/editor/EditorViewModel.kt`、`data/auto/AutoModeStore.kt`（注释别名清理）；`app/build.gradle.kts`：versionCode 1059→**1060**，versionName 1.4.41→**1.4.42**。
 - **核验**：main 树不含 `LutController/LutResolver/LutLibrary/Lut3D/SourceDenoise/SpotSuppress` 等 LUT 功能线 Kotlin 源码；待推送 19 个提交均属上述两段已测试范围；离线编译通过，签名与既有证书一致。
 - 遗留：archive 功能线仍不合并；4 个 presets json 仍未跟踪；进程被系统回收后的完整恢复路径待后台长跑复核。
+
+## 1.4.43 / 1061（2026-12-09）USB 触摸对焦连发 0x2019 掉线修复
+
+- **背景**：真机取证（PLJ110 + Z50，logcat `SpekLabTether`）：单发、300ms 以上间隔点对焦回 `0x2001`；150ms 左右连发时第 3 发在上一发 AF 驱动刚回 2ms 即进机身，回 `0x2019 DeviceBusy`。旧逻辑把忙态当「写法不认」继续扫候选，残余包清不掉就进程拉黑 `touchAfBanned`、触发自愈重开会话，取景关闭后未重新拉起，预览留黑。
+- **修复**（`NikonUsbTether.kt`）：
+  - 点对焦串行闸：`focusMutex` + `focusBusy` + `pendingFocus`，同一时刻只放一发点对焦进机身；上一发未完成时新来的触点只保留最后一个，不叠命令；闸口内按到达顺序补处理排队触点；
+  - 忙态单列：`0x2019 DeviceBusy` 不换候选、不标污染、不拉黑，退避 `FOCUS_BUSY_BACKOFF_MS=400ms` 后用同一命令同一触点重试一次，仍忙即收手；
+  - 硬拒绝才扫尾：只有 `HARD_REJECT_CODES`（0x2002/0x2005/0x2006/0x200f/0x201d/0xa00b）计入「写法不认」，全部候选失败后才置 `touchAfBanned`；传输层坏（bulk/endpoint/attached）或无响应直接收手；
+  - 沉降间隔：一发成功驱动 AF 后留 `FOCUS_SETTLE_MS=300ms` 再放开闸口；
+  - 自愈后重拉取景：`selfHeal()` 两处 `openOnce` 成功分支后，若 `liveWanted` 为真调 `startLiveWorker()` 重新拉起取景（内部有 `liveJob?.isActive` 守卫）。
+- **改动文件**：`data/tether/nikon/NikonUsbTether.kt`；`app/build.gradle.kts`：versionCode 1060→**1061**，versionName 1.4.42→**1.4.43**。
+- **装机核验**：无线 adb `install -r` Success；`versionCode=1061 / versionName=1.4.43`，`firstInstallTime=2026-11-24 11:49:04` 未变；签名 SHA-256 `a11fc44c…3713cc34b` 一致；离线编译 BUILD SUCCESSFUL，拉起后进程存活（pid 11296），logcat 无 FATAL / FileNotFoundException。
+- 产物 53,617,526 B，SHA-256 `69834429504243EB83176D9F277FF701A64594853AE59372D19C9A214E76540B`；归档 `C:\dev\rel\自动冲印\speklabcam-1.4.43-arm64-release-signed.apk`。
+- **打包注意**：`generateMaterialCatalog` 生成 `assets/engine/material-catalog.json`（`StockCatalog.load` 启动必读），出包不能再 `-x generateMaterialCatalog`，否则首启动 `FileNotFoundException` 闪退。
+- **待真机复测**：单发、1s/0.5s/0.3s 间隔、150ms 快连发；观察 `0x2019` 是否退避重试成功、是否还出现拉黑 / 取景关闭 / 自愈起不来；拉风箱主体忙态窗口更宽，退避阈值留待真机再调。
+- 遗留：main 与 archive 未合并；4 个 presets json 仍未跟踪；进程回收恢复待后台长跑。

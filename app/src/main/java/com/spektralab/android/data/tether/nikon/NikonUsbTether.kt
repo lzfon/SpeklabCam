@@ -124,6 +124,12 @@ class NikonUsbTether(context: Context, private val events: Events) {
     private var pollJob: Job? = null
     private var liveJob: Job? = null
 
+    /** 点对焦串行闸：同一时刻只放一发点对焦进机身，连发时只保留最后一个触点。 */
+    private val focusMutex = Mutex()
+    @Volatile private var focusBusy = false
+    /** 上一发还在跑期间新来的触点（nx, ny, pixelW, pixelH）；只留最后一个，不叠命令。 */
+    private var pendingFocus: FloatArray? = null
+
     /** 交接会话的临界区：连接、断开、自愈三处都要它，别让两条路径同时改 session。 */
     private val reinit = Mutex()
 
@@ -324,6 +330,8 @@ class NikonUsbTether(context: Context, private val events: Events) {
         return try {
             openOnce(d)
             events.onLog("会话已自愈（新会话号 0x${lastSessionId.toString(16)}）")
+            // 自愈期间取景常驻协程可能已经退出：想要取景就把它重新拉起来，别留黑预览。
+            if (liveWanted) startLiveWorker()
             true
         } catch (cancelled: CancellationException) {
             throw cancelled        } catch (t: Throwable) {
@@ -336,6 +344,7 @@ class NikonUsbTether(context: Context, private val events: Events) {
                 try {
                     openOnce(d)
                     events.onLog("会话已自愈（整条链路重开，新会话号 0x${lastSessionId.toString(16)}）")
+                    if (liveWanted) startLiveWorker()
                     return true
                 } catch (again: CancellationException) {
                     throw again
@@ -604,24 +613,57 @@ class NikonUsbTether(context: Context, private val events: Events) {
         return outcome
     }
 
-        /**
-     * 屏幕点对焦。上一版只发一种写法（0x9206 + 千分比），Z50 直接回 0x2006（参数不支持），
-     * 而这条命令插在帧流中间又把管线搞错位，于是「点一下对焦 = 整条 USB 断线」。
-     * 现在照无线侧那套已验证的口径来：取景中直接发命令（对焦不像快门需要让路），候选写法依次试；
-     * 机身明确回「这个码 / 这组参数我不认」（0x2002/0x2005/0x2006）只算这一种写法不对，换下一种，
-     * 绝不升级成链路故障。
+    /**
+     * 屏幕点对焦。真机取证（22:52，PLJ110 + Z50）：这台机身认 0x9205 像素坐标，单发、300ms 间隔
+     * 都回 0x2001；崩在 150ms 连发——上一发 AF 驱动刚回 2ms，下一发命令就进去，机身回
+     * 0x2019 DeviceBusy。旧逻辑把忙态当「写法不认」继续扫候选，残余包清不掉就拉黑、自愈、
+     * 取景关掉起不回来。这一版收口为：
+     *   1. 整段点对焦走 focusMutex 串行，连发只保留最后一个触点，不把第二发命令叠进机身；
+     *   2. 0x2019 单独按忙态：退避后同一触点重试一次，不换 opcode、不标污染、不拉黑；
+     *   3. 只有硬不支持码才继续扫候选；传输层坏 / 无响应直接收手；
+     *   4. 一发成功后留 settle 间隔再放开闸口，下一发不贴着上一发的 AF 驱动进去。
      */
     suspend fun touchFocus(normX: Float, normY: Float, pixelW: Int = 0, pixelH: Int = 0): CommandOutcome {
         if (touchAfBanned)
             return CommandOutcome(false, NO_RESPONSE, "这台机身的 USB 不认屏幕点对焦，已停用（再发会被机身甩掉整条链路）")
+        if (!liveWanted && !liveStreaming)
+            return CommandOutcome(false, NO_RESPONSE, "取景没开着：机身只在取景中认这条命令")
         val fx = normX.coerceIn(0f, 1f)
         val fy = normY.coerceIn(0f, 1f)
+        val coords = floatArrayOf(fx, fy, pixelW.toFloat(), pixelH.toFloat())
+        if (focusBusy) {
+            pendingFocus = coords
+            events.onLog("USB 点对焦：上一发未完成，连点已合并为最后触点")
+            return CommandOutcome(true, PtpResponseCode.OK, "已合并到最后触点")
+        }
+        return focusMutex.withLock {
+            focusBusy = true
+            try {
+                var current = coords
+                var last = CommandOutcome(false, NO_RESPONSE, "没有可发的写法")
+                do {
+                    last = runTouchFocusOnce(current[0], current[1], current[2].toInt(), current[3].toInt())
+                    val next = pendingFocus
+                    pendingFocus = null
+                    if (next != null && alive()) {
+                        events.onLog("USB 点对焦：补处理排队的最后触点")
+                        delay(FOCUS_SETTLE_MS)
+                        current = next
+                    }
+                } while (next != null && alive())
+                last
+            } finally {
+                focusBusy = false
+            }
+        }
+    }
+
+    /** 单次点对焦：候选写法依次试；忙态退避重试，硬不支持才扫尾，全程不叠第二发进来。 */
+    private suspend fun runTouchFocusOnce(fx: Float, fy: Float, pixelW: Int, pixelH: Int): CommandOutcome {
         val permille = listOf((fx * 1000).toInt().toLong(), (fy * 1000).toInt().toLong())
         val pixels = if (pixelW > 0 && pixelH > 0)
             listOf((fx * pixelW).toInt().toLong(), (fy * pixelH).toInt().toLong()) else null
-                // 候选顺序照无线侧那份已现场验证的实现（NikonPtpClient.focusAt）：
-        // 0x9205 像素 → 0x9205 千分比 → 0x9206 像素 → 0x9206 千分比 → 0x9205 翻转Y
-        // （最后一种是帧的 Y 朝向和触摸点不一致时兜底；无线侧也是这么收口的）。命中 0x2001 就停。
+        // 候选顺序照无线侧已验证口径：0x9205 像素 → 0x9205 千分比 → 0x9206 像素 → 0x9206 千分比 → 0x9205 翻转Y。
         val flippedY = if (pixels != null && pixelH > 0)
             listOf(pixels[0], (pixelH.toLong() - pixels[1]).coerceAtLeast(0L)) else null
         val attempts = buildList {
@@ -631,53 +673,59 @@ class NikonUsbTether(context: Context, private val events: Events) {
             add(Triple(OP_TOUCH_AF, permille, "0x9206 千分比"))
             if (flippedY != null) add(Triple(OP_MOVE_AF_AREA, flippedY, "0x9205 翻转Y"))
         }
-                if (!liveWanted && !liveStreaming)
-            return CommandOutcome(false, NO_RESPONSE, "取景没开着：机身只在取景中认这条命令")
         var last = CommandOutcome(false, NO_RESPONSE, "没有可发的写法")
-            for ((index, trial) in attempts.withIndex()) {
-                val outcome = command("USB 触摸对焦 第${index + 1}种", trial.first, trial.second)
-                last = outcome
-                events.onLog("USB 触摸对焦 第${index + 1}种 ${trial.third} ${trial.second.joinToString()} -> 0x" +
-                    Integer.toHexString(outcome.responseCode))
-                if (outcome.ok) {
-                    driveAfAfterFocus()
-                    break
-                }
-                // 机身说「这个码 / 这组参数我不认」（0x2002/0x2005/0x2006），或者回一个我们叫不出名字的拒绝码
-                // （现场 Z50 回的是 0xa00b）：都只算这一种写法不对，继续把剩下的候选试完。
-                // 上一版在这里 break，四种写法只试了一种就收工，用户看到的就是「一点对焦就掉线」。
-                                // 机身拒一条 vendor 命令时经常顺手在管线上留一个多余包（现场 23:09 第一发 0x9205 就是：
-                // 这条 call() 报了协议错、置了污染标记）。这个包绝不能留给下一条命令去「自愈重开会话」——
-                // 重开会话正撞 0x201e，开不起来就整条 USB 判死。所以当场收干净：收齐了就不算污染，
-                // 收不齐也别再往下发（发一条撞一次自愈），停在「这种写法不对」这一层。
-                if (poisoned) {
-                    val cleaned = withTimeoutOrNull(2_500) {
-                        runCatching { transport?.drainUntilResponse(6) }.getOrNull()
-                    }
-                    if (cleaned == null) {
-                        events.onLog("USB 触摸对焦：管线没收干净，剩下的写法不再试（不能把整条链路拖下去）")
-                        break
-                    }
-                    poisoned = false
-                    events.onLog("USB 触摸对焦：已收掉管线上多出来的包，链路继续用")
-                }
-                                // bulk read/write -1、endpoint 停摆、设备已脱离都是传输层坏了：再发下一条只会
-                // 撞自愈重开会话、把整条链路判死，当场收手停在「这种写法不对」这一层。
-                if (outcome.detail.contains("bulk", true) ||
-                    outcome.detail.contains("endpoint", true) ||
-                    outcome.detail.contains("attached", true)) {
-                    events.onLog("USB 触摸对焦：传输层已坏（${outcome.detail}），剩下的写法不再发")
-                    break
-                }
-                if (outcome.responseCode == NO_RESPONSE) break
+        var hardRejected = false
+        for ((index, trial) in attempts.withIndex()) {
+            val outcome = command("USB 触摸对焦 第${index + 1}种", trial.first, trial.second)
+            last = outcome
+            events.onLog("USB 触摸对焦 第${index + 1}种 ${trial.third} ${trial.second.joinToString()} -> 0x" +
+                Integer.toHexString(outcome.responseCode))
+            if (outcome.ok) {
+                driveAfAfterFocus()
+                delay(FOCUS_SETTLE_MS)
+                return outcome
             }
-        if (!last.ok) {
+            // 0x2019 = 机身忙（上一发 AF 还没释放完）。忙不是写法不认：不换候选、不标污染、不拉黑，
+            // 退避后用同一条命令同一触点重试一次；仍忙就收手，把忙态如实交回上层。
+            if (outcome.responseCode == PtpResponseCode.DEVICE_BUSY) {
+                events.onLog("USB 点对焦机身忙（0x2019 DeviceBusy），退避 ${FOCUS_BUSY_BACKOFF_MS}ms 后重试同一触点")
+                delay(FOCUS_BUSY_BACKOFF_MS)
+                val retry = command("USB 触摸对焦忙态重试", trial.first, trial.second)
+                last = retry
+                events.onLog("USB 触摸对焦忙态重试 ${trial.third} ${trial.second.joinToString()} -> 0x" +
+                    Integer.toHexString(retry.responseCode))
+                if (retry.ok) {
+                    driveAfAfterFocus()
+                    delay(FOCUS_SETTLE_MS)
+                    return retry
+                }
+                return last
+            }
+            // 传输层坏（bulk -1 / endpoint 停摆 / 设备脱离）：再发下一条只会撞自愈、把链路判死，当场收手。
+            if (outcome.detail.contains("bulk", true) ||
+                outcome.detail.contains("endpoint", true) ||
+                outcome.detail.contains("attached", true)) {
+                events.onLog("USB 触摸对焦：传输层已坏（${outcome.detail}），剩下的写法不再发")
+                return last
+            }
+            if (outcome.responseCode == NO_RESPONSE) return last
+            if (outcome.responseCode in HARD_REJECT_CODES) hardRejected = true
+            // 被拒 vendor 命令可能在管线留残余包：当场收，收不干净就停在这一层，别把包留给下一条命令去自愈。
+            if (poisoned) {
+                val cleaned = withTimeoutOrNull(2_500) {
+                    runCatching { transport?.drainUntilResponse(6) }.getOrNull()
+                }
+                if (cleaned == null) {
+                    events.onLog("USB 触摸对焦：管线没收干净，剩下的写法不再试（不能把整条链路拖下去）")
+                    return last
+                }
+                poisoned = false
+                events.onLog("USB 触摸对焦：已收掉管线上多出来的包，链路继续用")
+            }
+        }
+        if (!last.ok && hardRejected) {
             events.onLog("USB 触摸对焦：${attempts.size} 种写法机身都不认（最后一次 0x" +
                 Integer.toHexString(last.responseCode) + "）")
-            // 现场 22:38：0x9205 回 0xa00b，紧接着 0x9206 连写都写不进去（bulk write -1），
-            // 自愈重开会话也失败，整条 USB 判死。机身对这条 vendor 命令的反应就是掀链路，
-            // 光记日志不顶用 —— 所以一旦四种写法全被拒，本进程内不再发第二个字节。
-            // 想再试（换机身、换无线联机）重启 App 即可，探测会重新来一遍。
             if (!touchAfBanned) {
                 touchAfBanned = true
                 events.onLog("USB 触摸对焦已停用：这台机身不认，点对焦请半按快门或在机身上选对焦点")
@@ -978,5 +1026,20 @@ class NikonUsbTether(context: Context, private val events: Events) {
 
         private const val RC_SESSION_ALREADY_OPEN = 0x201E
         val WRITABLE_CODES = setOf(0x5007, 0x500D, 0x500F, 0x5010)
+
+        /** 一发点对焦 + AF 驱动结束后留给机身的沉降间隔：下一发别贴着上一发进去（现场 2ms 间隔必撞 0x2019）。 */
+        private const val FOCUS_SETTLE_MS = 300L
+        /** 机身回 DeviceBusy 后的退避时长：同一触点重试一次，不扫候选、不拉黑。 */
+        private const val FOCUS_BUSY_BACKOFF_MS = 400L
+
+        /** 硬不支持的响应码：只有这类才换下一种写法扫尾；忙态/传输坏/无响应不算。 */
+        private val HARD_REJECT_CODES = setOf(
+            PtpResponseCode.GENERAL_ERROR,
+            PtpResponseCode.OPERATION_NOT_SUPPORTED,
+            0x2006,
+            PtpResponseCode.ACCESS_DENIED,
+            PtpResponseCode.INVALID_PARAMETER,
+            0xa00b,
+        )
     }
 }
