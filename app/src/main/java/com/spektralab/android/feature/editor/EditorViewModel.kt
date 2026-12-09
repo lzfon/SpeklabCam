@@ -413,15 +413,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     var autoMessage by mutableStateOf(""); private set
     private var autoJob: Job? = null
     private val autoPending = java.util.Collections.synchronizedList(ArrayList<Uri>())
+    private val autoPendingSet = HashSet<String>()
+    /** 已出片身份内存缓存，避免每次入队都重读 auto-mode.json。 */
+    private val autoDoneSet = HashSet<String>()
     private var autoSnapshot: AutoModeStore.Snapshot = AutoModeStore.load(app)
     /** 开启时冻结的导出目录；自动流水出片按此目录，不跟随运行时目录偏好变化。 */
     private var frozenExportDir: Uri? = null
-    /** 相机 RAW+JPG 成对暂存槽：按去扩展名的文件名归堆。 */
-    private val autoPairSlots = mutableMapOf<String, PairSlot>()
-    private class PairSlot(
-        var raw: Uri? = null,
-        var jpg: Uri? = null,
-        var jpgJob: Job? = null,
+    /** 联机回传暂存堆：按去扩展名的文件名归堆，等同批到齐或度过就绪窗口再判定成对/单出。 */
+    private val autoArrivals = mutableMapOf<String, MutableList<AutoArrival>>()
+    private var pairSweepJob: Job? = null
+    private data class AutoArrival(
+        val uri: Uri,
+        val name: String,
+        val isRaw: Boolean,
+        val at: Long,
     )
     private val autoMutex = kotlinx.coroutines.sync.Mutex()
     var log by mutableStateOf("（未创建引擎）\n")
@@ -2843,6 +2848,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
         AutoModeStore.save(app, autoSnapshot)
         frozenExportDir = autoSnapshot.exportDir?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        autoDoneSet.clear(); autoDoneSet.addAll(autoSnapshot.done)
         autoModeEnabled = true
 
         // 开启自动模式时清空当前工作台照片。
@@ -2864,11 +2870,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun disarmAutoMode() {
         autoModeEnabled = false
         autoJob?.cancel(); autoJob = null
-        synchronized(autoPending) { autoPending.clear() }
-        synchronized(autoPairSlots) {
-            autoPairSlots.values.forEach { it.jpgJob?.cancel() }
-            autoPairSlots.clear()
-        }
+        pairSweepJob?.cancel(); pairSweepJob = null
+        synchronized(autoPending) { autoPending.clear(); autoPendingSet.clear() }
+        synchronized(autoArrivals) { autoArrivals.clear() }
         frozenExportDir = null
         autoRunning = false
         autoMessage = ""
@@ -2879,47 +2883,54 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * 自动流水接片入口。
      * @param fromPhone 系统相机拍摄：手机出不了同名 RAW+JPG 成对，JPG/RAW 都直接显影。
-     * 联机相机按同名归堆：成对时 JPG 只保留原图、不进图库不显影，只显影 RAW；
-     * 超时未等到同名 RAW 的单出 JPG，按正常片入显影链。
+     * 联机相机先按同名归堆暂存：同批到齐的成对只取 RAW 显影，JPG 旁路；度过就绪窗口仍孤片的，
+     * 单出 JPG / 单出 RAW 按正常片入显影链。
      * @return true = 已接收（调用方可以清待导入队列）。
      */
     internal fun onAutoArrive(uri: Uri, name: String, isRaw: Boolean, fromPhone: Boolean): Boolean {
         if (!autoModeEnabled) return false
+        val ref = uri.toString()
+        if (ref in autoDoneSet) return true
         if (fromPhone) return enqueueAuto(uri)
+
         val base = pairBasename(name)
-        val slot = synchronized(autoPairSlots) { autoPairSlots.getOrPut(base) { PairSlot() } }
-        if (isRaw) {
-            val hadJpg = synchronized(slot) {
-                slot.raw = uri
-                slot.jpgJob?.cancel(); slot.jpgJob = null
-                slot.jpg != null
-            }
-            enqueueAuto(uri)
-            if (hadJpg) {
-                synchronized(autoPairSlots) { autoPairSlots.remove(base) }
-            } else {
-                // 暂时单出的 RAW：给迟到同名 JPG 留一个配对窗口，超时清槽，避免槽位堆积。
-                viewModelScope.launch {
-                    delay(AUTO_PAIR_WAIT_MS)
-                    synchronized(autoPairSlots) {
-                        val s = autoPairSlots[base]
-                        if (s != null && s.jpg == null) autoPairSlots.remove(base)
-                    }
-                }
-            }
-            return true
+        val arrival = AutoArrival(uri, name, isRaw, System.currentTimeMillis())
+        val completeNow = synchronized(autoArrivals) {
+            val group = autoArrivals.getOrPut(base) { mutableListOf() }
+            if (group.any { it.uri.toString() == ref }) return true
+            group.add(arrival)
+            group.any { it.isRaw } && group.any { !it.isRaw }
         }
-        synchronized(slot) {
-            if (slot.raw != null) return true // 成对 JPG：原图已落盘，旁路显影与图库
-            slot.jpg = uri
-            slot.jpgJob = viewModelScope.launch {
-                delay(AUTO_PAIR_WAIT_MS)
-                val alone = synchronized(slot) { slot.raw == null }
-                if (alone) enqueueAuto(uri)
-                synchronized(autoPairSlots) { autoPairSlots.remove(base) }
-            }
-        }
+        if (completeNow) flushGroup(base) else schedulePairSweep()
         return true
+    }
+
+    /** 成对已到齐：只入 RAW，同名 JPG 保留原图、旁路显影与图库。 */
+    private fun flushGroup(base: String) {
+        val group = synchronized(autoArrivals) { autoArrivals.remove(base) ?: return }
+        val raw = group.firstOrNull { it.isRaw }
+        if (raw != null) {
+            enqueueAuto(raw.uri)
+            // 成对 JPG 不写图库侧车、不显影，仅保留已落盘原图。
+        } else {
+            // 窗口内仍无同名 RAW：按单出 JPG 采用。
+            group.forEach { enqueueAuto(it.uri) }
+        }
+    }
+
+    /** 防抖清扫：最近一批没有新片到达后，把超过就绪窗口的孤片组收口。 */
+    private fun schedulePairSweep() {
+        pairSweepJob?.cancel()
+        pairSweepJob = viewModelScope.launch {
+            delay(AUTO_PAIR_SETTLE_MS)
+            val mature = synchronized(autoArrivals) {
+                val now = System.currentTimeMillis()
+                autoArrivals.filterValues { group ->
+                    group.all { now - it.at >= AUTO_PAIR_SETTLE_MS }
+                }.keys.toList()
+            }
+            mature.forEach { flushGroup(it) }
+        }
     }
 
     private fun pairBasename(name: String): String =
@@ -2928,11 +2939,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** 新回传/拍摄的照片进自动流水队列。false = 未开启 / 重复 / 达到 15 张上限。 */
     internal fun enqueueAuto(uri: Uri): Boolean {
         if (!autoModeEnabled) return false
-        if (AutoModeStore.isDone(app, uri.toString())) return false
+        val ref = uri.toString()
+        if (ref in autoDoneSet) return false
         val added = synchronized(autoPending) {
-            if (uri in autoPending) return false
+            if (ref in autoPendingSet) return false
             if (autoPending.size >= AUTO_QUEUE_LIMIT) return false
-            autoPending.add(uri); true
+            autoPending.add(uri); autoPendingSet.add(ref); true
         }
         if (!added) return false
         autoTotal++
@@ -2954,7 +2966,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     while (currentCoroutineContext().isActive) {
                         val uri = synchronized(autoPending) {
-                            if (autoPending.isEmpty()) null else autoPending.removeAt(0)
+                            if (autoPending.isEmpty()) null
+                            else autoPending.removeAt(0)?.also { autoPendingSet.remove(it.toString()) }
                         } ?: break
                         if (!autoModeEnabled) { autoPending.clear(); break }
                         // 等前台预览 / 手动导出空闲，避免抢引擎造成卡顿。
@@ -3004,6 +3017,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         activeExportTask = null
         AutoModeStore.markDone(app, uri.toString())
+        autoDoneSet.add(uri.toString())
         withContext(Dispatchers.Main.immediate) {
             append("自动冲印 ${autoCompleted + 1}/${autoTotal}: ${output.width}×${output.height} → ${output.path}")
         }
@@ -4066,8 +4080,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         const val GALLERY_PREVIEW_CACHE_SIZE = 6
         const val AUTO_QUEUE_LIMIT = 15
         const val AUTO_BEAT_MS = 500L
-        /** 同名 JPG 等待配对 RAW 的窗口；超时仍无同名 RAW 即按单出 JPG 直接显影。 */
-        const val AUTO_PAIR_WAIT_MS = 1200L
+        /** 联机回传成对判定的就绪窗口：最后一张到达后安静这么久，仍无同名对端才按孤片收口。 */
+        const val AUTO_PAIR_SETTLE_MS = 2500L
         const val KEY_FRAME_ROLL = "frame_roll"
     const val KEY_FRAME_MANUAL = "frame_manual"
     const val KEY_MANUAL_FRAME = "frame_manual_number"

@@ -1187,3 +1187,22 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - 产物 53,617,526 B，SHA-256 `3D96790566782621B8F445A26482C6483AA63A3228C5F0256CFDBFF60B79D598`；归档 `C:\dev\rel\speklabcam-1.4.40-arm64-release-signed.apk`。
 - **已知边界**：成对 JPG 写入系统 MediaStore（系统相册可见），只是不写 App 图库行、不进显影链；索尼本就 JPG-only，按单出 JPG 入链；进程被系统回收后的完整恢复路径仍待真机后台长跑复核。
 - 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.40 未推送、未建 Release；4 个 presets json 仍未跟踪。
+
+## 1.4.41 / 1059（2026-12-09）双格式配对竞态修复：成批分组 + 就绪窗口 + 落稳判型 + 双路去重
+
+- **背景**：1.4.40 现场实测手机拍摄、相机单 RAW、单 JPG 回传/导入/显影均正常；RAW+JPG 双格式两次结果不一致——第一次两张都进图库与 `Pictures/SpeklabRaw` 但都没显影；第二次两张都进图库，却出了 3 个成片、来源分不清。判定为时序竞态而非固定分支走错：固定 1.2s 配对定时器不看 RAW 是否写盘落完，RAW 大、下载写盘慢于窗口时 JPG 被先判成孤片放行；配对槽位只在内存、跨轮询批次可能丢失；文件半截时读文件头判型可能翻转；事件回调与轮询两条 persist 入口可能重复持久化/入队。
+- **配对重构**（`EditorViewModel`）：
+  - 取消「每张 JPG 一条 1200ms 定时器」的槽位机制，改为按去扩展名同名归堆的 `autoArrivals` 缓冲；同批内成对（同名既有 RAW 又有 JPG）立即收口，**只入 RAW 进显影链，同名 JPG 全程不写 App 图库侧车、不显影**；
+  - 未成对的组由防抖清扫协程 `schedulePairSweep` 在最后一片到达后安静 `AUTO_PAIR_SETTLE_MS=2500ms` 再收口，窗口内仍孤片的单出 JPG / 单出 RAW 才按正常片入链；窗口随时被新到对端打断重计，不再干等固定时长；
+  - `autoDoneSet` 把已出片身份缓存在内存，入队前先查内存去重，不再每次入队重读 `auto-mode.json`；`autoPendingSet` 做队列内快速去重，出队同步移除。
+- **落稳判型**（`TheiaRoot.probeShot`）：文件名 + 类型判定前先读两次文件大小，间隔 250ms 且大小相等、>0 才视为落完；未稳定则本轮留在待导入队列下一轮再判，避免半截 RAW 读头失败翻转成 JPG。手机与联机两路都走该稳定判定。
+- **persist 双路去重**（`NikonTether`）：事件回调 `onAutoFileReceived` 与轮询 `onPhotoReady` 两条入口按「规范化文件名 + 字节数」记入 `recentPersisted`，重复投递同一帧直接跳过持久化与入队；重连时清空该表。
+- **改动文件**：
+  - `feature/editor/EditorViewModel.kt`：配对槽位 `PairSlot` 替换为 `AutoArrival` 归堆 + 成批收口/防抖清扫，done/pending 内存集合，常量 `AUTO_PAIR_WAIT_MS` 改 `AUTO_PAIR_SETTLE_MS=2500L`；
+  - `app/TheiaRoot.kt`：`probeShot` 返回 `Triple(name,isRaw,stable)`，两路未稳定不消费；
+  - `data/tether/NikonTether.kt`：`recentPersisted` 去重集 + connect 清空；
+  - `app/build.gradle.kts`：versionCode 1058→**1059**，versionName 1.4.40→**1.4.41**。
+- **装机取证**：无线 adb `install -r -g` Success；`versionCode=1059 / versionName=1.4.41`，`firstInstallTime=2026-11-24 11:49:04` 未变；monkey 拉起后进程存活（pid 8116），logcat 无 FATAL EXCEPTION / AndroidRuntime；签名 SHA-256 `a11fc44c…3713cc34b` 与上一版一致。
+- 产物 53,617,523 B，SHA-256 `F5F83215E1FE8A9F000F849ADDFF8CC4424339DE0640586BC7D579F5306DBABD`；归档 `C:\dev\rel\speklabcam-1.4.41-arm64-release-signed.apk`。
+- **已知边界**：成对 JPG 仍写系统 MediaStore（系统相册可见），只是不写 App 图库行；索尼 JPG-only 按单出入链；第三张成片的确切来源需真机双格式复测结合导出文件名与 logcat 复核；进程被系统回收后的完整恢复路径仍待后台长跑。
+- 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.41 未推送、未建 Release；4 个 presets json 仍未跟踪。

@@ -183,6 +183,9 @@ object NikonTether {
         _pendingImport.value = (_pendingImport.value + uri).distinct()
     }
 
+    /** 事件回调与轮询两条入口可能重复投递同一帧；按「文件名+字节数」挡住重复持久化与入队。 */
+    private val recentPersisted = mutableSetOf<String>()
+
     fun consumeImport(uris: List<Uri>) {
         val removed = uris.toSet()
         _pendingImport.value = _pendingImport.value.filterNot { it in removed }
@@ -600,6 +603,7 @@ object NikonTether {
         propsLoaded = false
         panelDiagDone = false
         deniedWrites.clear()
+        recentPersisted.clear()
         pollFails = 0
         pollBackoffMs = 2500L
         _cameraProps.value = emptyMap()
@@ -1246,9 +1250,12 @@ object NikonTether {
     private suspend fun persist(fileName: String, bytes: ByteArray): Boolean {
         val context = appContext ?: return false
         val name = normalizeName(fileName, bytes)
+        val dedupeKey = "$name:${bytes.size}"
+        if (!recentPersisted.add(dedupeKey)) return true
         // 原图一律落 Pictures/SpeklabRaw；是否成对、是否显影由上层自动流水判定。
         val item = withContext(Dispatchers.IO) { CameraImportStore.save(context, name, bytes) }
         if (item == null) {
+            recentPersisted.remove(dedupeKey)
             note("保存失败：$name")
             return false
         }

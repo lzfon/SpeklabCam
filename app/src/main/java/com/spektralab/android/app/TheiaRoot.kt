@@ -140,8 +140,8 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                     vm.persistReadPermission(uri)
                     if (vm.autoModeEnabled) {
                         // 手机出不了同名 RAW+JPG 成对：JPG/RAW 都直接进自动显影链。
-                        val (name, isRaw) = probeShot(context, uri)
-                        vm.onAutoArrive(uri, name, isRaw, fromPhone = true)
+                        val (name, isRaw, stable) = probeShot(context, uri)
+                        if (stable) vm.onAutoArrive(uri, name, isRaw, fromPhone = true)
                         return@forEach
                     }
                     var settled = false
@@ -196,7 +196,8 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                     var guard = 0
                     if (vm.autoModeEnabled) {
                         // 自动冲印模式：按同名 RAW+JPG 成对判定；成对 JPG 旁路，单出 JPG/RAW 入链。
-                        val (name, isRaw) = probeShot(context, uri)
+                        val (name, isRaw, stable) = probeShot(context, uri)
+                        if (!stable) return@forEach // 仍在写盘，留在待导入队列下一轮再判
                         if (vm.onAutoArrive(uri, name, isRaw, fromPhone = false)) {
                             NikonTether.consumeImport(listOf(uri))
                         }
@@ -363,18 +364,27 @@ internal fun TheiaRoot(vm: EditorViewModel) {
     BackHandler(enabled = vm.busy || vm.isExporting || vm.isBatchExporting) { }
 }
 
-/** 读文件名并判定是否 RAW，供自动流水按同名成对分组。 */
-private suspend fun probeShot(context: android.content.Context, uri: android.net.Uri): Pair<String, Boolean> =
+/** 读文件名、判定是否 RAW，并核对文件大小两次稳定才算落完；stable=false 表示仍在写，本轮跳过下一轮再判。 */
+private suspend fun probeShot(context: android.content.Context, uri: android.net.Uri): Triple<String, Boolean, Boolean> =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val name = runCatching {
             context.contentResolver.query(
                 uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null
             )?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else uri.lastPathSegment.orEmpty() }
         }.getOrDefault(uri.lastPathSegment.orEmpty()) ?: uri.lastPathSegment.orEmpty()
-        val isRaw = runCatching {
+        fun size(): Long = runCatching {
+            context.contentResolver.query(
+                uri, arrayOf(android.provider.MediaStore.MediaColumns.SIZE), null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getInt(0).toLong() else -1L } ?: -1L
+        }.getOrDefault(-1L)
+        val first = size()
+        kotlinx.coroutines.delay(250L)
+        val second = size()
+        val stable = first > 0L && first == second
+        val isRaw = if (stable) runCatching {
             com.spektralab.android.engine.RawDecoder.isRaw(context, uri, name)
-        }.getOrDefault(false)
-        name to isRaw
+        }.getOrDefault(false) else false
+        Triple(name, isRaw, stable)
     }
 
 /** 系统相机返回后，取比 [afterId] 更新的照片（最多 9 张，跳过本应用自己的导出）。
