@@ -133,8 +133,36 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                     kotlinx.coroutines.delay(500L)
                     waited++
                 }
-                fresh.forEach(vm::persistReadPermission)
-                vm.importPhotos(fresh, addToSession = true)
+                // 连拍 RAW 常常还在写就被我们抢来解码，于是弹「文件格式不受支持，或拍摄后文件还没写完」。
+                // 现在改成逐张办：先等这张真正落完（连续两次问 MediaStore 大小一致才算写完），再导入这一张，
+                // 办完才碰下一张。慢一点没关系，用户要的是别报错。
+                fresh.forEach { uri ->
+                    vm.persistReadPermission(uri)
+                    if (vm.autoModeEnabled) {
+                        // 手机出不了同名 RAW+JPG 成对：JPG/RAW 都直接进自动显影链。
+                        val (name, isRaw, stable) = probeShot(context, uri)
+                        if (stable) vm.onAutoArrive(uri, name, isRaw, fromPhone = true)
+                        return@forEach
+                    }
+                    var settled = false
+                    var lastSize = -1L
+                    repeat(24) {
+                        if (settled) return@repeat
+                        val size = runCatching {
+                            context.contentResolver.query(
+                                uri, arrayOf(android.provider.MediaStore.MediaColumns.SIZE), null, null, null
+                            )?.use { c -> if (c.moveToFirst()) c.getInt(0).toLong() else -1L } ?: -1L
+                        }.getOrDefault(-1L)
+                        if (size > 0L && size == lastSize) settled = true else {
+                            lastSize = size
+                            kotlinx.coroutines.delay(500L)
+                        }
+                    }
+                    var guard = 0
+                    while (!vm.importPhotos(listOf(uri), addToSession = true) && guard < 40) {
+                        kotlinx.coroutines.delay(500L); guard++
+                    }
+                }
                 route = AppRoute.Editor
             }
             // 没拍、取消拍摄或照片还没进相册时静默返回，不再弹提示。
@@ -154,13 +182,34 @@ internal fun TheiaRoot(vm: EditorViewModel) {
             val fresh = NikonTether.pendingImport.value.distinct()
             if (fresh.isNotEmpty()) {
                 var waited = 0
-                while ((vm.busy || vm.isApplyingEdits || vm.isExporting || vm.isBatchExporting) && waited < 20) {
+                while ((vm.busy || vm.isApplyingEdits || vm.isExporting || vm.isBatchExporting) && waited < 40) {
                     kotlinx.coroutines.delay(500L)
                     waited++
                 }
                 fresh.forEach(vm::persistReadPermission)
-                vm.importPhotos(fresh, addToSession = true)
-                NikonTether.consumeImport(fresh)
+                // importPhotos 忙的时候是直接拒收的。上一版不管有没有收都 consumeImport，
+                // 等于把这批已经从机身回传的照片从队列里抹掉——工作台与照片图库自然都见不到。
+                // 现在只有真启动了才清队列，没启动就留在原地等下一轮。
+                // 一张彻底办完再办下一张：一批同时进暗房会互相抢写，机身那边还没落完就解不开 RAW，
+                // 现场那句“拍摄后文件还没写完”就是这么来的。等下一张办完再动，慢一点没关系。
+                fresh.forEach { uri ->
+                    var guard = 0
+                    if (vm.autoModeEnabled) {
+                        // 自动冲印模式：按同名 RAW+JPG 成对判定；成对 JPG 旁路，单出 JPG/RAW 入链。
+                        val (name, isRaw, stable) = probeShot(context, uri)
+                        if (!stable) return@forEach // 仍在写盘，留在待导入队列下一轮再判
+                        if (vm.onAutoArrive(uri, name, isRaw, fromPhone = false)) {
+                            NikonTether.consumeImport(listOf(uri))
+                        }
+                    } else {
+                        while (!vm.importPhotos(listOf(uri), addToSession = true) && guard < 40) {
+                            kotlinx.coroutines.delay(500L); guard++
+                        }
+                        // 自动修图关着也要在照片图库看得到这几张：当场补建图库记录（工作台由上面那句负责）。
+                        vm.ensureTetherLibraryRows(listOf(uri))
+                        NikonTether.consumeImport(listOf(uri))
+                    }
+                }
             }
         }
     }
@@ -288,12 +337,7 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 onOpenEditor = { route = AppRoute.Editor },
             )
             AppRoute.ExportTasks -> ExportTasksScreen(vm, onBack = { route = AppRoute.Home }, modifier = Modifier.fillMaxSize())
-            AppRoute.Settings -> SettingsScreen(settingsController, onBack = { route = AppRoute.Home },
-                workspace = com.spektralab.android.data.diagnostics.DiagnosticReport.Workspace(
-                    photos = vm.photos.size, hasPhoto = vm.hasPhoto, raw = vm.currentIsRaw,
-                    previewWidth = vm.lastResult?.width ?: 0, previewHeight = vm.lastResult?.height ?: 0,
-                    exporting = vm.isExporting || vm.isBatchExporting,
-                ))
+            AppRoute.Settings -> SettingsScreen(settingsController, onBack = { route = AppRoute.Home })
             AppRoute.About -> AboutScreen(onBack = { route = AppRoute.Home }, modifier = Modifier.fillMaxSize())
           }
         }
@@ -319,6 +363,29 @@ internal fun TheiaRoot(vm: EditorViewModel) {
     }
     BackHandler(enabled = vm.busy || vm.isExporting || vm.isBatchExporting) { }
 }
+
+/** 读文件名、判定是否 RAW，并核对文件大小两次稳定才算落完；stable=false 表示仍在写，本轮跳过下一轮再判。 */
+private suspend fun probeShot(context: android.content.Context, uri: android.net.Uri): Triple<String, Boolean, Boolean> =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val name = runCatching {
+            context.contentResolver.query(
+                uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else uri.lastPathSegment.orEmpty() }
+        }.getOrDefault(uri.lastPathSegment.orEmpty()) ?: uri.lastPathSegment.orEmpty()
+        fun size(): Long = runCatching {
+            context.contentResolver.query(
+                uri, arrayOf(android.provider.MediaStore.MediaColumns.SIZE), null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getInt(0).toLong() else -1L } ?: -1L
+        }.getOrDefault(-1L)
+        val first = size()
+        kotlinx.coroutines.delay(250L)
+        val second = size()
+        val stable = first > 0L && first == second
+        val isRaw = if (stable) runCatching {
+            com.spektralab.android.engine.RawDecoder.isRaw(context, uri, name)
+        }.getOrDefault(false) else false
+        Triple(name, isRaw, stable)
+    }
 
 /** 系统相机返回后，取比 [afterId] 更新的照片（最多 9 张，跳过本应用自己的导出）。
  *  只收「已写完」的条目：IS_PENDING=0 且大小>0，并读文件头确认不是半截文件，

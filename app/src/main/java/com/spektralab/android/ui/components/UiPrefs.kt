@@ -18,6 +18,8 @@ object UiPrefs {
     private const val KEY_GALLERY_VIEW = "gallery_view_mode"
     /** 图库与首页宫格共用的排列方式 id：import / date_asc / date_desc，对应 PhotoSortOrder。 */
     private const val KEY_LIBRARY_SORT = "library_sort"
+    /** 相机联机图库页单独一份排列方式：不跟首页串味，但三档口径完全一致。 */
+    private const val KEY_CAMERA_GALLERY_SORT = "camera_gallery_sort"
     const val GALLERY_LIST = "list"
     const val GALLERY_GRID_3 = "grid3"
     const val SORT_IMPORT = "import"
@@ -71,6 +73,13 @@ object UiPrefs {
     var librarySortId by mutableStateOf(SORT_IMPORT)
         private set
 
+    /**
+     * 相机联机图库页的排列方式，三档口径与首页一致（import / date_asc / date_desc）。
+     * 默认按日期新→旧：联机拍摄要的就是刚拍的那几张在最上面，日期分隔条也因此默认生效。
+     */
+    var cameraGallerySortId by mutableStateOf("date_desc")
+        private set
+
     fun attach(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -91,6 +100,17 @@ object UiPrefs {
         galleryViewMode = if (p.getString(KEY_GALLERY_VIEW, GALLERY_LIST) == GALLERY_GRID_3) GALLERY_GRID_3 else GALLERY_LIST
         librarySortId = p.getString(KEY_LIBRARY_SORT, SORT_IMPORT).orEmpty()
             .takeIf { it == "date_asc" || it == "date_desc" } ?: SORT_IMPORT
+        cameraGallerySortId = p.getString(KEY_CAMERA_GALLERY_SORT, "date_desc").orEmpty()
+            .takeIf { it == SORT_IMPORT || it == "date_asc" } ?: "date_desc"
+    }
+
+    /** 相机联机图库页换排列方式；只认这三档，别的值一律当默认的日期新→旧。 */
+    fun updateCameraGallerySortId(value: String) {
+        cameraGallerySortId = when (value) {
+            SORT_IMPORT, "date_asc" -> value
+            else -> "date_desc"
+        }
+        prefs?.edit()?.putString(KEY_CAMERA_GALLERY_SORT, cameraGallerySortId)?.apply()
     }
 
     fun updateGalleryViewMode(value: String) {

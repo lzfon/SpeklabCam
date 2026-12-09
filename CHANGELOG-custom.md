@@ -854,3 +854,363 @@ MINOR 版：把测试线 r56–r66 的成果整体折回正式身份（`com.spek
 - 自检结论：`clean assembleRelease` / `assembleDebugAndroidTest` 均通过，`lintVitalRelease` 无致命项；
   证书 SHA-256 仍为 `a11fc44c…3cc34b`，老用户覆盖升级；本仓无 JVM 单元测试，验证仍以真机为准。
 - 尚未做：VirusTotal 复检；从测试线 `com.spektralabcam.revamp` 切到正式包的数据迁移（两包并存，不自动迁移）。
+## 2026-12-06 追加（未发布 · 1.4.1 / versionCode 1018，已编译 + 已装机 PLJ110）
+
+**基线重置**：上一轮 1.4.0（versionCode 1017，提交 2d18c12 + 7d9d4f3）按你的要求整体作废，
+main 退回 1.3.9 的存档快照（15083ef），改动在快照之上重做为单个提交 d6fa5f2；
+作废的两个提交保留在分支 `snap/r69-1017` 上，随时可回看，不再参与发布线。
+版本号从 1016 直接跳到 1018（1017 已被那个包占过，按「只加 1、永不复用」的规矩不再回用）。
+
+### 尼康 USB 联机：与无线功能对等
+
+- 旧的 `UsbPtpClient`（只能取景 + 快门）删除，换成新引擎 `data/tether/nikon/NikonUsbTether.kt`，
+  复用本仓通用 PTP 栈（`ptp/PtpProtocol.kt` + `ptp/AndroidUsbPtpTransport.kt`，佳能/索尼同一套）。
+  USB 档现在与无线一样：读写拍摄参数（0x1014/0x1015/0x1016）、读相机图库
+  （0x1004→0x1007→0x1008→0x100A/0x1009）、按快门（0x9207）、取景（0x9201/0x9203/0x9202）、
+  触摸对焦（0x9206）、新照片自动回传。
+- 新照片识别用**对象句柄差集**看门狗，不依赖 PTP 中断事件（尼康部分机身不发 ObjectAdded，
+  中断端点还会跟取景抢链路）；连上时先记机身基线，之后多出来的句柄才算新片。
+- 读卡补了关联对象（0x3001 目录）递归下钻，最多三层——机身只把 DCIM 回成一个文件夹时，
+  不递归就一张都读不出来。
+
+### 本轮六类真机问题
+
+1. **点连接一直「连接中」，要点第三下才连上**：根因是旧 connectDevice 开头先 disconnect，
+   释放动作被异步扔进另一个协程掐死刚建立的新会话；界面那侧「连接中」是局部
+   `rememberSaveable`，永不回退。现在 `NikonTether` 出 `connecting` 状态流 + 20 秒看门狗，
+   界面只订阅它；`usbOpening` 防重入。
+2. **首次授权要点第二次**：ColorOS 上 USB 授权广播可能不回调，补 400ms 轮询
+   `UsbManager.hasPermission`（最多 20 秒）兜底，点一次允许就自己连上。
+3. **断开再连参数全「—」、必须重启相机**：`PtpSession` 会话号永远是 1，且 disconnect 把
+   CloseSession 异步后置——新会话先开、旧会话的关闭后到把它关掉，机身侧留死会话。
+   现在会话号进程内递增、复用前先对旧号补发 CloseSession、失败的尝试自己归还已 claim 的
+   USB 接口、openUsb 开头先 join 上一轮收尾（最多 8 秒）。
+4. **快门报 0xffffffff**：那不是机身码，是 `Integer.toHexString(-1)`（会话没开成或抛的不是
+   PTP 响应异常）。命令现在返回 `CommandOutcome(ok, code, detail)`，报错带真实原因；
+   取快门先把帧流停稳再发 0x9207（取景在跑时抢同一条 bulk 管线常回 0x2019 并留响应相），发完接回取景。
+5. **关掉取景后图库读不出、断开连不回**：`stopLiveView` 从别的协程往帧流中间插 0x9202，
+   帧协程被取消时停在「数据相已读、响应相未读」，滞留容器让之后每条命令都报错且永不自愈。
+   现在取景起停只由一支常驻协程按意图位 `liveWanted` 执行；管线错只标一次污染并在下一条命令前
+   换号重开会话自愈；`PtpTransport` 加默认方法 `drainUntilResponse()`（SPEKLAB-PATCH）把滞留容器读干净。
+6. **自动取回没进照片图库**：图库那条行是自动修图落库（`ensureSmartParams`→`EditStore.saveIfAbsent`）
+   时才建的，而 `queueSmartDevelop` 每次导入都 cancel 上一张，连拍时一张都跑不完。
+   现在队列改累加（`smartPending`），不再互相取消；`importPhotos` 返回 Boolean，
+   TheiaRoot 只有真启动了才 `consumeImport`（空闲等待放宽到 20 秒）；导入后强制 `savedPhotos.refresh()`。
+   落盘仍然进 MediaStore 自定义桶，所以「工作台 + 照片图库 + 系统相册自定义路径」三处都有。
+
+### 口径修正（与上一版的差别）
+
+- **取景默认关闭**：连上不再自动开取景，要看画面自己到「控制与取景」页点开。
+- **连拍排队只在取景打开时生效**（按设置页开关处说明执行，上一版擅自放宽了，这次改回来）：
+  取景关着 → 拍摄的照片照常自动取回；取景开着 → 只记在机身，攒够后一键「回传本组」。
+  「回传本组」按钮条件恢复为 `hold && liveActive && held > 0`，副标题同步。
+- **相机图库页去掉「新→旧」那个按钮**，换成与首页一致的「排列」三档菜单
+  （按导入顺序 / 日期 旧→新 / 日期 新→旧，独立存档键 `camera_gallery_sort`，默认日期新→旧）；
+  按日期排序时插日期分隔条——日期栏右侧折叠按钮 + 当天张数，长按多选态同一位置变「全选本日 /
+  取消本日」，折叠位离开页面即清空，全部复用首页那套 `LibraryDayDivider` / `LibraryDayCollapse`。
+  尼康不回日期（`GetObjectInfo` 返回 0）的文件不插假日期，单独收到最后一段「机身未报日期」按机身顺序排。
+
+### 取证
+
+- `note()` 同步镜像到 logcat（TAG `SpekLabTether`）：`adb logcat -s SpekLabTether` 现场可抓。
+
+### 已知边界
+
+- 图库行仍由自动修图（或手动保存）创建：关掉「自动修图」时，回传照片进工作台与系统相册，
+  照片图库里还是没有。要不要放宽成导入即建图库行，等你拍板。
+- USB 侧 bulkTransfer 超时 10 秒不可中断，极端卡死时自愈要等这一发超时走完。
+## 2026-12-06 追加（未发布 · 1.4.2 / versionCode 1019，编译通过；装机待发）
+
+1.4.1 真机三条反馈的定位与修法：
+
+1. **快门仍报错，但报错文字换成 `Value -1 does not fit in an unsigned 32-bit field.`**：
+   这条异常来自本仓 PTP 打包处的 `putU32` require（`ptp/PtpProtocol.kt`），命令根本没到机身——
+   尼康 0x9207 的「按下并释放」参数原话是有符号 -1，而 PTP 参数域一律按无符号 32 位编码。
+   改成补码等价写法 `AF_RELEASE_ALL = 0xFFFF_FFFFL` 发出。**上一条 0xffffffff 与此条同源**：
+   前一版是命令没发出去被记成 -1 再 hex 出来，这一版已经把原因如实报出来了。
+2. **四个参数闪一下又变「—」**：第一轮 0x1014 描述拿到的是机身自己列出的档位值（认得出档名），
+   2.5 秒后那轮 0x1015 报回一个**不在它自己档位表里**的数，界面查不到档名就刷成「—」。
+   现在 `pollOnce` 先过 `showsFineAt`（枚举位必须落在 options 里、范围位落在 min..max、
+   两者都没有的只认非零），不合格的原始值不覆盖上一次的好值，并在日志里点名是哪一位。
+3. **相机图库一读取就闪退**：读卡新加的关联目录（0x3001）递归与根目录句柄可能报同一个对象，
+   界面按 handle 当 LazyColumn 的 key，撞 key 就是 `Key ... was already used` 直接崩。
+   引擎侧（`emitted`）与界面侧（`cameraRows` 入口 `seenHandles`）各加一道按句柄去重。
+4. 顺带：轮询连续三轮问不出值而链路还在（多半是刚自愈重开过会话）就把参数描述整块重读一次，
+   自愈后面板会自己回来，不用重连。
+
+装机：本轮手机无线调试端点已掉线（`adb devices` 为空），没有直推；包体
+`C:\dev\rel\speklabcam-1.4.2-arm64-release-signed.apk`，
+SHA-256 `FDD574C9C055CD2BB8D777E5F571205A2DB773135137B71E34FF4C48FF0DD381`，
+签名与前几版同一把钥匙（证书 SHA-256 `a11fc44c…c34b`），可直接覆盖 1018。
+## 2026-12-06 追加（未发布 · 1.4.3 / versionCode 1020，编译通过；装机待发）
+
+两个等你拍板的口径按你的答复落地：
+
+1. **联机回传的照片当场进「照片图库」**（同时照旧在后台进工作台）：
+   原来那一行只在自动修图分析落库（`EditStore.saveIfAbsent`）时才建，所以关掉自动修图、
+   或分析被打断，照片图库里就一直缺这几张。新增 `EditorViewModel.ensureTetherLibraryRows(uris)`，
+   由 `TheiaRoot` 在联机导入成功后调用——**自动修图开着时不抢跑**（提前写默认值会让
+   `ensureSmartParams` 把已存在记录当成结果直接返回，建议参数反倒套不上去），
+   只在自动修图关闭时补一条默认记录并 `savedPhotos.refresh()`。
+2. **机身不回日期的那批按 IMG_ 序号推日期**：相机图库页分组时，
+   `dateModified == 0` 的文件取「文件名尾部序号最邻近的那张有日期文件」的日期顶上
+   （`cameraSeq` + `inferDayBySequence`）；同一次拍摄的 JPG/NEF 序号相同，自然并进同一天；
+   距离相等取更晚的那天（连拍里没日期的那张通常是后写入的）。
+   整卡一张有日期的都没有时不猜，退回「机身未报日期」那一段。
+
+装机：本轮手机无线调试端点仍然掉线（`adb devices` 空），未直推。包体
+`C:\dev\rel\speklabcam-1.4.3-arm64-release-signed.apk`，
+SHA-256 `3659539F96EAAFE13854D06391A9BF2838E6B97704010C51847C8F580D69C9CC`，
+签名与前几版同一把钥匙（`a11fc44c…c34b`），可直接覆盖 1018 / 1019。
+
+## 1.4.4 / 1021（r73，2026-12-06）USB 触摸对焦不再断线 + 参数四格补读 + 相机图库顶栏改造与拖选 + 逐张导入
+
+用户据 9 张真机截图提的九条里，本轮落地 ①②③④⑤⑥⑦⑨，⑧（照片图库同名重复条目）留下一轮单独动数据层。
+
+- **触摸对焦不再把整条 USB 打挂（①②⑥⑦）**：现场链路是 0x9206 回 `0x2006`（参数不支持）→ 管线错位 → 自愈重开撞上 `0x201e SessionAlreadyOpen` → 自愈失败 → 全线断开，只能重启相机。现在三层一起收：
+  1. `call()` 读到错相容器时，先用 `drainUntilResponse()` 把多出来的包吃掉，吃干净就不算污染，不重开会话；
+  2. `touchFocus()` 改成取景先让路（与快门同口径），再按无线侧那套候选写法依次试：0x9205 像素 → 0x9206 像素 → 0x9205 千分比 → 0x9206 千分比，命中再补一发 0x90C1 AF 驱动；机身回 0x2002/0x2005/0x2006 只算「这种写法不对」，换下一种，绝不升级成链路故障；
+  3. `OpenSession` 被拒 `0x201e` 时先 `sweepStaleSessions()`：把旧会话号、进程内整段序号、历史版本用过的 1 逐个补发 CloseSession 再重开，不再直接判死。
+- **参数四格不再整场是横线（⑤）**：根因不是读不到，而是 `refreshProps()` 一失败也把 `propsLoaded` 钉成 true，之后所有「补读一次描述」都被 `if (propsLoaded && !force)` 挡回去，而轮询只问当前值、面板没有档位表它压根不开口。现在空读不置位、`pollOnce` 见面板空着按节流（每 3 支轮询）强制重读整块描述、进页面时面板为空也直接 `force=true`。
+- **相机图库顶栏（③④）**：撤掉同一行的「相机存储卡」标题；排列按钮文案改成「按日期排列↑」（新在上，就是原来的「日期 新→旧」）/「按日期排列↓」（旧在上）/「按导入顺序」；「取消全选」改成「取消」；顶栏给 `spacedBy(2.dp)` 且每个文案锁 `maxLines=1 / softWrap=false`，按钮再不会被挤成一列竖字。
+- **相机图库拖动连续选择（③④）**：接首页同一套 `DragMultiSelect` 机械式（按住够 `longPressTimeout` 之后才动才进扫选、提前移动整轮交回子节点），扫过哪一行勾上哪一行。
+- **回传/连拍导入改逐张（⑨）**：联机回传与系统相机连拍都不再一批齐进暗房 —— 每张先等 MediaStore 里 size 连续两次一致（最多 12 秒）再导入，导入被忙挡住就原地等下一轮（最多 20 秒），办完一张才碰下一张；暗房侧 `RAW open:` 类失败不再弹「出错了」，改成轻提示 + 1.5 秒后自动重解，同一张最多 8 轮，实在解不开才给原来的提示。
+
+## 1.4.5 / 1022（r74，2026-12-06）首连参数立刻出值 + 按曝光模式锁死机身自定的格子 + 触摸对焦不再一点就掉线 + 相机存储卡标题复位 + RAW 静默等待
+
+用户据 6 张真机截图（21:44~21:54）提的 5 条全部落地。
+
+- **刚连上参数四格是横线，切页面回来才有值**：根因是 `NikonTether.refreshProps()` 开头那句 `if (!connected.value) return` —— `connected` 是无线侧那条 StateFlow，USB 连接尾部紧接着调用时主线程还没把它派发成 true，这一读被白白挡掉；切页面回来靠 `LaunchedEffect(currentTab, connected)` 才补读成功。现在门禁只看引擎自己的 `linkUsable`（真无线那条另有 `client.isConnected` 把关），USB 一连上四格当场出值。
+- **按曝光模式锁格**（用户判词：「我是光圈优先，是不能调整快门速度的，但快门没有锁定可以手动设置，这个逻辑不通导致崩溃掉线了。让应用识别拍摄模式，不能手动设置时就锁死，根据相机自己的参数确定。」）：`cellLockedByMode()` 按 0x500E 曝光模式判定 —— A 档锁快门、S 档锁光圈、P/AUTO（含场景与 U 档）两格都锁，M 档全放开。被锁的格子在「连拍导出」和「取景拍摄」两页都灰显、右侧标「机身」二字、点击只出提示不再下发；数据层 `writeProp` 同步拦一道，就算 UI 漏了也不会再往机身写它不认的值（现场日志 `USB 参数写入被拒：0x500d = 400` → 管线错位 → 自愈撞 0x201e → 断开，这条链从源头掐断）。
+- **触摸对焦不再一点就掉线**：现场是第 1 种写法 `0x9205 像素 354,251` 回 `0xa00b` 就 break，四种写法只试了一种，接着管线残留包 → 自愈 → 0x201e → 断开。本轮三处收口：取景没开着直接短路返回（机身只在取景中认这条命令）；候选码过滤只把「压根没回包」当终止条件，0xa00b 这类叫不出名字的拒绝改判「这种写法不对，试下一种」；四种全不认只在日志写一行「这条链路照常可用」，不再牵连其它功能。
+- **0x201e 的真解法**：PTP 机身在 SessionAlreadyOpen 响应的 Param[0] 里回传的是它手里那个**已存在的会话号**，而 `PtpResponseException` 只有码、不带参数，所以永远猜不到号。现在正式 OpenSession 之前先用 transport 手工探一发（自己带交易号发 OpenSession、自己收容器），探到 0x201e 就照它给的号补 CloseSession 再开；探到 OK 说明会话干净，把自己刚开的关掉让 `PtpSession.initialize()` 正式开。原来的 `sweepStaleSessions` 猜号降级成兜底。
+- **相机图库顶栏**：按用户新口径恢复「相机存储卡」标题，原样式原位（15sp 半粗、排在最左），排列按钮紧跟其后；三档文案与拖选保持上一轮不变。
+- **RAW 没写完**：去掉所有轻提示，只静默等待重解（日志留痕），不再有任何弹窗或 toast。
+
+## 1.4.6 / 1023（r75，2026-12-06）修 1.4.5「点连接直接连不上」：撤掉会话预探测 + USB 授权回调收口
+
+这一版是回滚性质的修复 —— 1.4.5 引入的「正式开会话前先探一发」把首连搞死了。
+
+- **首连卡在「正在连接相机…」不动**：r74 那个探测用的是**我们正式要用的会话号**，等于 OpenSession(id) → CloseSession(id) → 再 OpenSession(id)。Z50 面对同一个号的开→关→再开不应答，而那发收包要等满 10 秒超时、失败后还要走猜号清扫（一串号每个都可能等满超时），整条首连就挂在那里几十秒到一两分钟，日志一条都不出（现场 22:16~22:17）。现在：干净链路**不多发任何一个包**，探测只在机身真回 0x201e 之后做，并且改用远离 SESSION_SEQ 的**探针会话号**（0x7FFFFFFE），每段收发都带 3 秒硬超时，探不到就放弃；清扫不再猜一串连号。
+- **点了「确定」还被记成「USB 权限被拒绝」**：授权 PendingIntent 的 requestCode 一直是 0，上一轮那次授权（哪怕回的是拒绝）会在这一轮才飘回来串台。现在每次授权都带轮次号（requestCode 递增 + FLAG_CANCEL_CURRENT，Intent 里塞 attempt），回调对不上号就只记一句「过期的授权回调，忽略」；广播不再闭包 device（重新插拔后那是过期对象），改读当前待授权设备。
+- **等不到授权不再干挂着**：20 秒轮询兜底到点给明确一句「弹窗里点『允许』（可勾 always allow），再点一次连接」并把「连接中」状态放掉。
+- **开会话失败必须有话**：0x201e 现场会把机身回的码原样写进日志，清完残留仍开不起来时把异常类名与消息也写进日志，不再出现「卡住但一句都没有」。
+
+## 1.4.7 / 1024（r76，2026-12-06）参数被空描述刷掉 / A 档误锁光圈 / 锁定格配色 / 触摸对焦学到不认就停用
+
+用户 22:38 的截图把三件事同时摊开：连上后参数**闪一下又没了**（切页面回来又出现）、光圈和快门**两格都被锁**、点对焦**四种写法都不认还断线**。逐条对到代码行：
+
+- **参数闪一下消失**：不是上一版那个 `connected` 门禁，是 `refreshProps()` 的 USB 分支**整块替换**面板 —— 机身忙的那一轮 `GetPropDesc` 回上来的当前值是 0（压根没填），旧写法把四个格子一起刷成「—」；切页面回来触发重读才又出现。现在按格合并：新描述这一格的当前值不可信（过不了机身自己公布的档位表）就留着上一轮那个好值，档位表 / 可写位照常更新，并写一行「这轮描述里当前值不像话」。
+- **A 档为什么把光圈也锁了**：`modeName()` 里 raw=3 被写成「AUTO」，而界面那张 `enumLabel()` 表里 3 是「A」—— 两张表不一致，于是光圈优先被判成 P/AUTO 那一类，两格一起锁。现在 `modeName()` 与 `enumLabel()` 同一张码表，锁格口径严格按拍板：**A 只锁快门、S 只锁光圈、P/AUTO 两格都锁、M 与 U1/U2 全放开、认不出来的码全放开**（拦错一格的代价就是「手机改了→机身回 400→管线错位→掉线」）。
+- **格名后面不要「· 机身」**：按用户口径去掉，锁没锁只体现在点不点得开。
+- **锁定格的颜色**：上一版刷成次要灰，看上去像没读到值；现在**照旧用主题绿**，只是不弹档位列表。
+- **触摸对焦不再一点就断线**：现场 0x9205 像素回 `0xa00b`、0x9206 连写都写不进去（`Android USB bulk write failed on endpoint 0x2 (result -1)`），链路就此判死。机身对这条 vendor 命令的反应就是掀链路，光记日志不顶用 —— 现在**四种写法全被拒就立即拉黑**：本进程内再点一下只回一句「这台机身的 USB 不认屏幕点对焦，已停用」，一个字节都不发（重启 App 会重新探测一次，换机身/换无线不受影响）。
+- **自愈多一档**：`describe` 里带 bulk write / bulkTransfer 的失败属于传输层被甩，隔 1.2 秒整条链路重开一次再判死；会话级重开救不了这种情况。
+
+## 1.4.8 / 1025（r77，2026-12-06）首连参数不出值的真根因是 USB 没起轮询 / 0x201e 改通配关会话 / 触摸对焦照无线侧收口 / 非五档一律只读
+
+用户 23:09 的截图否证了两条上一版写死的假设，并给出第三条拍板口径。四条都对到代码行：
+
+- **首连参数四格「—」（已第 3 次提）真根因不在门禁、也不在合并**：`startPolling()` 只挂在**无线**那条 `onConnected()` 回调里，USB 走的是 `client.publishConnected(true)` 直接置状态，**从来没起过轮询**。于是连接尾部那一次 `GetPropDesc` 一旦空手而归（机身还没醒透），或者四项描述齐全而 Current 全是 0，之后就没有任何人会再读一遍 —— 用户「切一下页面再切回来就出值」走的正是 `CameraLinkScreen` 里 `LaunchedEffect(currentTab, connected)` 那次 force 重读。r74 改的 `connected` 门禁与 r76 改的按格合并都在治别的地方。
+  现在：① USB 连接尾部补 `startPolling()`，轮询判据同时认 USB 链路（`connected.value || (usingUsb && usbEngine?.isConnected())`），USB 断开时 `stopPolling()`；② 补读判据从「面板是否为空」改成「USB 四格里有几格拿到**可信当前值**」（新增 `usbTrustedCells` / `PanelProp.trustedCells`，口径与 `showsFineAt` 一致），首读阶梯与每三支轮询的节流补读都按这个判据走，`propsLoaded` 也只有出够三格才钉成 true。日志补上「已读取 N 项拍摄参数，出值 M 格（第 X 轮）」。
+- **0x201e 自愈**：r74/r75 赌「0x201e 响应的 Param[0] 里带着机身挂着的会话号」，现场明确否证 —— 探针那发同样只回 0x201e、**一个参数都没带**（日志「机身回 0x201e 却没带会话号」），回退去关我们自己的旧号也没用，`0x1002` 照样 `SessionAlreadyOpen` → 自愈失败 → USB 断开。改按 PTP 规范的**通配口径**：`CloseSession(0)` 关的就是「当前会话」本身、与号无关，再补关本轮正式号与上一轮旧号；每清一轮重试一次 `initialize`，最多三轮，第二轮前把 transport 整条推倒重建（重新要接口）—— 号关不干净多半是管线本身错位。每一发限 1.5 秒，第一发就没等到回包本轮立刻收手，避免回到 r74 那种首连挂几十秒。删掉探针与猜连号那两套（`clearStaleSessionByProbe` / `sweepStaleSessions` → `clearBodySessions`）。
+- **触摸对焦照无线那份已验证的实现收口**：无线侧 `NikonPtpClient.focusAt` 的候选是 **0x9205 像素 → 0x9205 千分比 → 0x9206 像素 → 0x9206 千分比 → 0x9205 翻转Y**，命中 0x2001 即停，之后补一发 0x90C1 驱动 AF；USB 侧原来少了「翻转Y」这一发，且每发被拒后**把管线上多出来的包留给下一条命令**，于是「对焦 → 污染 → 下一条命令自愈重开会话 → 撞 0x201e → 整条 USB 判死」。现在候选顺序与判定完全对齐无线，并且每发被拒**当场**收残留包（`drainUntilResponse`，限 2.5 秒）：收干净就不算污染，收不干净就停在这里不再往下发 —— 对焦失败绝不再拖垮链路。四种写法全被拒即拉黑的保险照旧保留。
+- **档位锁格口径收严（用户拍板：「一旦这个参数机身上是不能设置的，我在手机设必错误并掉线」）**：只有 **A / S / M / P / AUTO** 五档的参数手机能跟着设；**其余一切档位**（场景、特效、夜景、U1/U2，以及认不出来的模式码）光圈与快门**一律锁死，只留 ISO 可调**，值照常回显机身。上一版对未知档位「一律不锁」方向是反的。档位还没读到（null）仍先不锁，免得刚连上那半秒整块变灰。
+
+## 1.4.9 / 1026（r78，2026-12-07）参数回空按格整格保留 / 首连阶梯取最优 / 对焦对齐无线不停取景 / 传输层坏即停候选
+
+现场两张截图：① 触摸对焦报错后整条 USB 掉线；② 连上后参数四格闪一下又消失，切页面刷新才出现。前几轮局部修补未根治，本轮按无线对照链路重新静态排查后落地以下改动；对焦掉线的协议层根因仍待现场 logcat 佐证。
+
+- **参数回空（按格合并修口径）**：上一版「新格不可信就留旧值」只保留了 `current`，旧格的**档位表 / 可写位 / 数据类型**仍被这一轮 fresh 的空域覆盖 —— 于是旧 current 落进空 options，界面照样算不出档位、显示横杠。现在新格不可信时**旧格整格原样保留**（含 options/min/max/step/writable/dataType），只有新格可信才整体换新。
+- **首连阶梯取最优一轮**：原来三轮 `readPanel` 后用最后一轮的结果，后面读到更差的一轮会把前面好值覆盖。改为累积 `best`：哪一轮可信格数最多就留哪一轮；轮询间隔 800ms 缩到 500ms。
+- **读描述逐项喘息**：`readPanel` 每读一个属性前 `delay(40)`（无线侧每项 80ms），降低机身忙时回半截包的概率。
+- **清无线阶段残留文案**：USB 连上后把 `_transfer` 里无线阶段留下的「正在连接 192.168.1.1」清掉（图二那行残留）。
+- **对焦对齐无线：不再先停取景让路**：无线侧 `NikonPtpClient.focusAt` 在帧流中间直接发命令、不停取景；USB 上一版却先把 `liveWanted=false` 等取景停下再发，停取景收尾的 `0x9202` 与对焦命令抢同一根 bulk 端点，残留帧容易把命令顶错位。对焦改为取景中直接发（快门 `0x9207` 仍保留停取景让路，0x2019 教训不变）。
+- **传输层已坏当场收手**：候选结果 detail 命中 `bulk` / `endpoint` / `attached`（bulk read/write -1、端点停摆、设备已脱离）立即 `break`，不再把剩余候选一发发出去撞自愈重开会话、把整条链路判死。
+
+### 仍待现场取证（未写成结论）
+- `0xffffffff` 回码强烈提示解包错位（DATA 残留/填充字节被当 RESPONSE 头解），但错位容器的类型/事务号/长度还没拿到现场 trace；`0x9205/0x9206` 参数编码是否与 Z50 USB 固件期望一致也待核对。
+- 自愈/0x201e 会话清扫路径本轮未动。
+
+## 1.4.10 / 1027（r79，2026-12-07）参数闪空堵死无线回退分支 / 二次取回同一文件落盘去重
+
+现场两条反馈：① 连上后参数四格闪一下消失，停在连拍导出页，几秒后才刷新出来；② 照片图库同一张相机照片导入两次，只出现在 RAW 上（手机拍的 JPG 不重复）。触摸对焦本轮确认已实现。
+
+- **参数闪空：竞态下走了无线分支，被空/坏描述整块刷面板**。日志里那几条 `参数 raw=-1`、`type=0xffffffff`、`没有放行参数（无线 profile 限制）` 来自 `refreshProps` 的**无线分支**（`client.readPanelProps()`），而不是 USB 读取。USB 连接的竞态窗口里引擎还没就绪时，一次 refreshProps 落进无线分支，无线 socket 此刻不代表机身，`applyDescs` 又整块替换 `_cameraProps`，于是 USB 刚读到的好值被空描述盖成横杠，轮询几秒后再补回来。
+  现在：① 分支从严——`usingUsb` 时只认 USB 引擎，未就绪直接等下一轮，**绝不回退无线 client**；无线分支前再加一道 `if (usingUsb) return` 双保险。② `applyDescs` 改成按格合并：新格不可信就保留旧格整格（档位表/可写位/类型），与 USB 分支同一口径，任何一轮空描述都不再整块刷空面板。
+- **关于「能不能连上就直接出参数」**：机身刚连上要走一轮 `GetPropDesc` 四项，这个物理读取省不掉（几百 ms 到 1~2 秒）。但之前「消失几秒」不是读取慢，而是上面那条坏描述把好值冲掉了；堵死后 USB 首轮读到可信值就稳定显示，不会再先出好值再被刷空。
+- **图库重复：去重键只有 MediaStore uri，二次取回必然新行**。图库 `assets.source_key` 是按 uri 字符串指纹算的；同一机身文件被取回第二次（自动回传后又在相机图库手动取回、或事件重复派发），落盘时 `CameraImportStore.save` 每次 `insert` 一条新 MediaStore 条目、拿到新 uri，按 uri 去重就判成两张。
+  现在落盘前先按 `DISPLAY_NAME + SIZE` 查已有条目，命中复用其 uri，不再 insert 第二份物理文件；复用同一 uri 后 `saveIfAbsent` 自然判重，不会再出第二行。RAW/JPG 同走这条，手机相册选择器导入不受影响。
+- **存量重复行不自动清理**：本轮只挡新增，图库里已经成对的旧重复记录仍需手动移除。
+
+### 仍待现场复核
+- 落盘去重按「文件名+大小」匹配：机身序号文件名唯一，大小一致即同一文件；若后续发现同名不同内容被误判复用，再升级成内容 SHA-256 判重。
+- 参数首轮读取速度、是否还有其他协程并发写 `_cameraProps`，待这版联机日志复核。
+
+## 1.4.14 / 1031（2026-12-07）观片台二轮改版：齿轮聚合菜单 / 信息缩略图点按呼出 / 幻灯片轮播
+
+- **墙幕（图一）**：关灯底由深绿改回近黑（night 0xFF161616、film 0xFF262626）；删顶栏放大镜；撤销/重做/保存整栏与底部缩放工具条取消；「观片台项目 / 导入照片 / 导出观片台」并入标题栏右侧主题绿齿轮下拉；开关灯左移并带「开灯/关灯」文字；「N 张照片」挪左下角，缩放百分比仅在画布非 100% 时右下角浮显。
+- **沉浸观片（图二）**：删放大镜与「左右轻扫·双击放大」提示栏；三点菜单换齿轮，菜单项仅留「在暗房编辑 / 从观片台移除」，删照片信息开关与分享预览图；底部照片信息栏与缩略图条默认隐藏，点画面同时呼出/收回。
+- **轮播放映**：照片下方中间「播放」按钮（LocalMovies 图标），默认每张 2s；齿轮菜单内播放时间滑轨 1–5s（0.5s 步进）；翻页由 ToneGenerator 双段短 PIP 合成机械咔哒；播到末张自动停、不循环；手动左右滑照常，翻页后轮播重新计时。
+
+## 1.4.15 / 1032（2026-12-07）沉浸页播放交互二轮：齿轮转绿 / 放映机图标 / PCM 机械快门声 / 单击暂停
+
+- 齿轮设置图标由白色改主题绿；播放按钮图标换 Videocam（机身带镜头），播放中不再切暂停图标与文字，按钮恒显「播放」。
+- 播放按钮固定在照片信息栏与底部缩略图条之间，信息栏/缩略图显隐都不改变其位置；单击图片即暂停轮播（同时照旧呼出/隐藏信息栏）。
+- 翻页咔哒弃用 ToneGenerator 蜂鸣，改 AudioTrack 合成 22050Hz 双段 PCM：前段高频噪声+2.2kHz 短振荡（拨杆释放），后段 110Hz 低频衰减闷响（落片），总时长约 130ms。
+
+## 1.4.16 / 1033（2026-12-07）播放按钮随播放态隐藏 / 修复翻页音效无声
+
+- **按钮显隐状态机**：点「播放」开始轮播后，播放按钮图标与文字隐藏；播放中点画面暂停并呼出暂停态按钮、信息栏与缩略图条；再点画面隐藏。按钮行保留固定高度占位，显隐不挪动布局。暂停态按钮显示暂停图标与「暂停」，点击继续播放。
+- **音效无声根因**：上一版 AudioTrack 用静态模式，每次播放前先调 stop()，新建未播放的 track 抛异常被 
+unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。改为老式构造 + MODE_STREAM：缓冲取 max(PCM 长度, getMinBufferSize)，已在播放态就不重复 stop；咔哒/闷响幅度上调到 0.8 / 0.6。
+
+## 1.4.17 / 1034（2026-12-07）机械快门音效 + 四行照片信息栏
+
+- **音效改老式机械快门**：PCM 合成由翻页拨杆声改为单反快门「咔—嗒」双击——第一击 16ms 内高频金属脆响（3.8kHz 振荡 + 白噪声瞬态，快衰减），间隙约 18ms，第二击低频 92Hz 闷撞叠 1.4kHz 金属余振、开头一记中频啪，总时长约 150ms。
+- **信息栏改四行**：第 1 行文件名；第 2 行 格式 · 分辨率 · 拍摄时间；第 3 行 焦段 · 光圈 · 快门 · ISO；第 4 行 拍摄设备型号。EXIF 分别解析（补读快门 TAG_EXPOSURE_TIME，<1s 显示 1/n s）；缺字段的整行不显示。字号沿用原 titleMedium / labelMedium，四行颜色统一主题绿（深底 amber 亮绿）。
+
+## 1.4.18 / 1035（2026-12-07）信息栏下移去遮挡 / 移除翻页音效
+
+- **信息栏移出图片浮层**：四行照片信息原来叠在图片底部渐变上，压住画面；改为图片区下方、播放按钮上方的独立固定面板，实色近黑底，呼出时占独立高度，不再遮挡照片、播放按钮与缩略图条。
+- **删除翻页音效**：移除 SlideClicker 整套 PCM 合成代码、AudioTrack/AudioManager/LocalContext 等引用；本应用音效均为程序合成，无 raw 音频资源文件，清理后无残留。
+
+## 1.4.19 / 1036（2026-12-08）测光判定阈值重定 + 移除中央重点
+
+- **保高光（highContrast）**：由「span>0.75 或 近白溢出>4%」收紧为「span>0.88 **且** 近白溢出>7%」，另加独立旁路：近白溢出>12%（整片过曝大亮场）即使反差不大也判保高光。避免个别灯点/小片天空就把整体压黑。
+- **护阴影（lowLight）**：由「median<0.24 且 死黑>30%」放宽为「median<0.28 且 死黑>25%」，兼顾偏暗夜景，又不至于把带灯光的画面提得高光溢出。
+- 其余画面归均衡。
+- **删除中央重点（center）**：该档位原本只是手动下拉的空标签、引擎无对应加权算法；从测光下拉选项、标签映射、模板允许值集合、帮助文档中移除；存量已保存的 center 在回读时归一成 balanced；preset 配方 json 里的 center 一并改为 balanced。
+
+## 1.4.20 / 1037（2026-12-08）设置页撤下缓存/诊断入口 + 菜单参数说明前移 + 图库顶栏精简
+
+- **设置页删除「缓存」「诊断」两节**：渲染缓存预算选择、已用/项数/预算统计、清空渲染缓存按钮，以及导出诊断报告按钮与其说明，从设置正文撤下；底层缓存复用与诊断报告采集代码保留，仅不再在设置页暴露入口。
+- **齿轮菜单顺序调整**：「参数说明」从菜单末位移到「中断的任务」与「设置」之间；首页与编辑页齿轮菜单同一套顺序（中断的任务 → 参数说明 → 设置 → 关于）。
+- **照片图库顶栏精简**：撤下浏览态「选择」文字入口（多选态仍保留「取消」出口）；删除顶栏刷新图标，列表仍在回到前台时自动刷新。长按 / 拖动连选进入多选的路径不变。
+
+## 1.4.21 / 1038（2026-12-08）图库下拉刷新 + 首页参数说明整页独立覆盖
+
+- **图库下拉刷新**：列表 / 宫格顶部下拉即重拉，条目变化与效果图预览一并刷新；刷新时退出多选，相册选择、星级 / 色标筛选、未分组 / 未评分条件与排列方式一并回到出厂默认（全部照片、按导入序）。
+- **首页参数说明改整页覆盖**：参数说明页从首页内容区提到 Scaffold 之外，作为整块覆盖层盖住首页顶栏与底部导航，与编辑页参数说明页同一形态；返回手势 / 返回箭头先关说明页。
+
+## r81 + r82（2026-12-08，1.4.21/1038 基线上的整理，**未取号未出包**）静态审计台账落地
+
+依据「1.4.21 基线全量只读审计」台账，把「零风险清理」与「P2 修复」两档分两个提交落地。版本号为推进到 1.4.22 / 1039 需先解决「实机现装 1054 不能降级覆盖」的取号问题（见下），本轮只改代码不出包。
+
+### 提交 A（`13f64de`）零风险清理 · 38 文件 +17 / −564
+
+- **删除三个整文件（无任何引用）**：`feature/editor/ui/DetailWorkspace.kt`（81 行）、`data/export/TablePhotoRenderer.kt`（54 行）、`data/library/EditHistoryRepository.kt`（185 行，含从未建表的 `edit_history_heads` / `edit_history_steps`，顺带消除两处字符串内插 SQL 疑点）。
+- **删除七处死声明**：`EditorViewModel.openFullDetail`（76 行）、`EditorViewModel.saveTiff`（10 行）、`CameraLinkScreen.cameraSortLabel`、`SonyPtpCamera.extractLargestJpeg`（40 行）、`SonyPtpCamera.setControlDeviceA16`、`AndroidUsbPtpTransportFactory`、`fun interface PtpTransportFactory`。
+- **删除未用 import 74 处 / 27 文件**（保守判据：符号在正文含注释与字符串里 0 次出现；`getValue/setValue/provideDelegate` 运算符代理与通配 import 一律不动）。
+- **Material 图标 AutoMirrored 迁移 9 处**：`Icons.Rounded.ArrowBack / ArrowForward / Sort / RotateLeft / RotateRight` → `Icons.AutoMirrored.Rounded.*`，涉及 AboutScreen、CurveEditor、GradePanel、PhotoLibraryOrganizationUi、SavedPhotosScreen、LightTableProjectUi；其中两文件走的是 `icons.rounded.*` 通配导入，补了三条显式导入。已核验 material-icons-extended 1.7.6 的 aar 内 6 个图标的 `automirrored/rounded` 变体均存在。
+- **保留项**（台账 P4，非遗漏）：`UsbPtpDiagnostics.kt` 整文件（NOTICE.md:123 与 docs/camera-link-tether-log.md:1163 登记在案，且 #53 USB 排查要用）、`PtpObjectFormat`、`ExportCoordinator.hasIsolatedHost`、`TiffWriter.kt`（被 5 个以上数学回归用例当参考实现）。
+- 引擎资产不动：162 个「未见引用」的 `.spv` / `.cube` 里 52 个文件名直命中 `libspektralab.so` 字符串表，其余由 .so 内 `spk_` / `bounded` / `windowed-v3` / `DI view` / `.spv` 片段拼名加载，**禁止按未引用删除**。
+
+### 提交 B P2 修复与零风险加固
+
+- **A1 观片台导出**：`TableOutputController.update` 原先在协程里回读可变的 `request!!`，关闭弹层置空后触发 NPE；改为调用时取本次快照 `planned`，协程内不再回读字段。
+- **A2 中性白平衡取样**：`NeutralPickController` 对 `readCameraInfo` 返回值做 `info!!.copyOfRange(0,9) / (9,13)`，短数组直接越界；改为 `size >= 13` 前置判定，缺信息走既有「无法读取原片，请重试」可见提示（不再 NPE）。
+- **A3 PTP 事件刷屏**：`PtpProtocol` 的 GET_OBJECT / `executeLocked` / `receiveResponseLocked` 三处循环都是 `EVENT -> continue` 且无上限，机身连发事件会持锁死转（与遗留 #53 同源风险）。新增 `MAX_PTP_EVENT_CONTAINERS = 64` 事件配额，超配额抛 `PtpProtocolException`，回传不再无限挂住。
+- **A5 工作台改宽**：`FilmCanvasState.width()` 原用 `photoSizes.getValue(key)`，键不在当前场景即抛 `NoSuchElementException`；`size.width` 为 0 时还会产出 Infinity。改为键缺失/尺寸退化直接忽略（不产生空撤销步），并保留对用户输入区间的 `require`。
+- **A6 工作台存档回读**：`Saver.restore` 原来裸取 `values[0..4]`，旧版本存档被截断即越界；改 `getOrNull(...) ?: 默认值`（zoom 1f、平移 0f、空 positions / order）。
+- **A7 编辑版本并发**：`EditVersionRepository.current()` 在默认版本分支 `list(assetId).first()`，与并发删除撞上即崩；改 `firstOrNull() ?: throw IllegalStateException("EDIT_VERSION_CHANGED")`，沿用既有「版本已变更」语义。
+- **A10 系统服务判空 6 处**：`NikonTether.connectUsb`（USB 服务为 null 时改为 publishStage「系统 USB 服务不可用」+ 日志早退，不再 NPE 让按钮"点了没反应"）、`AndroidUsbPtpTransport.open`（抛 `PtpProtocolException` 说明原因）、`UsbPtpDiagnostics` 两处、`SonyUsbSession`（`requireNotNull` 带原因）、`RenderAdmission.check`（拿不到 ActivityManager 就跳过内存准入，不误伤）、`TheiaApplication`（改安全转接，null 时按原逻辑跳过后台维护）。
+- **A9 原生返回类型**：`NativeSceneSession.preview / export` 的 `nativeRender(...) as SpkResult / as NativeRenderResult` 改 `as?` + 明确异常 `NATIVE_RENDER_TYPE`。
+- **A4 除零复核改判**：`ToneCurve` 构造为 private 且 `fromJson` 走 `of()` 的 `MIN_GAP` require，相邻点 x 不可能相等 → 台账原判为误报，不改动；`NeutralWhiteBalance.imagePoint` 补 `width/height <= 0` 兜底（极小视图下 scale 下溢会让分母归零）。
+- **A8 空判复核改判**：`GalleryDelete.consent`（上游 248 行已 `targets.isEmpty()` 早退）、`CameraLinkScreen.inferDayBySequence`（504 行已 `anchors.isEmpty()` 早退）、`TheiaRoot.readableImageHeader`（`head` 为 12 字节定长且 399 行已判 `read < 4`）三处均为误报，不改动。
+- **E1 备份规则**：新增 `res/xml/data_extraction_rules.xml`（API 31+）与 `res/xml/backup_rules.xml`（API ≤30），Manifest 挂上两个属性。排除项只放**可再生产物**：`filesDir/engine`（每次启动由 `prepareResources` 从 assets 重新解压覆盖）与 `getExternalFilesDir/Pictures`（成品已入系统相册）。与台账原建议的偏差及理由：**不排除 `databases/`** —— 配方库 / 编辑版本 / 相册分组都在 SQLite 里，是用户资产唯一载体，排除等于换机丢配方；`cache` 与 `no_backup` 在 Auto Backup 中本就默认不备份（且官方合法 domain 只有 `file|database|sharedpref|external|root|device_*`，写 `cache` 会被解析器拒绝）。
+- **G1 边到边**：`MainActivity` 的 `window.statusBarColor / navigationBarColor` 在 API 35+ 已失效（系统强制边到边，原写法是空操作）；改用 `enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(rgb(21,21,21)))`，图标明暗随 dark 样式一并声明，删掉冗余的 `WindowCompat.getInsetsController` 手工置位。观感与 `Theme.Theia` 现有 `statusBarColor=@color/theia_background` / `windowLightStatusBar=false` 保持一致。
+- **C4 参数键集守护**：新增用例 `app/src/androidTest/.../ParamsKeyParityAudit.kt` 并在 runner 注册 `-e audit params-key-parity`。它按四个参数状态（默认 / 胶片颗粒放印 / 裁剪几何 / 调色测光片边）比对 `toJson()`（侧车 106 键）与 `deltaJson()`（即私有 `baseJson()`，引擎 74 键），把当前允许不对称的键名固化成 `ENGINE_ONLY` 18 项 + `SIDECAR_ONLY` 50 项白名单（56 键共有）；新增参数只写进一份清单即 FAIL，共有键的取值口径差异只汇总打印不判失败。运行：`adb shell am instrument -w -e audit params-key-parity com.spektralabcam.android.test/com.spektralab.android.FunctionalAuditInstrumentation`（注意 `applicationId` 是 `com.spektralabcam.android`，`namespace` 才是 `com.spektralab.android`）。**本轮只验证编译，未实机跑**（设备仍装 1054，1.4.21 的测试 APK 无法对旧版目标包做仪表化）。
+- **F5 静默失败补日志（零风险半边）**：只加日志、不改判定与文案口径 —— `NikonTether` 参数轮询读空时记一次「参数读取失败原因：异常类型: 信息」（连续失败只记首轮，避免刷屏）、USB 写参数抛错记原因（**#53 参数回空的第一手取证点**）；`SonyTether` 快门后取图与 ARW 探测抛错记原因；`EditStore.hidePhotosByUri` 解析不出 URI 记 warn。其余 300+ 处 `runCatching` 属探测型降级（null 即走回退路径），保留现状。
+- **F1 / F4 复核改判**：`CanonTether:265` / `NikonTether:440` 都是**注册成功后才置标志位**，注册抛异常时标志仍为 false、下次自然重试，台账「标志位不会回滚」的判断写反了 → 不改动；`EditorViewModel.onCleared` 的引擎 close 挂在全新 `CoroutineScope(SupervisorJob())` 上，没有任何东西会取消它，包 `NonCancellable` 是空操作，而改 `runBlocking` 会引入主线程 ANR 风险 → 不改动。
+- **编译告警清零**：`SonyPtpCamera.waitAndDownloadCapturedImage` 里 `beforeHandles != null` 恒真（该值来自 `?: emptySet()`）已删。至此 `:app:compileReleaseKotlin` 在 `--rerun-tasks` 下的 15 条告警全部消除（图标弃用 8 条 + 恒真 1 条 + 其余随死代码删除消失）。
+
+### 验证与未做项
+
+- `:app:compileReleaseKotlin` 与 `:app:compileDebugAndroidTestKotlin` 均 BUILD SUCCESSFUL，86 个既有 androidTest 用例未被破坏。
+- `:app:assembleRelease --offline --rerun-tasks` 全量出包通过（2m43s）：APK 53,601,146 B（51.12 MB），SHA-256 `ED89401AD4D540703DE0E24FB25E6446B43049C310019A6D86CE6D2769DE5794`，`versionCode=1038 / versionName=1.4.21` 未动。**该包不能装进现装 1054 的 PLJ110**（同签名不可降级），仅作构建与资源验证留证。
+- 主源码 Kotlin 告警 **15 条 → 3 条**：剩余 3 条全部是台账里判定保留的项 —— `TetherService.kt:55/57` 的 `WIFI_MODE_FULL_HIGH_PERF`（G2，标为择机改低延迟双写）与 `SpkResult.kt:21` 的 `inline` 提示（P4，判定收益不足以改动）。
+- 台账里标为「择机 / 不要混做 / 不予处理」的项本轮有意未动：C2（联机页与 `EditorViewModel`↔`ExportSourceDecoder` 的 Orientation→Matrix 表 33 组跨文件重复）、F2（liveview 每帧新建 Bitmap 改 `inBitmap` 复用）、G2（`WIFI_MODE_FULL_HIGH_PERF` 低延迟双写）、C5（R8 收缩）、D 组字体子集与体积、B2（`UsbPtpDiagnostics` 保留）。
+- 待拍板后取号出包：实机现装 1054 同签名不可降级覆盖，要么先卸载重装 1.4.21 基线（会丢配方、编辑侧车与自定义 LUT 库），要么在基线上继续推进、下包直接取 1.4.22 / 1039 之后的新号。
+
+## 1.4.38 / 1056（2026-12-09）审计基线覆盖升级包
+
+- **来源线**：main（`fa39cc8`，r81 清理 + r82 P2 修复后的 1.4.21 审计基线），**不含** `archive/1.4.37-1054-spot-points` 分支上 1.4.22→1.4.37 的 LUT 全链 / 自动测光 / 宽容度 / 库存空项来回 / `SourceDenoise` / `SpotSuppress` / `previewTier` / `fullTier` 等功能实验内容；这些文件在本线工作树中不存在（`LutController.kt` / `LutResolver.kt` / `LutLibrary.kt` / `Lut3D.kt` / `SourceDenoise.kt` / `SpotSuppress.kt` 均无）。
+- **取号**：versionCode 1038→**1056**（须高于设备上一版 1055 才能同签名覆盖），versionName 1.4.21→**1.4.38**；除版本号外无代码改动。
+- **签名**：证书 SHA-256 `A1:1F:C4:4C:97:63:81:9D:F7:67:06:0A:D9:A4:15:DA:53:7F:B1:DF:F9:F3:BB:FA:3B:EE:B3:93:71:3C:C3:4B`，与设备包及发布库一致。
+- **装机**：无线 adb（`192.168.31.131:5555`）`install -r -g` Success；手机端 `versionCode=1056 / versionName=1.4.38`，`firstInstallTime=2026-11-24 11:49:04` 未变，配方 / 编辑侧车 / 自定义库保留。
+- 产物 `app/build/outputs/apk/release/app-release.apk`，53,601,145 B，SHA-256 `D2E2F3A1CCDF98C327687DB0B0AD62F7F6B7F0248A2C1E2994AB25003385B796`；归档 `C:\dev\rel\speklabcam-1.4.38-arm64-release-signed.apk`。
+- **留档说明**：此前曾从 archive 功能线误出一版 1055/1.4.38（53,630,833 B，SHA-256 `9A0F77D6CACC0A4AB862C6B4D7C5EE5B20CEC4BCCB11EA36AFCB2C619C3F8694`，分支 `release/1.4.38-1055`，commit `fddbe8d`），已被本包覆盖；rel 目录留档为 `speklabcam-1.4.38-1055-archive-line.apk`，勿再装机。
+- F5 维持原样（不补界面提示）；#49 图库同名重复、#53 USB 对焦掉线已确认关闭。
+- 遗留：main 审计基线与 archive 功能线尚未合并；1.4.1~1.4.38 未推送、未建 Release。
+
+## 1.4.39 / 1057（2026-12-09）暗房代班：回传即拍即出的自动冲印流水
+
+- **功能**：首页相机链接菜单最上方新增「暗房代班」开关（≤4 字）。开启瞬间把当前「导入后自动显影」口径、选中的智能配方（系统自带 / 我的配方）、手动胶片与相纸、调参 / 暗房 / 调色各级参数、测光口径、整份导出规格与导出目录快照持久化到 `filesDir/auto-mode.json`（原子写 `.tmp` 再改名）；之后回传 / 拍摄的照片按这份冻结快照逐张自动显影 → 自动导出，微单联机与手机本机拍摄两路都接。
+- **显影口径**（快照内 `autoDevelop`）：
+  - 自动显影**开**：有选中配方走 `recommendWithRecipe`，无配方走 `recommend` 按选中影调；
+  - 自动显影**关**：套用开启时冻结的胶片 / 相纸与各级参数；测光开关打开时按画面分析（高反差 → 保高光、低光 → 保阴影、其余 → 平衡）自动选测光方法，关闭则沿用冻结值；已有侧车（手动 / 历史编辑）优先保留，不被自动口径覆盖。
+- **流水节拍**：内存队列上限 **15** 张，张间间隔 **0.5s**；处理走 `EngineTaskQueue` 的 `batch-export` 档（EXPORT 优先级）并占 `:render` 进程租约，与前台预览 / 手动导出互斥等待，不抢引擎；队列空即释放租约。
+- **去重**：已出片的源 uri 身份写入 `done` 列表（上限 500，满则滚动保留最新）；重复回传 / 重复入队均不再二次显影导出；队列满时照片留在待导入队列下一轮重试，不静默丢片。
+- **JPG 处置**：自动模式下非 RAW（nef/nrw/dng/cr2/cr3/crw/arw/rw2/raf 等）回传图落 `filesDir/auto-jpg` 私有目录，**不进照片图库、不进工作台**；只对 RAW 跑自动显影导出。尼康 / 佳能 / 索尼三路 persist 与索尼 capture/pullFiles 均按此走。
+- **工作台**：开启自动模式瞬间清空当前工作台（侧车 / 会话持久化同步复位），之后自动流水不落工作台。
+- **保活**：开启即起 `TetherService` 前台服务（PARTIAL_WAKE_LOCK + FULL_LOW_LATENCY WifiLock + TRANSPORT_WIFI NetworkRequest + `START_STICKY` + `stopWithTask=false`），前台 / 后台 / 锁屏息屏 / 切其他应用接电话看微信都保持回传与流水；进程重启后若快照 `enabled=true`，init 阶段自动恢复前台服务，流水等下一张回传再启动。关闭自动模式后停止接新片、清空内存队列、持久化 `enabled=false`；任一品牌联机仍连着时不停保活服务，由各自 disconnect 收口。
+- **改动文件**：
+  - 新增 `data/auto/AutoModeStore.kt`（快照 / 选项 JSON 往返 / done 去重表）；
+  - `feature/editor/EditorViewModel.kt`（`arm/disarm/enqueueAuto/startAutoDrain/processAutoPhoto/resolveAutoParams`、服务启停、init 恢复、队列常量并入既有 companion）；
+  - `data/tether/CameraImportStore.kt`（`savePrivate`、`isRaw`、RAW 扩展名扩充）；
+  - `data/tether/NikonTether.kt`、`data/tether/CanonTether.kt`、`data/tether/sony/SonyTether.kt`（armed 非 RAW 私有落盘分支）；
+  - `data/tether/TetherService.kt`（通知文案随 armed 切「自动冲印进行中」/「尼康联机拍摄中」）；
+  - `app/TheiaRoot.kt`（联机轮询与系统相机两路 armed 接 `enqueueAuto`，队列满不消费）；
+  - `feature/home/HomeScreen.kt`（菜单最上方「暗房代班」Switch 项 + 分隔线）；
+  - `app/build.gradle.kts`：versionCode 1056→**1057**，versionName 1.4.38→**1.4.39**。
+- **装机取证**：无线 adb `install -r -g` Success；`versionCode=1057 / versionName=1.4.39`，`firstInstallTime=2026-11-24 11:49:04` 未变、既有数据保留；monkey 拉起后进程存活，logcat 无 FATAL / AndroidRuntime。
+- 产物 53,601,143 B，SHA-256 `3851159E4A84BBAA4570340BE2370BAED140F22585AF0EA46660F5506F400E2B`；归档 `C:\dev\rel\speklabcam-1.4.39-arm64-release-signed.apk`。
+- **已知边界**：系统相机拍下的 JPG 仍先由系统相机写进系统相册，自动模式下只是不进本 App 工作台 / 图库，没有搬进私有目录；索尼本就 JPG-only，armed 时落私有但无 RAW 可导；快照里 `exportDir` 字段留档，实际导出目录仍读导出目录持久化偏好。
+- 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.39 未推送、未建 Release；自动流水协程挂 viewModelScope，进程被系统回收后的完整恢复路径需真机后台长跑复核。
+
+## 1.4.40 / 1058（2026-12-09）RAW/JPG 配对规则修正 + 原图统一落 SpeklabRaw + 导出目录冻结
+
+- **背景**：1.4.39 现场实测——手机只认 RAW、JPG 不自动显影；相机单出 JPG 回传后进不了图库也不显影；RAW+JPG 双格式时成对 JPG 既没进图库也没存进私有目录。按用户口径修正如下。
+- **配对规则**（`EditorViewModel.onAutoArrive`）：
+  - 联机相机按「去扩展名同名」归堆：**RAW+JPG 成对**时只显影 RAW，同名 JPG 保留原图、不进 App 照片图库、不进显影链；**单出 JPG / 单出 RAW** 都直接进自动显影链；JPG 先到时等 `AUTO_PAIR_WAIT_MS=1200ms` 的短配对窗口，超时仍无同名 RAW 即按单出 JPG 处理，槽位超时自清。
+  - **系统相机（手机）**：手机出不了同名 RAW+JPG 成对，JPG 与 RAW 一律直接入显影链，不做配对旁路。
+- **原图落盘**：所有回传原图（RAW / JPG）一律写 MediaStore 公共目录 `Pictures/SpeklabRaw`（原 `Pictures/SpeklabNikon`）；删除 1.4.39 的 `filesDir/auto-jpg` 私有暂存分支与 `savePrivate`。尼康 / 佳能 / 索尼三路 persist 统一走 `CameraImportStore.save`，索尼 armed 图也进待导入队列参与配对判定。
+- **导出目录冻结**：开启自动模式时把所选导出目录一并冻结进快照（`frozenExportDir`），自动流水出片按冻结目录发布，不再跟随运行时目录偏好变化；未选目录时回落到当前目录偏好。
+- **改动文件**：
+  - `data/tether/CameraImportStore.kt`：桶名改 `SpeklabRaw`，删 `savePrivate` / 未用 `File` 导入，RAW 扩展名与 MIME 补全；
+  - `feature/editor/EditorViewModel.kt`：`onAutoArrive` 配对槽位 + `pairBasename` + `frozenExportDir`，arm/disarm 维护槽位与冻结目录，`exportPublisher` 自动模式优先用冻结目录；
+  - `data/tether/NikonTether.kt`、`data/tether/CanonTether.kt`、`data/tether/sony/SonyTether.kt`：去掉 armed 非 RAW 私有分支，统一落 `SpeklabRaw` 并入队；
+  - `app/TheiaRoot.kt`：联机轮询与系统相机两路改走 `onAutoArrive`，新增 `probeShot`（读文件名 + `RawDecoder.isRaw` 判定）；
+  - `app/build.gradle.kts`：versionCode 1057→**1058**，versionName 1.4.39→**1.4.40**。
+- **装机取证**：USB adb `install -r -g` Success；`versionCode=1058 / versionName=1.4.40`，`firstInstallTime=2026-11-24 11:49:04` 未变；拉起后进程存活，logcat 无 FATAL / AndroidRuntime。
+- 产物 53,617,526 B，SHA-256 `3D96790566782621B8F445A26482C6483AA63A3228C5F0256CFDBFF60B79D598`；归档 `C:\dev\rel\speklabcam-1.4.40-arm64-release-signed.apk`。
+- **已知边界**：成对 JPG 写入系统 MediaStore（系统相册可见），只是不写 App 图库行、不进显影链；索尼本就 JPG-only，按单出 JPG 入链；进程被系统回收后的完整恢复路径仍待真机后台长跑复核。
+- 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.40 未推送、未建 Release；4 个 presets json 仍未跟踪。
+
+## 1.4.41 / 1059（2026-12-09）双格式配对竞态修复：成批分组 + 就绪窗口 + 落稳判型 + 双路去重
+
+- **背景**：1.4.40 现场实测手机拍摄、相机单 RAW、单 JPG 回传/导入/显影均正常；RAW+JPG 双格式两次结果不一致——第一次两张都进图库与 `Pictures/SpeklabRaw` 但都没显影；第二次两张都进图库，却出了 3 个成片、来源分不清。判定为时序竞态而非固定分支走错：固定 1.2s 配对定时器不看 RAW 是否写盘落完，RAW 大、下载写盘慢于窗口时 JPG 被先判成孤片放行；配对槽位只在内存、跨轮询批次可能丢失；文件半截时读文件头判型可能翻转；事件回调与轮询两条 persist 入口可能重复持久化/入队。
+- **配对重构**（`EditorViewModel`）：
+  - 取消「每张 JPG 一条 1200ms 定时器」的槽位机制，改为按去扩展名同名归堆的 `autoArrivals` 缓冲；同批内成对（同名既有 RAW 又有 JPG）立即收口，**只入 RAW 进显影链，同名 JPG 全程不写 App 图库侧车、不显影**；
+  - 未成对的组由防抖清扫协程 `schedulePairSweep` 在最后一片到达后安静 `AUTO_PAIR_SETTLE_MS=2500ms` 再收口，窗口内仍孤片的单出 JPG / 单出 RAW 才按正常片入链；窗口随时被新到对端打断重计，不再干等固定时长；
+  - `autoDoneSet` 把已出片身份缓存在内存，入队前先查内存去重，不再每次入队重读 `auto-mode.json`；`autoPendingSet` 做队列内快速去重，出队同步移除。
+- **落稳判型**（`TheiaRoot.probeShot`）：文件名 + 类型判定前先读两次文件大小，间隔 250ms 且大小相等、>0 才视为落完；未稳定则本轮留在待导入队列下一轮再判，避免半截 RAW 读头失败翻转成 JPG。手机与联机两路都走该稳定判定。
+- **persist 双路去重**（`NikonTether`）：事件回调 `onAutoFileReceived` 与轮询 `onPhotoReady` 两条入口按「规范化文件名 + 字节数」记入 `recentPersisted`，重复投递同一帧直接跳过持久化与入队；重连时清空该表。
+- **改动文件**：
+  - `feature/editor/EditorViewModel.kt`：配对槽位 `PairSlot` 替换为 `AutoArrival` 归堆 + 成批收口/防抖清扫，done/pending 内存集合，常量 `AUTO_PAIR_WAIT_MS` 改 `AUTO_PAIR_SETTLE_MS=2500L`；
+  - `app/TheiaRoot.kt`：`probeShot` 返回 `Triple(name,isRaw,stable)`，两路未稳定不消费；
+  - `data/tether/NikonTether.kt`：`recentPersisted` 去重集 + connect 清空；
+  - `app/build.gradle.kts`：versionCode 1058→**1059**，versionName 1.4.40→**1.4.41**。
+- **装机取证**：无线 adb `install -r -g` Success；`versionCode=1059 / versionName=1.4.41`，`firstInstallTime=2026-11-24 11:49:04` 未变；monkey 拉起后进程存活（pid 8116），logcat 无 FATAL EXCEPTION / AndroidRuntime；签名 SHA-256 `a11fc44c…3713cc34b` 与上一版一致。
+- 产物 53,617,523 B，SHA-256 `F5F83215E1FE8A9F000F849ADDFF8CC4424339DE0640586BC7D579F5306DBABD`；归档 `C:\dev\rel\speklabcam-1.4.41-arm64-release-signed.apk`。
+- **已知边界**：成对 JPG 仍写系统 MediaStore（系统相册可见），只是不写 App 图库行；索尼 JPG-only 按单出入链；第三张成片的确切来源需真机双格式复测结合导出文件名与 logcat 复核；进程被系统回收后的完整恢复路径仍待后台长跑。
+- 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.41 未推送、未建 Release；4 个 presets json 仍未跟踪。
+
+## 1.4.42 / 1060（2026-12-09）「自动冲印」按钮文案更名 + 主线发布前核验
+
+- **文案更名**：首页联机菜单置顶开关的名称由「暗房代班」改为「自动冲印」（`HomeScreen.kt`）；同步清理代码注释里的旧别名，功能口径不变。
+- **发布口径**：GitHub 上一公开版本为 1.3.9。本次随主线发布的内容仅包含已测试通过的两段——1.4.0~1.4.21（USB 联机重做、参数竞态与图库收口、r80/r81/r82 审计清理与 P2 修复）与 1.4.39~1.4.41（自动冲印流水、RAW/JPG 配对规则、双格式竞态修复）；1.4.22~1.4.38 的 LUT 全链 / 自动测光 / 宽容度 / SourceDenoise / SpotSuppress / previewTier / fullTier 等功能实验未通过测试，**不合并主线**，保留在 archive 分支。
+- **改动文件**：`feature/home/HomeScreen.kt`（开关标题文案）；`feature/editor/EditorViewModel.kt`、`data/auto/AutoModeStore.kt`（注释别名清理）；`app/build.gradle.kts`：versionCode 1059→**1060**，versionName 1.4.41→**1.4.42**。
+- **核验**：main 树不含 `LutController/LutResolver/LutLibrary/Lut3D/SourceDenoise/SpotSuppress` 等 LUT 功能线 Kotlin 源码；待推送 19 个提交均属上述两段已测试范围；离线编译通过，签名与既有证书一致。
+- 遗留：archive 功能线仍不合并；4 个 presets json 仍未跟踪；进程被系统回收后的完整恢复路径待后台长跑复核。

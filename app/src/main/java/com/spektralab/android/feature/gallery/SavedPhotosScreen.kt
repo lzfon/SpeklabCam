@@ -27,13 +27,13 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.ViewList
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import com.spektralab.android.core.model.SavedEditSession
 import com.spektralab.android.data.library.SavedPhoto
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +81,8 @@ private const val GALLERY_GRID_COLUMNS = 3
  * 两种形式共用的部分一件没分家：筛选条、计数、多选吸顶行、底栏 PhotoSelectionBar、
  * 拖动连选、按日期排列时的日期分隔条。
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class,
+    ExperimentalMaterial3Api::class)
 @Composable
 internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boolean,
                               onBack: () -> Unit, onImport: () -> Unit, onOpen: (Uri) -> Unit,
@@ -153,20 +154,18 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
             // 与编辑页顶栏同一套：只写页面名，不在这里报选择张数。
             Text(stringResource(R.string.photos_title), Modifier.weight(1f),
                 fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            TextButton(onClick = { if (selection.active) selection.clear() else selection.begin() },
-                enabled = canAct && (selection.active || controller.photos.isNotEmpty())) {
-                Text(stringResource(if (selection.active) R.string.library_cancel else R.string.photos_select))
+            if (selection.active) {
+                TextButton(onClick = { selection.clear() }, enabled = canAct) {
+                    Text(stringResource(R.string.library_cancel))
+                }
             }
             if (!selection.active) {
             // 显示形式只在浏览态切：多选态底栏和操作都在跑，这时候换版式没意义。
             IconButton(onClick = {
                 UiPrefs.updateGalleryViewMode(if (grid) UiPrefs.GALLERY_LIST else UiPrefs.GALLERY_GRID_3)
             }, enabled = canAct) {
-                Icon(if (grid) Icons.Rounded.ViewList else Icons.Rounded.GridView,
+                Icon(if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
                     stringResource(if (grid) R.string.gallery_view_list else R.string.gallery_view_grid))
-            }
-            IconButton(onClick = controller::refresh, enabled = canAct) {
-                Icon(Icons.Rounded.Refresh, stringResource(R.string.photos_refresh))
             }
             IconButton(onClick = onImport, enabled = canAct) {
                 Icon(Icons.Rounded.AddPhotoAlternate, stringResource(R.string.photos_import))
@@ -179,9 +178,15 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
             { onAddToViewing(selection.selected.values.map { Uri.parse(it.uri) }); selection.clear() },
             { project -> onAddToProject(selection.selected.values.map { Uri.parse(it.uri) }, project); selection.clear() })
     }) { insets ->
+        // 下拉刷新：回到全部照片、默认排序与无星级 / 色标 / 相册筛选，条目与效果图随之重拉。
+        PullToRefreshBox(
+            isRefreshing = controller.loading,
+            onRefresh = controller::swipeRefresh,
+            modifier = Modifier.fillMaxSize().padding(insets),
+        ) {
         // 这一层 Box 同时是扫选手势的容器：它记下自己在窗口里的位置，条目登记矩形，
         // 拖动时按全局坐标命中哪一格。列表和宫格共用这一套。
-        Box(Modifier.fillMaxSize().padding(insets)
+        Box(Modifier.fillMaxSize()
             .dragSelectContainer(drag)
             .dragMultiSelect(drag, enabled = enabled && !controller.loading && !selection.pending,
                 onEnter = ::dragEnter), contentAlignment = Alignment.TopCenter) {
@@ -308,6 +313,7 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                     }
                 }
             }
+        }
         }
     }
     PhotoRemovalDialog(selection, canAct)

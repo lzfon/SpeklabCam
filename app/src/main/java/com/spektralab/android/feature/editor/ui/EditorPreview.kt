@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -42,25 +42,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.spektralab.android.R
 import com.spektralab.android.engine.Histogram
 import com.spektralab.android.engine.StockCatalog
 import com.spektralab.android.feature.editor.EditorViewModel
@@ -144,6 +141,10 @@ internal fun PhotoCanvas(
     val canCompare = vm.sourceBitmap != null && vm.rendered != null && !vm.isCropping
     val canHoldOriginal = canCompare && !comparing
     var holdingOriginal by remember(vm.currentUri, vm.sourceBitmap) { mutableStateOf(false) }
+    // 左右滑切照片：分割对比（拖分割线）、裁剪、导出/批量进行中、工作台只有一张时不挂。
+    val swipeable = !comparing && !vm.isCropping && vm.photos.size > 1 &&
+        !vm.busy && !vm.isExporting && !vm.isBatchExporting
+    val swipeThreshold = with(LocalDensity.current) { 48.dp.toPx() }
     // 双指缩放只在编辑预览开：pinching 期间不响应「按住看原图」，两个手势不打架。
     var zoom by remember(vm.currentUri) { mutableFloatStateOf(1f) }
     var panX by remember(vm.currentUri) { mutableFloatStateOf(0f) }
@@ -171,6 +172,24 @@ internal fun PhotoCanvas(
                     }
                 })
             }
+            .then(if (swipeable) Modifier.pointerInput(vm.currentUri, vm.photos.size, comparing) {
+                // 单指左右滑切工作台照片：右滑上一张、左滑下一张；超过阈值才切，首尾停住不循环。
+                var offsetX = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { offsetX = 0f; holdingOriginal = false },
+                    onDragEnd = {
+                        when {
+                            offsetX > swipeThreshold -> vm.prevPhoto()
+                            offsetX < -swipeThreshold -> vm.nextPhoto()
+                        }
+                    },
+                    onDragCancel = { offsetX = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        offsetX += dragAmount
+                        change.consume()
+                    }
+                )
+            } else Modifier)
             .then(if (zoomable && !vm.isCropping) Modifier.clipToBounds().pointerInput(vm.currentUri) {
                 // 两指捏合缩放 + 平移：只改显示变换，不重渲染；缩回 1 倍自动回中。
                 awaitEachGesture {
@@ -256,22 +275,6 @@ internal fun PhotoCanvas(
         }
 
         // 「查看原图」角标已删：按住画面即原图、松手即恢复，动作本身不变。
-
-        // 右下角「下张胶片」：同「查看原图」风格，点一下切到工作台里的下一张。
-        if (!vm.isCropping && vm.currentIndex < vm.photos.lastIndex && vm.photos.isNotEmpty()) {
-            Text(
-                "下张胶片",
-                Modifier.align(Alignment.BottomEnd).padding(10.dp)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = .55f), TheiaShapes.badge)
-                    .clickable(enabled = !vm.busy && !vm.isExporting && !vm.isBatchExporting) { vm.nextPhoto() }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .semantics { contentDescription = "下张胶片" },
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
 
         // 导出入口移到照片展示栏右端，画面内不再放按钮。
 

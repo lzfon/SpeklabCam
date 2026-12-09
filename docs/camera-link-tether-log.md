@@ -2291,3 +2291,315 @@ r65 交付后你对三个待拍板当场给了结论，本轮只做其中两条�
   `0FF75C6FFEF1A916565EFB8A33C94BF5E1CCAF9F52289A0E4E5D37720329EC04`，`install -r` 成功。
 - 取证仍欠：装机后 `mCurrentFocus` 依旧是 `com.ss.android.ugc.aweme`（你在刷抖音），
   本轮没抢屏幕。待发落后要验三件——行高仍 330px 且控件靠右、折叠不跨次保留、跟删收口后张数立刻变。
+## R70 · 退回 1.3.9 快照重做尼康 USB（1.4.1 / versionCode 1018）
+
+装机环境：PLJ110（ColorOS / Android 17），尼康 Z50 走 USB（PTP），release 内置签名
+（证书 SHA-256 a11fc44c…c34b，与 1.3.9 同一把钥匙，可覆盖升级）。
+状态：**已编译 + 已 `adb install -r` 装机**，真机验收待发落。
+
+### 基线
+
+- 上一版 1.4.0（1017，`2d18c12` + `7d9d4f3`）整线作废：`main` 硬退回 1.3.9 存档快照 `15083ef`，
+  两个提交保留在 `snap/r69-1017` 备查。重做后为单提交 `d6fa5f2`。
+- 版本号为让过 1017：1.3.9 快照上是 1016，本轮直接取 1018 / 1.4.1（1017 不复用）。
+
+### 与上一版（R68/R69）的口径差别
+
+1. **连拍排队恢复「只在取景打开时生效」**：R69 曾把这个依赖去掉（认为句柄差集与取景无关），
+   与设置页开关处的说明打架，真机反馈按说明为准——取景关着照片照常自动取回，
+   取景开着才攒「本组」。落点：`NikonUsbTether.handleFresh` 判 `holdNewPhotos && liveStreaming`，
+   `CameraLinkScreen` 的「回传本组」按钮恢复 `hold && liveActive && held > 0`，副标题恢复原文案。
+2. **相机图库页删掉「新→旧」两态按钮**：换成首页同款「排列」三档菜单 + 日期分隔条
+   （折叠钮 / 张数 / 多选态全选本日），键 `camera_gallery_sort` 与首页 `library_sort` 分开存。
+
+### 本轮改动清单
+
+- 新增 `data/tether/nikon/NikonUsbTether.kt`（替换并删除旧 `UsbPtpClient.kt`）：串行化命令通道
+  （`heavyOp` 让路、`reinit` 互斥）、会话号 `AtomicLong` 进程内递增且复用前补 CloseSession、
+  失败尝试自己归还接口、`poisoned` 一次污染 + `selfHeal()` 换号重开、取景单协程常驻按 `liveWanted`
+  起停、快门先停帧再发 0x9207、句柄差集看门狗、读卡 0x3001 递归。
+- `data/tether/ptp/PtpProtocol.kt`：`PtpTransport` 加默认方法 `drainUntilResponse()`（SPEKLAB-PATCH）。
+- `data/tether/NikonTether.kt`：`connecting` 状态流 + 20 秒看门狗、`usbCloseJob` 闸门、`usbOpening`
+  防重入、授权轮询、连上不再自动开取景、参数最多三轮、`capture/focusAt` 打 detail、
+  `applyGallerySort`、`note()` 镜像 logcat。
+- `feature/cameralink/CameraLinkScreen.kt`：`linkOn` 订阅 `NikonTether.connecting`（修「连接中」死循环）、
+  `GalleryPane` 三档排列 + 日期分组折叠 + 全选本日。
+- `feature/editor/EditorViewModel.kt`：`queueSmartDevelop` 累加队列 `smartPending`（不再 cancel）、
+  `importPhotos` 返回 Boolean、导入后 `savedPhotos.refresh()`。
+- `app/TheiaRoot.kt`：只有真启动导入才 `consumeImport`，空闲等待 20 秒。
+- `ui/components/UiPrefs.kt`：新增 `camera_gallery_sort`（默认 date_desc）。
+
+### 待拍板
+
+- 关闭「自动修图」时，联机回传仍不建图库行（照片图库看不到）。放宽成导入即建图库行，
+  还是要求自动修图开着？
+- 无日期文件归「机身未报日期」段并排最后，还是按 IMG_ 序号推断日期？
+## R71 · 1.4.1 真机三条：快门参数越界 / 档位外值刷空面板 / 读卡重复句柄撞 key
+
+现场（两张 1080x2374 截图）：USB 已连接、取景在出帧、本次拍摄 0 张；点拍摄报
+「USB 快门失败：Value -1 does not fit in an unsigned 32-bit field.」；参数四格先出值后全「—」；
+相机图库点「读取」直接闪退。
+
+- **快门**：异常文本出自 `ptp/PtpProtocol.kt` 的 `ByteArray.putU32`
+  （`require(value in 0..UINT32_MAX)`），也就是打包阶段抛出、命令未发出。尼康 0x9207 参数 1
+  的「按下并释放」写的是 -1（有符号），而 PTP 参数域是无符号 32 位 → 必须写 0xFFFFFFFF。
+  落点：`NikonUsbTether.capture()` 改用常量 `AF_RELEASE_ALL = 0xFFFF_FFFFL`。
+  这同时印证上一轮的 0xffffffff 是「命令根本没发出去」的占位值，两条是同一个洞的两次表现。
+- **参数闪一下变横线**：`pollOnce` 拿 0x1015 的原值无条件覆盖 `PanelProp.current`，
+  而 `enumLabel / paramDisplay` 只认机身自己公布的档位；越界值 → 显示「—」，整块面板像被清空。
+  修法：新增 `PanelProp.showsFineAt(raw)` 门禁，越界值保留上一次并记一条日志；另外轮询连续
+  3 轮读不出值且链路仍连接时 `propsLoaded = false; refreshProps(force = true)`，
+  补上「会话自愈重开后没人重读描述」这个洞。
+- **图库闪退**：`listFiles` 新加的 0x3001 递归会与根目录句柄重叠，界面 `CamRow.File` 的行 key
+  用句柄，重复即 `IllegalArgumentException: Key ... was already used` 崩。
+  修法：引擎侧 `emitted` 去重 + 界面侧 `cameraRows` 入口 `seenHandles` 去重（双保险）。
+- 版本：1019 / 1.4.2，代码提交 `044c9c6`；编译通过；**装机待发**（本轮 adb 无线端点已掉线）。
+- 取证提醒：1.4.1 起 `note()` 已镜像 logcat，`adb logcat -s SpekLabTether` 可直接看机身原话；
+  下次这类问题不必只靠截图猜。
+## R72 · 两项口径按用户拍板落地（1.4.3 / versionCode 1020）
+
+- **① 回传即入照片图库**：`EditorViewModel.ensureTetherLibraryRows(uris)` 新增，
+  `TheiaRoot` 的尼康回传导入循环在 `importPhotos` 成功后调用。
+  门禁：`smartAutoEnabled` 为真时**什么都不做**——自动修图自己会在分析完成后
+  `EditStore.saveIfAbsent` 落库；提前写默认值会被 `ensureSmartParams` 开头的
+  `EditStore.load(...) != null → return` 挡掉建议参数。为假时逐张 `saveIfAbsent(app, uri, EditorParams())`
+  补建图库行，成功后 `savedPhotos.refresh()`，并镜像一条 logcat。
+  工作台侧不变：`importPhotos(fresh, addToSession = true)` 负责后台进工作台。
+- **② IMG_ 序号推日期**：`CameraLinkScreen` 新增 `cameraSeq`（文件名去扩展名后取尾部连续数字，
+  取不到退回对象句柄）与 `inferDayBySequence`（在「有日期文件」的 (序号, 日期) 锚点里取序号
+  最邻近者，同距取更晚日期）；`cameraRows` 先算 `dayOf[handle]` 再分组排序，
+  无锚点可推的仍归「机身未报日期」。推断日期与机身日期同段显示，不再额外加小字标注。
+- 版本 1020 / 1.4.3；编译通过；**装机待发**（adb 无线端点本轮仍为空）。
+  1.4.2（1019，快门参数补码 / 档位外值门禁 / 读卡句柄去重）同样尚未装机，两条一起验。
+
+## R73（2026-12-06，1.4.4 / 1021）触摸对焦断线三层收口 + 参数四格补读口径 + 相机图库顶栏与拖选
+
+机身原话（用户截图日志，TAG=SpekLabTether）：
+`USB 触摸对焦 失败：0x2006（UnknownResponse）` → `管线里有多出来的包，下一条命令会先自愈重开会话` →
+`USB 链路里有错位的包，正在重开会话自愈…` → `自愈失败：0x201e（SessionAlreadyOpen）` → `USB 断开`。
+
+0x2006 在 PTP 里是「参数不支持」，不是链路故障；0x201e 是「会话已经开着」，说明机身那侧留了一个我们叫不出名字的旧会话。
+上一版把这两件事当同一个故障处理，于是「点一下触摸对焦」= 整条 USB 报废、只能重启相机。本轮：
+
+1. `NikonUsbTether.call()`：PtpProtocolException 先 `transport?.drainUntilResponse()` 吃残留回包，吃到就继续用原会话；
+2. `NikonUsbTether.touchFocus(nx, ny, pixelW, pixelH)`：取景让路 + 0x9205/0x9206 × 像素/千分比 四种写法依次试 + 命中后补 0x90C1 AF 驱动（空参/0/-1 三种），每种写法的返回码全落日志；
+3. `openOnce()`：`PtpSession.initialize()` 抛 0x201e 时 `sweepStaleSessions()`（旧号 + SESSION_SEQ 最近 6 个 + 1）再重开一次；
+4. `NikonTether.refreshProps()`：USB 空读不再置 `propsLoaded=true`；`pollOnce()` 面板为空时每 3 支轮询 `force=true` 重读整块描述（含档位表）；`CameraLinkScreen` 进页面遇到面板为空同样 force。
+5. 相机图库（`GalleryPane`）：撤「相机存储卡」标题；`camSortLabel` 三档＝按导入顺序 / 按日期排列↑（新在上）/ 按日期排列↓（旧在上）；「取消全选」→「取消」；顶栏 `spacedBy(2.dp)` + `maxLines=1`/`softWrap=false` 修竖排；行外包 `Box` 接 `dragSelectTarget`/`dragMultiSelect`，与首页同一套扫选机械式。
+6. 逐张导入（`TheiaRoot` + `EditorViewModel`）：联机回传与系统相机连拍都改成 size 稳定校验（连续两次一致，最多 12 秒）+ 单张串行 + 忙则原地等；暗房 `RAW open:` 失败改为轻提示 + 自动重解（同一张最多 8 轮），不再弹「出错了」。
+
+仍未收口（下一轮）：照片图库同名重复条目（⑧）—— 要动 `SavedPhotoRepository` 的建行/查询层，本轮没碰，避免把 398 张的对账搞坏。
+
+## R74（2026-12-06，1.4.5 / 1022）首连出值 / 曝光模式锁格 / 0xa00b 与 0x201e 收口 / 标题复位 / RAW 静默
+
+真机取证（用户 6 张截图，TAG=SpekLabTether）：
+- 21:44 同页两态：四格全「—」→ 切页面回来 A / F2.8 / 1/50 / 200。
+- 21:46 `USB 参数已写入并确认：0x500f = 800` → `USB 快门已触发` ×2 → `USB 参数写入被拒：0x500d = 400（拒绝访问，属于只读位）` → `管线里有多出来的包` → `正在重开会话自愈…` → `USB 机身上还挂着上一个会话（0x201e）` → `自愈失败：0x201e（SessionAlreadyOpen）` → `USB 断开：0x201e`。
+- 21:52 同一条链重演一次（`机身同步 0x500d：12 → 40`，用户在 A 档把快门手填成 1/8000）。
+- 21:54 `USB 触摸对焦 第1种 0x9205 像素 354,251 -> 0xa00b` → `USB 触摸对焦失败：0xa00b（UnknownResponse）` → 又是管线多包 → 自愈 0x201e → 断开。
+
+### 1. 首连参数四格：门禁认错对象
+`refreshProps()` 的 `if (!connected.value) return` 里 `connected` 是无线 `client.isConnected` 的 StateFlow，USB 路径在 `publishConnected(true)` 之后同步就调，主线程尚未派发 → 这一读被吞，`propsLoaded` 保持 false，用户看到整场横线；换页触发 `LaunchedEffect(currentTab, connected)` 才补读。改：门禁只看 `linkUsable`（真无线另有 `client.isConnected` 把关）。
+
+### 2. 按曝光模式把机身自定的格子锁死
+面板码 0x500E 曝光模式 / 0x5007 光圈 / 0x500D 快门 / 0x500F ISO。Z50 现场模式码：AUTO=0x8010、P=0x8011、S=0x8012、M=0x8052、U1=0x8050、U2=0x8051（兼容无线侧旧约定 M=1/P=2/A=3/S=4）。
+- `modeName(modeRaw)` 认档；`cellLockedByMode(code, modeRaw)`：A 锁 0x500D、S 锁 0x5007、P/AUTO/U 锁这两格、M 全放开。
+- UI：`ParamCell` 新增 `modeRaw` 形参，被锁的格子 label 追加「·机身」、值灰显、点击不弹档位面板，只提示「光圈优先下快门由机身自己定，这里不能改」。两页四处调用全传。
+- 数据层：`writeProp` 开头同一条判定直接拒发并写日志，双保险。现场 `0x500d = 400` 那次是机身替我们做了这件事，代价是整条链路崩，现在不让它有机会发生。
+
+### 3. 触摸对焦（0xa00b）与自愈（0x201e）
+- `touchFocus()`：取景未开直接短路返回；候选码过滤只保留「无响应」为终止条件，其余（含 0xa00b）继续试下一种；四种全试完仍失败只记一行日志。
+- `probeAndClearStaleSession(link, ourId)`：正式 OpenSession 前手工探一发，读 0x201e 响应 Param[0] 拿到机身残留会话号并 CloseSession；探到 OK 则关掉自己刚开的。`openOnce()` 的 0x201e 重试里也补一次探测。`PtpResponseException` 不带响应参数是这件事的原罪，注释已写进代码。
+- 新增 `import ...ptp.PtpContainer`（探包需要显式容器类型）。
+
+### 4. 两处文案口径回改
+- 相机图库顶栏恢复「相机存储卡」（15sp SemiBold，最左，排列按钮跟其后）—— 覆盖 R73 撤标题的口径，用户改主意。
+- RAW 未写完：R73 的 toast 全部去掉，静默等待重解，仅日志留痕。
+
+版本：1022 / 1.4.5，已 assembleRelease 出包并 adb 装机（dumpsys versionCode=1022）。真机验收待发落。
+遗留：⑧ 照片图库同名重复条目（`content://media/.../N` 与 `file/...` 两种 uri 各建一行），下一轮动 EditStore/SavedPhotoRepository 的建行层。
+
+## R75（2026-12-06，1.4.6 / 1023）首连卡死回滚：预探测撤掉 / 探针号 / 授权回调带轮次
+
+取证（用户 3 张截图，22:16~22:17，TAG=SpekLabTether 的镜像面板）：
+- 联机日志只有三行：「已确认系统放行 USB，正在连接」／「USB 权限被拒绝」／「请在系统弹窗里点"允许"，授权后会自动连接」，之后再无一条；
+- 顶栏「离线」、按钮「连接中」、状态「正在连接相机…」，四格全「—」；
+- 系统弹窗「要允许 SpekLab 相机 访问 NIKON DSC Z 50 吗？」用户点了确定。
+
+三条日志互相矛盾（既说放行又说被拒），拼起来只有两种事实：
+
+### 1. 「已确认系统放行 USB，正在连接」之后再无日志 = 卡在 openOnce 里
+r74 加的 `probeAndClearStaleSession(link!!, id)` 用的 **id 就是我们正式要用的会话号**（SESSION_SEQ 从 0x1000 递增）。它在 `PtpSession.initialize()` 之前发 OpenSession(id) → 回 OK 就 CloseSession(id) → initialize 再发 OpenSession(id)。同号开→关→再开，Z50 实测不应答：
+- 探测那发 `link.receive()` 每次最多等 `USB_TRANSFER_TIMEOUT_MILLIS = 10_000`，`repeat(4)`；
+- 探测失败后 initialize 拿到 0x201e → `sweepStaleSessions` 猜 8 个号，每个 `closeSessionOf` 又是 `repeat(6)` 次收包；
+- 于是首连挂在几十秒到一两分钟的超时链上，且这条路径上一句日志都没有。
+
+改：
+1. **干净链路零额外包** —— 正式开会话之前不再探测（`openOnce` 里那处调用删除，注释写明原因）；
+2. 只有 initialize 真抛 0x201e 才 `clearStaleSessionByProbe(link)`：发 `OpenSession(PROBE_SESSION_ID=0x7FFF_FFFEL)`，从 0x201e 响应的 Param[0] 读出机身挂着的那个号再 CloseSession —— 这仍是 r74 想要的「读参数」解法，只是**绝不用正式号去换**；回 OK 说明机身侧干净，随手把探针会话关掉；
+3. 探测整体 `withTimeoutOrNull(3_000)`，`closeSessionOf` 收包 `repeat(6)→repeat(2)`，`sweepStaleSessions` 删掉「SESSION_SEQ 最近 6 个 + 1」的连号猜测（每猜一发都可能等满超时）；
+4. 失败必落日志：`USB 开会话机身回 0x…`、`清完残留会话仍然开不起来：<异常类名+消息>`。
+
+### 2. 「USB 权限被拒绝」是过期广播串台
+`PendingIntent.getBroadcast(app, 0, Intent(USB_PERMISSION_ACTION)...)` —— requestCode 恒为 0，同一轮里 requestPermission 的旧回调可以晚于新一次到达，`EXTRA_PERMISSION_GRANTED=false` 就把用户点了「确定」的这次写成了「权限被拒绝」；并且 receiver 里 `appContext?.let { openUsb(it, device) }` 闭包的是**注册那一次的 device 对象**，重新插拔后是过期对象。
+
+改：`usbAuthTag++` 作轮次，requestCode 用 tag + `FLAG_CANCEL_CURRENT`，Intent 里 `putExtra(USB_ATTEMPT_EXTRA, tag)`；回调先对号，对不上只记「收到一次过期的 USB 授权回调（第 X 次，本轮第 Y 次），忽略」；granted 走 `pendingUsbDevice` 字段而不是闭包 device。轮询兜底 20 秒到点补一句「弹窗里点允许（可勾 always allow），再点一次连接」并放掉 `_connecting`。
+
+版本：1023 / 1.4.6，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1023）。真机验收待发落。
+
+## R76（2026-12-06，1.4.7 / 1024）面板空描述刷值 / 模式码表与 enumLabel 对齐 / 触摸对焦拉黑 + 传输层自愈
+
+真机取证（用户 22:38 截图，设置页联机日志，新在上）：
+
+    USB 触摸对焦失败：自愈没有成功
+    USB 触摸对焦：4 种写法机身都不认（最后一次 0xffffffff），这条链路照常可用
+    USB 触摸对焦 第2种 0x9206 像素 304, 193 -> 0xffffffff
+    USB 断开：USB 链路异常：管线错位：Android USB bulk write failed on endpoint 0x2 (result -1).
+    自愈失败：管线错位：Android USB bulk write failed on endpoint 0x2 (result -1).
+    USB 链路里有错位的包，正在重开会话自愈…
+    USB 触摸对焦 第1种 0x9205 像素 304, 193 -> 0xa00b
+    管线里有多出来的包，下一条命令会先自愈重开会话
+    USB 检查机身新照片：已清掉管线上多出来的 1 个包，链路继续用
+    检查机身新照片 失败：管线错位：Operation 0x1007 completed without a data container.
+    USB 触摸对焦 第1种 失败：0xa00b（UnknownResponse）
+    USB 取景已关闭
+
+### 1. 面板「闪一下又没了」= 整块替换遇上空当前值
+r74 只解决了「一次都没读到」，没防住「读到了但当前值是 0」。机身忙时 `GetPropDesc` 的 CurrentValue 回填 0，`_cameraProps.value = desc.mapValues { … }` 把四格一起写没。改法：以格为单位合并，`fresh.showsFineAt(fresh.current)==false && old.showsFineAt(old.current)==true` 就保留 old.current，其余字段（可写位 / 档位表 / 范围）照常取新的。空 desc 依旧不写面板。
+
+### 2. 模式码表：两张表打架
+`CameraLinkScreen.enumLabel()`：`1→M / 2→P / 3→A / 4→S`，尼康侧 `0x8010 AUTO / 0x8011 P / 0x8012 S / 0x8052 M / 0x8050 U1 / 0x8051 U2`（现场 A 档面板显示「A」，说明机身回的是 **3**）。
+`NikonTether.modeName()` 上一版写的是 `0x8010L, 3L -> "AUTO"` —— raw=3 被判成 AUTO，`cellLockedByMode` 于是把 0x5007 光圈也锁了，正是「除了 M 档其他档位全是锁死的」。
+现在 `modeName()` 返回可空的规范档名（M/P/A/S/AUTO/U1/U2），`cellLockedByMode` 完全按档名判定，认不出来一律不锁；`modeNameText()` 只给日志用，避免把 null 印给用户。
+
+### 3. UI 口径两处回改
+- 去掉格名后缀「· 机身」。
+- 被锁的格子值**继续用主题绿**（`ink`），只把 `clickable(enabled=false)` 留着；上一版的次要灰让人误判成没读到。
+
+### 4. 触摸对焦：Z50 的 USB 链路会被这条命令掀掉
+0x9205 回 0xa00b（叫不出名字的拒绝）之后，0x9206 直接 `bulk write failed on endpoint 0x2 (result -1)` —— 传输层死了，重开会话没用，`selfHeal()` 报「自愈没有成功」→ `onDisconnected` → 顶栏红点。
+- `touchFocus()` 里四种写法全不认即 `touchAfBanned=true`（进程级），后续点击直接短路，一个字节都不发；日志写「这台机身的 USB 不认屏幕点对焦，已停用」。重启 App 才重新探测（换机身/走无线不受影响）。
+- `selfHeal()` 增加传输层一档：异常文本含 bulk write / bulkTransfer 时等 1.2 秒整条链路重开一次，仍失败才判死。
+仍待用户拍板：要不要把取景页的对焦点入口在 USB 下直接灰掉并写明「本机不支持」，而不是留着点了挨提示。
+
+版本：1024 / 1.4.7，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1024）。真机验收待发落。
+
+## R77（2026-12-06，1.4.8 / 1025）USB 补起参数轮询 / 0x201e 通配 CloseSession(0) / 触摸对焦对齐无线候选 / 非五档只读
+
+真机取证（用户 23:09 截图，设置页联机日志，新在上）：
+
+    USB 触摸对焦失败：自愈没有成功
+    USB 触摸对焦已停用：这台机身不认，点对焦请半按快门或在机身上选对焦点
+    USB 触摸对焦：4 种写法机身都不认（最后一次 0xffffffff）
+    USB 触摸对焦 第2种 0x9206 像素 204, 277 -> 0xffffffff
+    USB 断开：USB 链路异常：0x201e（SessionAlreadyOpen）
+    自愈失败：0x201e（SessionAlreadyOpen）
+    USB 清完残留会话仍然开不起来：PtpResponseException PTP operation 0x1002 failed with SessionAlreadyOpen (0x201E).
+    USB 机身回 0x201e 却没带会话号，退回只关我们自己那个旧号
+    USB 开会话机身回 0x201e：机身挂着残留会话，先按探针读到的号关掉再重开
+    USB 链路里有错位的包，正在重开会话自愈…
+    USB 触摸对焦 第1种 0x9205 像素 204, 277 -> 0xa00b
+    管线里有多出来的包，下一条命令会先自愈重开会话
+
+拉黑生效了（第二次点不再发包），但这一轮**已经发出去的那一发仍然把链路搞死**，而且日志把 r74/r75 的核心假设直接否证。
+
+### 1. 首连参数不出值：USB 全程没有轮询（前三版都改偏了）
+`startPolling()` 的唯一调用点在 `listener.onConnected()` —— 那是**无线** `NikonPtpClient` 的回调。USB 连接尾部是 `client.publishConnected(true)` 直接置 StateFlow，不经过这条回调，所以 USB 联机下 `pollJob` 从未启动：
+- 尾部那次 `refreshProps(force = true)` 空手而归（或读回 Current 全 0）之后，`_cameraProps` 停在「四格都有、值都是空」；
+- `pollOnce()` 里那条「面板空着就按节流补读整块描述」的保险根本没人执行；
+- 只有切页面时 `LaunchedEffect(currentTab, connected)` 的 force 重读会捞回来 —— 与用户描述逐字吻合。
+
+改法（四处）：
+1. USB 连接尾部加 `startPolling()`；`usbEvents.onDisconnected()` 里 `stopPolling()`，别对死管子空转。
+2. 轮询循环条件补认 USB：`if (connected.value || (usingUsb && usbEngine?.isConnected() == true)) pollOnce()`（`connected` 依旧是无线侧状态，USB 不能靠它）。
+3. 「面板空不空」换成「出了几格可信值」：新增 `usbTrustedCells(desc: Map<Int, PropInfo>)` 与 `Map<Int, PanelProp>.trustedCells()`，判据与 `showsFineAt` 同源（枚举位落在机身公布的档位表 / 有范围落在范围内 / 否则非零）。首读阶梯与 pollOnce 的节流补读都改成 `< 3` 才停手。
+4. `propsLoaded` 只有在 `usbTrustedCells(desc) >= 3` 时才钉成 true，否则 `if (propsLoaded && !force) return` 会把后面所有补读挡死（r73 就栽过一次）。日志加「出值 M 格（第 X 轮）」，下次一眼能分清「机身没报」还是「没去读」。
+
+### 2. 0x201e：读号那条路在 Z50 上不成立，改通配 CloseSession(0)
+现场三行连起来是：探针回 0x201e **却没带会话号** → 回退只关我们自己那个旧号 → `0x1002` 仍然 `SessionAlreadyOpen`。`PtpResponseException(operationCode, responseCode)` 本来就不带响应参数，`PtpCodec.responseParameters()` 只在正常响应上有意义，而 Z50 在这种拒绝里一个参数都不填。
+新逻辑（`openOnce` 的 catch + `clearBodySessions`）：
+- 只在真撞到 0x201e 后才动，干净链路零额外包（这条 r75 的结论保留）；
+- `CloseSession(0)` —— PTP 规范里参数 0 关的就是**当前会话**，不需要知道号；再补关本轮正式号与 `lastSessionId`；
+- 每发 `withTimeoutOrNull(1_500)`，**第一发没等到回包本轮就收手**，不再逐发等满 10 秒传输超时（r74 首连挂死几十秒的教训）；
+- 清一轮重试一轮 `initialize`，最多三轮；第二轮前 `link.close()` + `AndroidUsbPtpTransport.open` 重建整条 transport（`candidate` 因此从 `val` 改 `var`）；
+- 仍然开不起来才抛，日志明确「清完残留会话仍然开不起来」。
+删除 `clearStaleSessionByProbe` / `sweepStaleSessions`（探针号 0x7FFF_FFFE 那套已无意义）。
+
+### 3. 触摸对焦：对齐无线候选，残留包绝不留给下一条命令
+无线侧 `NikonPtpClient.focusAt`（已现场验证可用）的口径：取景未开直接返回 -2 不发包；候选 `0x9205 像素 / 0x9205 千分比 / 0x9206 像素 / 0x9206 千分比 / 0x9205 翻转Y`；命中 0x2001 才停，其余一律继续；成功后补 0x90C1 AF 驱动（参数 空 / 0 / -1，回 0x2001/0x2005/0x200f 都算收工）。同一家文件里 `0x9202` 的收尾甚至把 `0xa00b` 当可接受码 —— 说明 0xa00b 在尼康侧不是「链路故障」，只是「这次不认」。
+USB 侧两处改动：
+- 候选顺序与判定照无线那份补齐（加 `0x9205 翻转Y`），命中即停；
+- 每发被拒后**当场** `withTimeoutOrNull(2_500) { transport?.drainUntilResponse(6) }`：收干净就把 `poisoned` 复位并写「链路继续用」；收不干净就 `break`，剩下的写法不再试 —— 因为下一条命令会走 `selfHeal()` 重开会话，而重开会话正是撞 0x201e 的那一步（本次掉线的完整链条）。
+- 保险照旧：候选全不认即 `touchAfBanned=true`，重启 App 才重新探测。取景未开仍本地短路，一个字节不发。
+
+### 4. 档位锁格：非五档一律只读，只留 ISO
+`cellLockedByMode(code, modeRaw)` 重写：`code` 不是 0x500D/0x5007（即 ISO 等）永远可写；`modeRaw == null` 先不锁；A 锁快门、S 锁光圈、M 两格都放、P/AUTO 两格都锁，**其余档名（含 U1/U2、场景、特效、未知码）两格都锁**。UI 侧 `CameraLinkScreen` 的 `lockedByMode != null` 与数据层 `writeProp` 的拦截各走一次，口径同源。
+
+### 5. 现场遗留
+- 取景页 USB 下的「点对焦」入口是否直接灰掉并写明本机不支持，仍未拍板（现在点了会走候选，最坏一次后拉黑）。
+- ⑧ 照片图库同名重复条目未动。
+- 1.4.1~1.4.8 未推送、未建 Release，仍未拍板。
+
+版本：1025 / 1.4.8，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1025），启动无崩溃（crash 缓冲里那条 21:25 是通讯录 app）。`adb logcat -d -s SpekLabTether:*` 依旧为空，取证仍以用户截图为准。
+
+## R78（2026-12-07，1.4.9 / 1026）参数回空整格保留 + 对焦对齐无线 / 全面排查两条遗留问题
+
+### 0. 现场事实（用户两张截图）
+- 图一（设置页联机日志，新在上）：`USB 断开：no longer attached` → `自愈失败：no longer attached` → `正在重开会话自愈…` → `管线里有多出来的包` → `触摸对焦失败：bulk read endpoint 0x81 result -1` → `触摸对焦已停用` → `5 种写法机身都不认（最后一次 0xffffffff）` → `检查机身新照片 失败：bulk write endpoint 0x2 result -1` → `管线没收干净，剩下的写法不再试` → `第2种 0x9205 千分比 633,429 -> 0xffffffff` → 最旧 `第2种 失败：bulk read 0x81 -1`。
+- 图二：右上角「在线」，状态卡片 `Nikon Corporation Z 50 · USB 已连接（取景·快门·参数·图库）`，残留一行无线阶段文案 `正在连接 192.168.1.1`，四格（曝光模式/光圈/快门/感光度）全 `—`，本次拍摄 0 张、已回传 0。
+
+### 1. 静态排查结论（代码层已确证）
+- **传输层**：`AndroidUsbPtpTransport` 用 16KB `PtpBufferedInput` 缓冲；`bulkTransfer` 返回 `<=0` 抛 `usbTransferFailure`。`result -1` 是 Android USB 控制器级 I/O 错（端点停摆/设备掉线/接口被占），`0` 才是超时；`no longer attached` 来自重开 transport 时 `findRequestedDevice` 按 deviceName 在 deviceList 找不到设备（系统重枚举/掉线/接口被抢）。
+- **会话串行**：`PtpSession` 内部 `mutex` 串行所有命令（`transaction/executeOperation/executeDataInOperation` 都持锁）；`executeLocked/receiveResponseLocked` 跳过 EVENT(4) 容器，但校验事务号，不匹配抛 `transaction mismatch`。容器头：length u32@0 / type u16@4 / code u16@6 / txid u32@8。
+- **`0xffffffff` 回码**：只可能来自 `PtpResponseException.responseCode=0xFFFFFFFF`；全 F 强烈提示**解包错位**（DATA 残留/填充字节被当 RESPONSE code 解），不是机身 PTP 错误码。
+- **无线对照**：`NikonPtpClient` 命令 socket 与事件 socket **分离**（事件走独立流，命令通道不混事件包）；`operation()` 用 mutex 把取景帧与控制命令一起串行；`focusAt` **不停取景**直接发命令；候选 0x9205 像素→千分比→0x9206 像素→千分比→0x9205 翻转Y，命中 0x2001 即停再补 0x90C1；非 0x2001/0x2005 也继续下一种。无线读 desc 每项 delay(80)、读值每项 delay(12)。
+- **USB 并发协程**：liveLoop 跑 0x9203 取帧、photoWatch 每 2-3s 发 0x1007、pollJob 每 2.5s 发 0x1015、用户快门/对焦/读卡。`heavyOp` 只是让路标志不是互斥锁，真正串行靠 session mutex。
+- **面板回空链路**：`paramDisplay` 快门/光圈 raw<=0 显 `—`、ISO 0xFFFFFFFF 显 AUTO、模式码认不出显 `—`；四格全横杠 = 四格 current 都 ≤0 或模式码认不出，格本身保留不丢。`refreshProps` USB 分支旧口径：fresh 某格不可信且旧格可信时只保 `old.current`，options/min/max/writable 仍被 fresh 空域覆盖。`pollOnce` 面板 `trustedCells()<3` 走节流 force 重读描述（每 3 轮一次），否则读 0x1015 当前值，值 `!showsFineAt` 则保留旧值不刷空。
+- **描述解析**：USB 走严格 `PtpPropertyCodec.decodeDescriptor`（非法 getSet/不支持 formFlag 直接抛）；无线另有 `lenientDesc` 宽松兜底，USB 侧未接这套。
+
+### 2. 本轮落地改动（1026/1.4.9）
+1. 合并口径：旧格整格保留（档位表/可写位/类型），不只留 current（`NikonTether.refreshProps`）。
+2. 首连阶梯三轮累积最可信一轮（`best`/`bestScore`），间隔 500ms。
+3. `readPanel` 每码前 `delay(40)`。
+4. USB 连上清 `_transfer` 无线残留文案。
+5. `touchFocus` 去掉先停取景让路段（快门仍让路）；去掉 finally 恢复取景（对应 `resume` 变量一并删）。
+6. 候选结果 detail 含 `bulk/endpoint/attached` 即 `break`，不再继续剩余候选。
+
+### 3. 待取证假设（均未验证，不当结论）
+1. 停取景动作与 0x9202 收尾、残留 0x9203 帧竞争管线，0x9205 命令吃进残留 DATA → 错位；16KB 缓冲下 drain 无法重新对齐。
+2. 0x9205/0x9206 参数编码/语义与 Z50 USB 固件期望不符，机身拒绝后 bulk 端点进入错误态；自愈重开会话撞 0x201e，设备被系统重枚举 → no longer attached。
+3. 参数回空：半截 desc 把 options 清空后旧 current 落进空表；或 `refreshProps` 的 `scope.launch` 与 pollOnce 协程并发写 `_cameraProps` 互相覆盖。
+4. 图二 `正在连接 192.168.1.1` 是无线 stage 文案在 USB 连上时没清掉（本轮已清）。
+
+### 4. 现场遗留
+- 取景页 USB 点对焦入口是否直接灰掉，仍未拍板。
+- ⑧ 照片图库同名重复条目未动。
+- 1.4.1~1.4.9 未推送、未建 Release，仍未拍板。
+
+版本：1026 / 1.4.9，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1026）。下一步需复现抓 `adb logcat -d -s SpekLabTether:*`，重点看对焦命令收发容器的 type/code/txid/长度与参数回空每轮 desc 的 current/options。
+
+## R79（2026-12-07，1.4.10 / 1027）参数竞态回退无线分支堵死 / 相机回传落盘按名+大小去重
+
+### 0. 现场反馈
+- 图二（联机日志，新在上）：`USB 已读取 4 项，出值 4 格`、`光圈450/快门2500/ISO200/模式3，档位齐全` 出现在两条 USB 好值之间，夹着一组无线分支坏描述：`参数 raw 快门/光圈/ISO/模式=-1`、`快门/ISO 域 type=0xffffffff 可写=false 档位数=0`、`相机没有放行任何拍摄参数（无线 profile 限制）`；最旧 `USB 已连接：Z50`、`已记录机身基线 146 个对象`。用户描述：停在连拍导出页，几秒后参数才刷新出来。
+- 图一（照片图库）：两张同名 `IMG20261206115214.d…` 缩略图相同，是同一张导入两次；`22282.jpg` 等手机拍的 JPG 不重复。
+
+### 1. 参数闪空根因（代码层确证）
+- `refreshProps(force)` 入口：`usb = if (usingUsb) usbEngine else null`，`usb != null` 走 USB 分支并 `return`，否则落无线分支 `client.readPanelProps()` → `applyDescs(desc)` 整块 `_cameraProps.value = ...`。
+- USB `openUsb` 里 `usingUsb=true` 在协程外 483 行先置，`usbEngine=engine` 在 `engine.connect()` 成功后 503 行才赋；483→503 之间若有一次 refreshProps（UI 切页面/轮询），`usbEngine` 还是 null，`usb` 判空 → 落无线分支。无线 socket 未连机身，返回空/坏描述，`applyDescs` 整块覆盖 USB 好面板。
+- 旧门禁 `!connected.value && !(usingUsb && usbEngine?.isConnected())` 在 `usbEngine==null` 时后半段为 false，挡不住落无线。
+- 修复：① 门禁按链路分开——`usingUsb` 时 `usbEngine?.isConnected() != true` 直接 return；否则才看 `connected.value`。② 无线分支前 `if (usingUsb) return` 双保险。③ `applyDescs` 单格合并：`old==null || fresh.showsFineAt(fresh.current) || !old.showsFineAt(old.current)` 才换新，否则保留旧格整格。
+
+### 2. 图库重复根因（代码层确证）
+- 去重全链：`persist` → `CameraImportStore.save` → MediaStore `insert`（每次新条目、新 uri）→ `enqueueImport(uri)` → `EditStore.saveIfAbsent` → `repository.save(uri,...)` → `read(uri)` 按 `key(uri)=fingerprint("uri-v1:"+uri字符串)` 查 `assets.source_key`，查不到即 `insert` 新行。
+- 库里没有按文件名/大小/内容哈希的第二道去重；`assets.name` 存了导入时 DISPLAY_NAME 但没参与判重。同一文件二次取回拿到不同 MediaStore uri → key 不同 → 第二行。
+- USB 上游 `seenHandles` 按 object handle 去重，只挡同一会话内重复事件；跨会话、手动从相机图库再次取回同一文件挡不住。
+- 修复（层1 落盘）：`insertIntoMediaStore` 写入前 `findExisting` 按 `DISPLAY_NAME=? AND SIZE=?` 查 `Images.Media`，命中 `ContentUris.withAppendedId` 复用已有 uri 返回 `Item`，不再 insert；`isRawName` 补 dng。复用同一 uri 后入库判重自然成立。
+
+### 3. 边界与遗留
+- 存量已成对的重复图库行不自动清理，需用户手动移除。
+- 判重口径为「文件名+大小」；若出现同名不同内容被复用，再上内容 SHA-256。
+- #49 仍含：选择器导入同文件换 uri 也可能新行（本轮只覆盖相机回传落盘路径）。
+- 1.4.1~1.4.10 未推送、未建 Release，仍未拍板。
+
+版本：1027 / 1.4.10，assembleRelease 通过，已 adb 装机（dumpsys versionCode=1027）。

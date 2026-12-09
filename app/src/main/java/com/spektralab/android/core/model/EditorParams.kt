@@ -456,7 +456,7 @@ class EditorParams {
             p.smartDevelopRecipe=json.optString("smart_develop_recipe", "")
             p.smartDevelopVersion=json.optInt("smart_develop_version", 0)
             p.exposureEv = json.optDouble("exposure_compensation_ev", 0.0).toFloat()
-            p.autoExposureMethod = json.optString("auto_exposure_method", "balanced")
+            p.autoExposureMethod = json.optString("auto_exposure_method", "balanced").let { if (it == "center") "balanced" else it }
             p.autoExposure = json.optBoolean("auto_exposure", true)
             p.filmFormatMm = json.optDouble("film_format_mm", 36.0).toFloat()
             p.filmOff = json.optBoolean("film_off",false)

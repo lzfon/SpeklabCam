@@ -896,6 +896,7 @@ object CanonTether {
             note("按开关跳过 RAW：$name（需要的话去相机图库手动取那一条）")
             return
         }
+        // 原图一律落 Pictures/SpeklabRaw；是否成对、是否显影由上层自动流水判定。
         val item = withContext(Dispatchers.IO) { CameraImportStore.save(context, name, bytes) }
         if (item == null) {
             note("保存失败：$name")

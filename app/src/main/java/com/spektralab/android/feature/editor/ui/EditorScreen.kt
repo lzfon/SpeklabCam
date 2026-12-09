@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -204,7 +203,7 @@ internal fun EditorScreen(
                             else -> onBackHome() } },
                         onHelp = { if (selectedTab == EditorTab.Export) exportHelpVisible = true
                             else paramHelpVisible = true },
-                        // 齿轮菜单与首页一致：中断的任务 / 设置 / 关于 / 参数说明。
+                        // 齿轮菜单与首页一致：中断的任务 / 参数说明 / 设置 / 关于。
                         onOpenTasks = { paramMenuVisible = false; onOpenTasks() },
                         onOpenSettings = { paramMenuVisible = true },
                         onOpenAbout = { aboutVisible = true },
@@ -475,15 +474,7 @@ private fun EditorSettingsSheet(
             Text("设置", style = MaterialTheme.typography.titleMedium,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
-            com.spektralab.android.feature.settings.SettingsBody(
-                controller,
-                workspace = com.spektralab.android.data.diagnostics.DiagnosticReport.Workspace(
-                    photos = vm.photos.size, hasPhoto = vm.hasPhoto, raw = vm.currentIsRaw,
-                    previewWidth = vm.lastResult?.width ?: 0, previewHeight = vm.lastResult?.height ?: 0,
-                    exporting = vm.isExporting || vm.isBatchExporting,
-                ),
-                onOpenHelp = null,
-            )
+            com.spektralab.android.feature.settings.SettingsBody(controller)
             Spacer(Modifier.height(16.dp))
         }
     }

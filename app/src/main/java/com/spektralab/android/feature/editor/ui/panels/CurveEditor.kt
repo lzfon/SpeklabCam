@@ -2,7 +2,6 @@ package com.spektralab.android.feature.editor.ui.panels
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.interaction.DragInteraction
@@ -11,17 +10,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.FullscreenExit
-import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,15 +40,11 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.spektralab.android.R
 import com.spektralab.android.core.color.CurveChannel
 import com.spektralab.android.core.color.ToneCurve
 import com.spektralab.android.core.color.ToneCurves
 import com.spektralab.android.feature.editor.EditorViewModel
-import com.spektralab.android.feature.editor.ui.PhotoCanvas
 import com.spektralab.android.ui.theme.TheiaShapes
 import kotlin.math.sqrt
 
@@ -469,7 +459,7 @@ private fun CurveControls(vm: EditorViewModel, target: CurveBinding, graphHeight
                 target.finish()
             }) { Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.curve_delete)) }
             IconToggleButton(checked = precision, onCheckedChange = { precision = it }, enabled = enabled) {
-                Icon(if (precision) Icons.Rounded.ShowChart else Icons.Rounded.Tune,
+                Icon(if (precision) Icons.AutoMirrored.Rounded.ShowChart else Icons.Rounded.Tune,
                     stringResource(if (precision) R.string.curve_hide_precision else R.string.curve_show_precision))
             }
             Box {

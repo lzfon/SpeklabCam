@@ -1,7 +1,6 @@
 package com.spektralab.android.feature.lighttable
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -22,7 +21,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,7 +33,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -43,40 +41,36 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import com.spektralab.android.ui.theme.TheiaShapes
-import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.util.Locale
 
-/** Materials from the approved contact-sheet design. */
+/** Materials from the approved contact-sheet design; hue follows the app's theme green. */
 internal object StandColors {
-    val paper = Color(0xFFF1EEE7)
-    val ink = Color(0xFF242321)
-    val muted = Color(0xFF68645D)
-    val line = Color(0xFFD8D2C7)
-    val brown = Color(0xFF86542D)
-    val night = Color(0xFF171716)
-    val film = Color(0xFF252421)
-    val amber = Color(0xFFE5B96F)
-    val white = Color(0xFFF8F6F1)
-    val soft = Color(0xFFB8B2A8)
+    val paper = Color(0xFFF5F7F2)
+    val ink = Color(0xFF14241A)
+    val muted = Color(0xFF55705E)
+    val line = Color(0xFFCBD9CE)
+    val brown = Color(0xFF2E9E52)
+    val night = Color(0xFF161616)
+    val film = Color(0xFF262626)
+    val amber = Color(0xFF5CCB7E)
+    val white = Color(0xFFF0F7F2)
+    val soft = Color(0xFF9AB8A4)
 }
 
 internal data class LensTarget(val bitmap: Bitmap, val imageBounds: Rect, val clipBounds: Rect, val rotation: Float = 0f)
@@ -89,10 +83,9 @@ internal fun ViewingStand(
     onImport: () -> Unit, onRemove: (String) -> Unit, onEdit: (String) -> Unit,
     onBack: () -> Unit, modifier: Modifier = Modifier,
     sharedCanvasState: FilmCanvasState? = null, backDescription: String = "返回暗房",
-    projectControls: @Composable (Boolean) -> Unit = {}, onPhotoActions: ((String) -> Unit)? = null,
-    onVisibleItems: (List<String>) -> Unit = {},
+    onProjects: () -> Unit = {}, onExport: () -> Unit = {},
+    onPhotoActions: ((String) -> Unit)? = null, onVisibleItems: (List<String>) -> Unit = {},
 ) {
-    var magnifierOn by rememberSaveable { mutableStateOf(false) }
     var viewerKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     val canvasState = sharedCanvasState ?: rememberFilmCanvasState()
@@ -100,7 +93,7 @@ internal fun ViewingStand(
     val wallBackground by animateColorAsState(if (lightOn) StandColors.paper else StandColors.night,
         tween(360, easing = FastOutSlowInEasing), label = "light-table")
     val lamp by androidx.compose.animation.core.animateFloatAsState(if (lightOn) 1f else 0f, tween(360), label = "light-output")
-    val brightness = .075f + .925f * lamp
+    val brightness = .30f + .70f * lamp
     val view = LocalView.current
     DisposableEffect(lightOn, viewerKey != null) {
         val window = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
@@ -122,9 +115,7 @@ internal fun ViewingStand(
         if (selectedKey !in photos.map { it.key }) selectedKey = photos.firstOrNull()?.key
         if (photos.isEmpty()) viewerKey = null
     }
-    BackHandler(enabled = viewerKey != null || magnifierOn) {
-        if (magnifierOn) magnifierOn = false else viewerKey = null
-    }
+    BackHandler(enabled = viewerKey != null) { viewerKey = null }
     fun removePhoto(key: String) {
         val index = photos.indexOfFirst { it.key == key }
         val replacement = photos.getOrNull(index + 1)?.key ?: photos.getOrNull(index - 1)?.key
@@ -141,15 +132,16 @@ internal fun ViewingStand(
                     .using(SizeTransform(clip = false))
             }, label = "contact-sheet-viewer") { viewing ->
             if (viewing) {
-                StandViewer(photos, viewerKey, brightness, lightOn, magnifierOn, actionsEnabled && !importing,
-                    canvasState::toggleLight, { magnifierOn = !magnifierOn }, onLoadDetail,
+                StandViewer(photos, viewerKey, brightness, lightOn, actionsEnabled && !importing,
+                    canvasState::toggleLight, onLoadDetail,
                     { selectedKey = it; if (viewerKey != null) viewerKey = it },
                     { viewerKey = null }, ::removePhoto, onEdit)
             } else {
                 ContactSheet(photos, selectedKey, canvasState, importing, importCompleted, importTotal,
-                    actionsEnabled, lightOn, wallBackground, lamp, magnifierOn,
-                    canvasState::toggleLight, { magnifierOn = !magnifierOn }, onLoadThumbnail,
-                    { selectedKey = it; viewerKey = it }, onImport, onBack, onLoadWallDetails, backDescription, projectControls, onPhotoActions, onVisibleItems)
+                    actionsEnabled, lightOn, wallBackground, lamp,
+                    canvasState::toggleLight, onLoadThumbnail,
+                    { selectedKey = it; viewerKey = it }, onImport, onBack, onLoadWallDetails, backDescription,
+                    onProjects, onExport, onPhotoActions, onVisibleItems)
             }
         }
     }
@@ -159,37 +151,42 @@ internal fun ViewingStand(
 private fun ContactSheet(
     photos: List<ViewingPhoto>, selectedKey: String?, canvasState: FilmCanvasState,
     importing: Boolean, importCompleted: Int, importTotal: Int, actionsEnabled: Boolean,
-    lightOn: Boolean, background: Color, lamp: Float, magnifierOn: Boolean,
-    onLightChange: () -> Unit, onMagnifierChange: () -> Unit, onLoadThumbnail: (String) -> Unit,
+    lightOn: Boolean, background: Color, lamp: Float,
+    onLightChange: () -> Unit, onLoadThumbnail: (String) -> Unit,
     onOpen: (String) -> Unit, onImport: () -> Unit, onBack: () -> Unit,
     onLoadWallDetails: suspend (List<String>) -> Unit,
     backDescription: String,
-    projectControls: @Composable (Boolean) -> Unit, onPhotoActions: ((String) -> Unit)?, onVisibleItems: (List<String>) -> Unit,
+    onProjects: () -> Unit, onExport: () -> Unit,
+    onPhotoActions: ((String) -> Unit)?, onVisibleItems: (List<String>) -> Unit,
 ) {
     val ink = if (lightOn) StandColors.ink else StandColors.white
     val muted = if (lightOn) StandColors.muted else StandColors.soft
+    val accent = if (lightOn) StandColors.brown else StandColors.amber
+    var gearOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(background)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, backDescription, tint = ink) }
-            // 与照片图库、编辑页顶栏同一套字号。
             Text("观片台", Modifier.weight(1f).padding(start = 4.dp), color = ink, fontSize = 14.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
-            IconButton(onClick = onMagnifierChange, enabled = photos.isNotEmpty()) {
-                Icon(Icons.Rounded.Search, if (magnifierOn) "关闭放大镜" else "打开放大镜",
-                    tint = if (magnifierOn) StandColors.brown else muted)
+            TextButton(onClick = onLightChange,
+                colors = ButtonDefaults.textButtonColors(contentColor = accent)) {
+                Icon(if (lightOn) Icons.Rounded.Lightbulb else Icons.Outlined.Lightbulb,
+                    if (lightOn) "关灯" else "开灯", Modifier.size(20.dp))
+                Spacer(Modifier.width(4.dp)); Text(if (lightOn) "关灯" else "开灯")
             }
-            IconToggleButton(checked = lightOn, onCheckedChange = { onLightChange() }) {
-                Icon(if (lightOn) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                    if (lightOn) "关闭灯光" else "打开灯光", tint = if (lightOn) StandColors.brown else StandColors.amber)
-            }
-        }
-        projectControls(lightOn)
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${photos.size} 张照片", Modifier.weight(1f), color = muted, style = MaterialTheme.typography.labelMedium)
-            TextButton(onClick = onImport, enabled = actionsEnabled && !importing,
-                colors = ButtonDefaults.textButtonColors(contentColor = if (lightOn) StandColors.brown else StandColors.amber)) {
-                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp)); Text("导入照片")
+            Box {
+                IconButton(onClick = { gearOpen = true }) {
+                    Icon(Icons.Rounded.Settings, "观片台菜单", tint = StandColors.brown)
+                }
+                DropdownMenu(gearOpen, onDismissRequest = { gearOpen = false }) {
+                    DropdownMenuItem(text = { Text("观片台项目") }, leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) },
+                        onClick = { gearOpen = false; onProjects() })
+                    DropdownMenuItem(text = { Text("导入照片") }, leadingIcon = { Icon(Icons.Rounded.AddPhotoAlternate, null) },
+                        enabled = actionsEnabled && !importing,
+                        onClick = { gearOpen = false; onImport() })
+                    DropdownMenuItem(text = { Text("导出观片台") }, leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
+                        onClick = { gearOpen = false; onExport() })
+                }
             }
         }
         if (importing) {
@@ -202,10 +199,15 @@ private fun ContactSheet(
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (photos.isEmpty()) EmptyContactSheet(importing, ink, muted, actionsEnabled, onImport, Modifier.align(Alignment.Center))
-            else PhotoWallCanvas(photos, selectedKey, canvasState, lamp, magnifierOn, onLoadThumbnail, onOpen,
+            else PhotoWallCanvas(photos, selectedKey, canvasState, lamp, false, onLoadThumbnail, onOpen,
                 onLoadWallDetails, Modifier.fillMaxSize(), onActions = onPhotoActions, onVisible = onVisibleItems, enabled = actionsEnabled)
+            Text("${photos.size} 张照片", Modifier.align(Alignment.BottomStart).padding(16.dp),
+                color = muted, style = MaterialTheme.typography.labelMedium)
+            if (canvasState.zoom !in 0.99f..1.01f) {
+                Text("${(canvasState.zoom * 100).roundToInt()}%", Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                    color = muted, style = MaterialTheme.typography.labelMedium)
+            }
         }
-        if (photos.isNotEmpty()) FilmCanvasToolbar(canvasState, lightOn)
     }
 }
 
@@ -228,21 +230,21 @@ private fun EmptyContactSheet(importing: Boolean, ink: Color, muted: Color, enab
 
 @Composable
 private fun StandViewer(
-    photos: List<ViewingPhoto>, initialKey: String?, brightness: Float, lightOn: Boolean, magnifierOn: Boolean,
-    actionsEnabled: Boolean, onLightChange: () -> Unit, onMagnifierChange: () -> Unit,
+    photos: List<ViewingPhoto>, initialKey: String?, brightness: Float, lightOn: Boolean,
+    actionsEnabled: Boolean, onLightChange: () -> Unit,
     onLoadDetail: (String) -> Unit, onSelected: (String) -> Unit, onClose: () -> Unit,
     onRemove: (String) -> Unit, onEdit: (String) -> Unit,
 ) {
     val pager = rememberPagerState(initialPage = photos.indexOfFirst { it.key == initialKey }.coerceAtLeast(0), pageCount = { photos.size })
     val scope = rememberCoroutineScope()
     val thumbnails = rememberLazyListState()
-    var showInfo by rememberSaveable { mutableStateOf(true) }
+    var showInfo by rememberSaveable { mutableStateOf(false) }
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    var sharing by remember { mutableStateOf(false) }
-    var shareError by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
-    val context = LocalContext.current
+    var playing by rememberSaveable { mutableStateOf(false) }
+    var hasPlayed by rememberSaveable { mutableStateOf(false) }
+    var playSeconds by rememberSaveable { mutableFloatStateOf(2f) }
     val currentPage = pager.currentPage.coerceIn(0, photos.lastIndex.coerceAtLeast(0))
     val photo = photos.getOrNull(currentPage) ?: return
     val currentPhotos by rememberUpdatedState(photos)
@@ -264,94 +266,101 @@ private fun StandViewer(
         zoom = 1f; pan = Offset.Zero
         scope.launch { pager.animateScrollToPage(index, animationSpec = tween(360, easing = FastOutSlowInEasing)) }
     }
+    LaunchedEffect(playing, currentPage, playSeconds) {
+        if (!playing) return@LaunchedEffect
+        if (currentPage >= photos.lastIndex) { playing = false; return@LaunchedEffect }
+        delay((playSeconds * 1000).toLong())
+        if (playing && currentPage < photos.lastIndex) navigate(currentPage + 1)
+    }
     Column(Modifier.fillMaxSize().background(StandColors.night)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "关闭沉浸式观片", tint = StandColors.white) }
             Text(number(currentPage + 1) + " / " + number(photos.size), Modifier.weight(1f).padding(horizontal = 8.dp),
                 color = StandColors.soft, style = MaterialTheme.typography.labelLarge)
-            IconButton(onClick = onMagnifierChange) { Icon(Icons.Rounded.Search,
-                if (magnifierOn) "关闭放大镜" else "打开放大镜", tint = if (magnifierOn) StandColors.amber else StandColors.white) }
-            IconButton(onClick = onLightChange) { Icon(Icons.Rounded.LightMode,
-                if (lightOn) "关闭灯光" else "打开灯光", tint = if (lightOn) StandColors.amber else StandColors.soft) }
+            IconButton(onClick = onLightChange) { Icon(if (lightOn) Icons.Rounded.Lightbulb else Icons.Outlined.Lightbulb,
+                if (lightOn) "关灯" else "开灯", tint = if (lightOn) StandColors.amber else StandColors.soft) }
             Box {
-                IconButton(onClick = { menuOpen = true }) { Icon(Icons.Rounded.MoreHoriz, "照片操作", tint = StandColors.white) }
+                IconButton(onClick = { menuOpen = true }) { Icon(Icons.Rounded.Settings, "设置", tint = StandColors.amber) }
                 DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(text = { Text("在暗房编辑") }, enabled = actionsEnabled,
                         onClick = { menuOpen = false; onEdit(photo.key) })
-                    DropdownMenuItem(text = { Text(if (showInfo) "隐藏照片信息" else "显示照片信息") },
-                        onClick = { menuOpen = false; showInfo = !showInfo })
-                    DropdownMenuItem(text = { Text("分享预览图") }, enabled = !sharing && photo.detail != null, onClick = {
-                        menuOpen = false
-                        val bitmap = photo.detail ?: return@DropdownMenuItem
-                        scope.launch {
-                            sharing = true
-                            try {
-                                val file = withContext(Dispatchers.IO) {
-                                    val directory = File(context.cacheDir, "lighttable").apply { mkdirs() }
-                                    File(directory, "Theia-viewing-" + System.currentTimeMillis() + ".png").also { output ->
-                                        output.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-                                    }
-                                }
-                                val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
-                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/png")
-                                    .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "分享预览图"))
-                            } catch (error: Exception) { shareError = "分享失败，请重试：" + error.message }
-                            finally { sharing = false }
-                        }
-                    })
                     DropdownMenuItem(text = { Text("从观片台移除") }, enabled = actionsEnabled,
                         onClick = { menuOpen = false; onRemove(photo.key) })
+                    HorizontalDivider()
+                    DropdownMenuItem(onClick = {}, text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("播放时间  ${String.format(Locale.ROOT, "%.1f", playSeconds)}s",
+                                style = MaterialTheme.typography.labelLarge)
+                            Slider(playSeconds, { playSeconds = it }, valueRange = 1f..5f, steps = 7,
+                                colors = SliderDefaults.colors(thumbColor = StandColors.amber))
+                        }
+                    })
                 }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             HorizontalPager(state = pager, key = { photos[it].key }, beyondViewportPageCount = 1,
-                userScrollEnabled = zoom <= 1.01f && !magnifierOn, pageSpacing = 20.dp, modifier = Modifier.fillMaxSize()) { index ->
+                userScrollEnabled = zoom <= 1.01f, pageSpacing = 20.dp, modifier = Modifier.fillMaxSize()) { index ->
                 val distance = abs((pager.currentPage - index) + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
-                ViewerImage(photos[index], brightness, magnifierOn && index == pager.currentPage,
+                ViewerImage(photos[index], brightness, false,
                     if (index == pager.currentPage) zoom else 1f, if (index == pager.currentPage) pan else Offset.Zero,
-                    { zoom = it }, { pan = it }, { showInfo = !showInfo }, { onLoadDetail(photos[index].key) },
+                    { zoom = it }, { pan = it }, { if (playing) { playing = false; showInfo = true } else showInfo = !showInfo }, { onLoadDetail(photos[index].key) },
                     Modifier.fillMaxSize().graphicsLayer { scaleX = 1f - .035f * distance; scaleY = scaleX; alpha = 1f - .2f * distance })
             }
-            androidx.compose.animation.AnimatedVisibility(showInfo && !magnifierOn, enter = fadeIn(tween(220)), exit = fadeOut(tween(150)),
-                modifier = Modifier.align(Alignment.BottomStart)) {
-                Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, StandColors.night.copy(alpha = .92f))))
-                    .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 12.dp)) {
-                    Text(photo.name, color = StandColors.white, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (photo.caption.isNotBlank()) Text(photo.caption, color = StandColors.soft, style = MaterialTheme.typography.labelMedium,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        androidx.compose.animation.AnimatedVisibility(showInfo, enter = fadeIn(tween(220)), exit = fadeOut(tween(150))) {
+            Column(Modifier.fillMaxWidth().background(StandColors.night)
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(photo.name, color = StandColors.amber, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val lineMeta = listOf(
+                    photo.sourceFormat.takeIf { it.isNotBlank() },
+                    if (photo.sourceWidth > 0 && photo.sourceHeight > 0) "${photo.sourceWidth} × ${photo.sourceHeight}" else null,
+                    photo.dateTaken.takeIf { it.isNotBlank() }
+                ).filterNotNull()
+                if (lineMeta.isNotEmpty()) Text(lineMeta.joinToString(" · "), color = StandColors.amber,
+                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val lineParams = listOf(
+                    photo.focalLength.takeIf { it.isNotBlank() },
+                    photo.aperture.takeIf { it.isNotBlank() },
+                    photo.exposure.takeIf { it.isNotBlank() },
+                    photo.iso.takeIf { it.isNotBlank() }
+                ).filterNotNull()
+                if (lineParams.isNotEmpty()) Text(lineParams.joinToString(" · "), color = StandColors.amber,
+                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (photo.cameraModel.isNotBlank()) Text(photo.cameraModel, color = StandColors.amber,
+                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(Modifier.fillMaxWidth().height(48.dp).padding(vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
+            androidx.compose.animation.AnimatedVisibility(!playing, enter = fadeIn(tween(200)), exit = fadeOut(tween(150))) {
+                TextButton(onClick = { playing = true; hasPlayed = true; showInfo = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = StandColors.amber)) {
+                    Icon(if (hasPlayed) Icons.Rounded.Pause else Icons.Rounded.Videocam,
+                        if (hasPlayed) "继续播放" else "放映机", Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp)); Text(if (hasPlayed) "暂停" else "播放")
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { navigate(currentPage - 1) }, enabled = currentPage > 0) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "上一帧", tint = if (currentPage > 0) StandColors.white else StandColors.muted)
-            }
-            Text("左右轻扫 · 双击放大", Modifier.weight(1f), color = StandColors.soft, style = MaterialTheme.typography.labelSmall,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            IconButton(onClick = { navigate(currentPage + 1) }, enabled = currentPage < photos.lastIndex) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowForward, "下一帧", tint = if (currentPage < photos.lastIndex) StandColors.white else StandColors.muted)
-            }
-        }
-        LazyRow(state = thumbnails, modifier = Modifier.fillMaxWidth().height(74.dp), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            itemsIndexed(photos, key = { _, item -> item.key }) { index, item ->
-                Column(Modifier.width(64.dp).clickable { navigate(index) }.semantics(mergeDescendants = true) {
-                    contentDescription = "第 " + (index + 1) + " 幅作品"; selected = index == currentPage
-                }) {
-                    val image = item.thumbnail
-                    Box(Modifier.fillMaxWidth().height(44.dp).background(StandColors.film)
-                        .then(if (index == currentPage) Modifier.border(1.5.dp, StandColors.amber, TheiaShapes.compact) else Modifier)) {
-                        if (image != null && !image.isRecycled) Image(image.asImageBitmap(), null,
-                            Modifier.fillMaxSize().graphicsLayer { alpha = if (index == currentPage) 1f else .55f }, contentScale = ContentScale.Crop)
+        androidx.compose.animation.AnimatedVisibility(showInfo, enter = fadeIn(tween(220)), exit = fadeOut(tween(150))) {
+            LazyRow(state = thumbnails, modifier = Modifier.fillMaxWidth().height(74.dp), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(photos, key = { _, item -> item.key }) { index, item ->
+                    Column(Modifier.width(64.dp).clickable { navigate(index) }.semantics(mergeDescendants = true) {
+                        contentDescription = "第 " + (index + 1) + " 幅作品"; selected = index == currentPage
+                    }) {
+                        val image = item.thumbnail
+                        Box(Modifier.fillMaxWidth().height(44.dp).background(StandColors.film)
+                            .then(if (index == currentPage) Modifier.border(1.5.dp, StandColors.amber, TheiaShapes.compact) else Modifier)) {
+                            if (image != null && !image.isRecycled) Image(image.asImageBitmap(), null,
+                                Modifier.fillMaxSize().graphicsLayer { alpha = if (index == currentPage) 1f else .55f }, contentScale = ContentScale.Crop)
+                        }
+                        Text(number(index + 1), color = if (index == currentPage) StandColors.amber else StandColors.soft, style = MaterialTheme.typography.labelSmall)
                     }
-                    Text(number(index + 1), color = if (index == currentPage) StandColors.amber else StandColors.soft, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
     }
-    shareError?.let { AlertDialog(onDismissRequest = { shareError = null }, title = { Text("无法分享") }, text = { Text(it) },
-        confirmButton = { TextButton(onClick = { shareError = null }) { Text("确定") } }) }
 }
 
 @Composable

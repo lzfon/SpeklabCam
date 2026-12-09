@@ -61,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -103,7 +104,6 @@ import com.spektralab.android.ui.components.captureDay
 import com.spektralab.android.ui.components.captureReadouts
 import com.spektralab.android.ui.components.rememberSourcePhotoInfo
 import com.spektralab.android.ui.components.UiPrefs
-import com.spektralab.android.ui.components.LibraryDayDivider
 import com.spektralab.android.ui.components.LibraryDayLine
 import com.spektralab.android.ui.components.LibraryDayCollapse
 import com.spektralab.android.ui.components.LibraryRow
@@ -164,6 +164,7 @@ internal fun HomeScreen(
     val preview = vm.rendered ?: vm.sourceBitmap
     val busy = vm.busy || vm.isExporting || vm.isBatchExporting
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -172,7 +173,7 @@ internal fun HomeScreen(
                     Text("SpeklabCam", Modifier.align(Alignment.CenterStart).padding(start = 12.dp),
                         fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary)
-                    // 齿轮菜单与编辑页齿轮同一层级：中断的任务 / 设置 / 关于 / 参数说明。
+                    // 齿轮菜单与编辑页齿轮同一层级：中断的任务 / 参数说明 / 设置 / 关于。
                     Box(Modifier.align(Alignment.CenterEnd)) {
                       Row(verticalAlignment = Alignment.CenterVertically) {
                         // 相机配链接口：左边一个链环图标，点开是品牌列表（目前只有尼康可用）。
@@ -182,6 +183,29 @@ internal fun HomeScreen(
                             }
                             DropdownMenu(expanded = cameraMenuExpanded,
                                 onDismissRequest = { cameraMenuExpanded = false }) {
+                                // 自动冲印：开关置顶；开启后回传照片自动显影并按导出规则出片。
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("自动冲印")
+                                            Text(
+                                                if (vm.autoModeEnabled)
+                                                    "已开启 · 拍完自动显影导出"
+                                                else "开启后相机只管拍，其余自动完成",
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = {
+                                        Switch(
+                                            checked = vm.autoModeEnabled,
+                                            onCheckedChange = { vm.toggleAutoMode(it) },
+                                        )
+                                    },
+                                    onClick = { /* 开关单独接管切换，避免行点击与 Switch 双触发 */ },
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f), thickness = .5.dp)
                                 // 界面一律不出现厂商名（品牌名不写进对外包），只用字母代号区分档位；
                                 // 可用项直接进联机页，其余标「正在开发」且不可点。
                                 DropdownMenuItem(text = { Text("连接 N 相机") },
@@ -215,12 +239,12 @@ internal fun HomeScreen(
                         DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
                             DropdownMenuItem(text = { Text("中断的任务") },
                                 onClick = { moreExpanded = false; onOpenTasks() })
+                            DropdownMenuItem(text = { Text("参数说明") },
+                                onClick = { moreExpanded = false; helpVisible = true })
                             DropdownMenuItem(text = { Text("设置") },
                                 onClick = { moreExpanded = false; onOpenSettings() })
                             DropdownMenuItem(text = { Text("关于") },
                                 onClick = { moreExpanded = false; onOpenAbout() })
-                            DropdownMenuItem(text = { Text("参数说明") },
-                                onClick = { moreExpanded = false; helpVisible = true })
                         }
                     }
                 }
@@ -289,15 +313,18 @@ internal fun HomeScreen(
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
             )
-            if (helpVisible) {
-                ParamHelpScreen(onBack = { helpVisible = false },
-                    modifier = Modifier.fillMaxSize().zIndex(5f))
-            }
         }
 
         if (smartVisible) SmartDevelopSheet(vm, onDismiss = { smartVisible = false },
             onOpenRecipes = { smartVisible = false; recipesVisible = true })
         if (recipesVisible) EditToolsSheet(vm, presets = true, onDismiss = { recipesVisible = false })
+    }
+
+    // 参数说明是整块独立覆盖层：挂在 Scaffold 之外，盖住首页顶栏与底栏，口径与编辑页一致。
+    if (helpVisible) {
+        ParamHelpScreen(onBack = { helpVisible = false },
+            modifier = Modifier.fillMaxSize().zIndex(5f))
+    }
     }
 }
 

@@ -37,7 +37,9 @@ class SonyUsbSession(private val context: Context) {
         private const val PROTOCOL_PTP = 1
     }
 
-    private val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+    private val manager = requireNotNull(context.getSystemService(Context.USB_SERVICE) as? UsbManager) {
+        "USB_SERVICE 不可用"
+    }
 
     /** 一个候选：设备 + 匹配到的接口与三个端点。 */
     data class Candidate(

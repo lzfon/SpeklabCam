@@ -22,14 +22,6 @@ import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
 
-class AndroidUsbPtpTransportFactory(context: Context) : PtpTransportFactory {
-    private val applicationContext = context.applicationContext
-
-    override suspend fun open(connection: UsbCameraTarget  /* SPEKLAB-PATCH: 原 CameraConnection.AndroidUsbPtp */): PtpTransport =
-        withContext(Dispatchers.IO) {
-            AndroidUsbPtpTransport.open(applicationContext, connection)
-        }
-}
 
 class AndroidUsbPtpTransport private constructor(
     private val deviceConnection: UsbDeviceConnection,
@@ -187,7 +179,8 @@ class AndroidUsbPtpTransport private constructor(
 
     companion object {
         fun open(context: Context, requested: UsbCameraTarget  /* SPEKLAB-PATCH: 原 CameraConnection.AndroidUsbPtp */): AndroidUsbPtpTransport {
-            val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+            val manager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+                ?: throw PtpProtocolException("Android USB service is unavailable on this device/user profile.")
             val device = manager.findRequestedDevice(requested)
             if (!manager.hasPermission(device)) {
                 throw PtpProtocolException("USB permission has not been granted for ${device.deviceName}.")

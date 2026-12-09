@@ -53,19 +53,20 @@ internal class TableOutputController(private val context: Context, private val s
     fun update(value: TableExportOptions) {
         options = value; error = null; result = null
         val source = request ?: return
-        request = source.copy(options = value)
+        val planned = source.copy(options = value)   // 本次预览的快照：协程内不再回读可变字段，避免 close() 置空后 !! 抛 NPE
+        request = planned
         previewJob?.cancel(); previewPending = true
         val token = visit
         previewJob = scope.launch {
             var made: Bitmap? = null
             try {
                 delay(160)
-                val planned = request!!.plan()
+                val layout = planned.plan()
                 withContext(Dispatchers.IO) {
                     val job = currentCoroutineContext()
-                    val factor = minOf(480f / planned.width, 480f / planned.height)
-                    val small = planned.copy(width = (planned.width * factor).toInt().coerceAtLeast(1), height = (planned.height * factor).toInt().coerceAtLeast(1),
-                        scale = planned.scale * factor, offsetX = planned.offsetX * factor, offsetY = planned.offsetY * factor)
+                    val factor = minOf(480f / layout.width, 480f / layout.height)
+                    val small = layout.copy(width = (layout.width * factor).toInt().coerceAtLeast(1), height = (layout.height * factor).toInt().coerceAtLeast(1),
+                        scale = layout.scale * factor, offsetX = layout.offsetX * factor, offsetY = layout.offsetY * factor)
                     made = TableComposition.render(small, requireNotNull(ResourcesCompat.getFont(context, R.font.resource_han_rounded_regular)),
                         { job.ensureActive() }) { images[it.id] }
                 }

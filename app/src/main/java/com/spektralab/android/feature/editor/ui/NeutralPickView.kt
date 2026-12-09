@@ -20,12 +20,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.spektralab.android.R
 import com.spektralab.android.core.color.NeutralWhiteBalance
 import com.spektralab.android.feature.editor.NeutralPickController
 import com.spektralab.android.ui.theme.TheiaShapes

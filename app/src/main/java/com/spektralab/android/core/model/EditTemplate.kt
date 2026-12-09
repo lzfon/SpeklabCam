@@ -147,7 +147,7 @@ class EditTemplate private constructor(val groups: Set<EditGroup>, private val v
                 }
             }
             val choices = mapOf(
-                "auto_exposure_method" to setOf("balanced", "center", "protect_highlights", "protect_shadows"),
+                "auto_exposure_method" to setOf("balanced", "protect_highlights", "protect_shadows"),
                 "scene_latitude_norm" to setOf("power", "y", "max"),
                 "camera_filter" to setOf("", "w8", "w11", "w12", "w15", "w21", "w25", "w47", "w58"),
                 "overscan_format" to setOf("135", "135_half", "135_xpan", "120_645", "120_6x6", "120_6x7", "120_6x8",

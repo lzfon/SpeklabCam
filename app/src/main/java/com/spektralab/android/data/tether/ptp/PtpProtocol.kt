@@ -249,6 +249,22 @@ object PtpCodec {
 interface PtpTransport {
     suspend fun send(container: PtpContainer)
 
+    /**
+     * SPEKLAB-PATCH：把管线上还剩下的容器读干净，直到看见一个响应相（或读满上限）。
+     * 一次被中途取消的数据流操作（取景取帧最典型）会把响应相留在管线上，之后每一条命令都会
+     * 读到那个不相干的容器并抛协议错，整条链路就此废掉——读干它，会话还能继续用。
+     * 返回丢弃的容器数；读到响应相就立刻返回。
+     */
+    suspend fun drainUntilResponse(maxContainers: Int = 8): Int {
+        var dropped = 0
+        repeat(maxContainers) {
+            val container = receive(DEFAULT_PTP_METADATA_BYTES)
+            dropped++
+            if (container.type == PtpContainerType.RESPONSE) return dropped
+        }
+        return dropped
+    }
+
     suspend fun receive(maxPayloadBytes: Int = DEFAULT_PTP_METADATA_BYTES): PtpContainer
 
     suspend fun receiveTo(
@@ -297,9 +313,6 @@ interface PtpTransport {
     fun close()
 }
 
-fun interface PtpTransportFactory {
-    suspend fun open(connection: UsbCameraTarget  /* SPEKLAB-PATCH: 原 CameraConnection.AndroidUsbPtp */): PtpTransport
-}
 
 data class PtpDeviceInfo(
     val standardVersion: Int,
@@ -754,6 +767,7 @@ class PtpSession(
 
         var bytesTransferred = 0L
         var receivedData = false
+        var eventBudget = MAX_PTP_EVENT_CONTAINERS
         while (true) {
             val receipt = if (!receivedData) {
                 transport.receiveTo(
@@ -769,7 +783,12 @@ class PtpSession(
                 PtpContainerReceipt(container.header, container.payload)
             }
             val header = receipt.header
-            if (header.type == PtpContainerType.EVENT) continue
+            if (header.type == PtpContainerType.EVENT) {
+                if (--eventBudget < 0) throw PtpProtocolException(
+                    "GetObject received more than $MAX_PTP_EVENT_CONTAINERS event containers."
+                )
+                continue
+            }
             validateTransaction(header, transactionId)
             when (header.type) {
                 PtpContainerType.DATA -> {
@@ -872,9 +891,15 @@ class PtpSession(
     ): ByteArray? {
         transport.send(PtpCodec.command(operationCode, transactionId, parameters))
         var data: ByteArray? = null
+        var eventBudget = MAX_PTP_EVENT_CONTAINERS
         while (true) {
             val container = transport.receive(maxPayloadBytes)
-            if (container.type == PtpContainerType.EVENT) continue
+            if (container.type == PtpContainerType.EVENT) {
+                if (--eventBudget < 0) throw PtpProtocolException(
+                    "Operation 0x${operationCode.toHex(4)} received more than $MAX_PTP_EVENT_CONTAINERS event containers."
+                )
+                continue
+            }
             validateTransaction(container.header, transactionId)
             when (container.type) {
                 PtpContainerType.DATA -> {
@@ -904,9 +929,15 @@ class PtpSession(
     }
 
     private suspend fun receiveResponseLocked(operationCode: Int, transactionId: Long): PtpContainer {
+        var eventBudget = MAX_PTP_EVENT_CONTAINERS
         while (true) {
             val container = transport.receive()
-            if (container.type == PtpContainerType.EVENT) continue
+            if (container.type == PtpContainerType.EVENT) {
+                if (--eventBudget < 0) throw PtpProtocolException(
+                    "Operation 0x${operationCode.toHex(4)} was answered only by event containers."
+                )
+                continue
+            }
             validateTransaction(container.header, transactionId)
             when (container.type) {
                 PtpContainerType.RESPONSE -> {
@@ -1112,3 +1143,5 @@ const val DEFAULT_PTP_METADATA_BYTES = 16 * 1024 * 1024
 const val MAX_PTP_THUMBNAIL_BYTES = 8 * 1024 * 1024
 const val UINT32_MAX = 0xFFFF_FFFFL
 const val MAX_PTP_OBJECT_BYTES = UINT32_MAX - PTP_USB_CONTAINER_HEADER_BYTES
+/** 单个事务内容忍的 EVENT 容器上限：超出即判定相机异常刷屏，避免无上限 continue 死循环。 */
+const val MAX_PTP_EVENT_CONTAINERS = 64

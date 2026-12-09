@@ -6,7 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.spektralab.android.data.tether.CameraImportStore
-import com.spektralab.android.data.tether.nikon.PtpIpWire
+import com.spektralab.android.data.tether.NikonTether
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -520,16 +520,19 @@ object SonyTether {
                     return@launch
                 }
                 _shotsTaken.value += 1
-                val jpeg = runCatching { downloadShot() }.getOrNull()
+                val jpeg = runCatching { downloadShot() }
+                    .onFailure { log("取图抛错：${it::class.java.simpleName}: ${it.message}") }.getOrNull()
                 if (jpeg == null || jpeg.size < 1024) {
                     _transfer.value = "已拍摄，未取回图像"
                     log("快门已发，但未取回图像（索尼有时需要先设存储位置）")
                     return@launch
                 }
                 val name = "SONY_%04d.jpg".format(System.currentTimeMillis() % 10000)
+                val armed = ctx?.let { com.spektralab.android.data.auto.AutoModeStore.isEnabled(it) } == true
                 val item = ctx?.let { CameraImportStore.save(it, name, jpeg) }
-                if (item != null && autoTransfer()) {
+                if (item != null && (armed || autoTransfer())) {
                     _savedTotal.value += 1
+                    NikonTether.enqueueImport(item.uri)
                     _transfer.value = "已回传 ${(jpeg.size / 1024)}KB"
                     log("回传 ${item.fileName} ${item.sizeText}")
                 } else {
@@ -596,7 +599,8 @@ object SonyTether {
         _rawProbe.value = "探测中…"
         scope.launch {
             val handle = SonyPtpIpClient.PHOTO_HANDLE
-            val bytes = runCatching { wifi?.getObject(handle) ?: camera?.getObject(handle) }.getOrNull()
+            val bytes = runCatching { wifi?.getObject(handle) ?: camera?.getObject(handle) }
+                .onFailure { log("ARW 探测抛错：${it::class.java.simpleName}: ${it.message}") }.getOrNull()
             _rawProbe.value = if (bytes == null || bytes.size < 4096) {
                 "未取得 ARW：句柄 0xFFFFC001 无响应或过小"
             } else {
@@ -665,11 +669,13 @@ object SonyTether {
                 }.getOrNull()
                 if (bytes != null && bytes.size > 1024) {
                     val name = "SONY_%08X.jpg".format(handle)
+                    val armed = ctx?.let { com.spektralab.android.data.auto.AutoModeStore.isEnabled(it) } == true
                     val item = ctx?.let { CameraImportStore.save(it, name, bytes) }
                     if (item != null) {
                         ok++
                         _savedTotal.value += 1
                         _downloaded.value = _downloaded.value + id
+                        if (armed) NikonTether.enqueueImport(item.uri)
                     }
                 }
             }

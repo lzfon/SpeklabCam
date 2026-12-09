@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.spektralab.android.R
 import com.spektralab.android.core.color.NeutralWhiteBalance
 import com.spektralab.android.core.model.EditSnapshot
 import com.spektralab.android.data.export.ExportSourceSnapshot
@@ -64,9 +63,11 @@ internal class NeutralPickController(private val context: Context, private val s
                         val cancellation = RawDecodeCancellation { checkActive(); false }
                         val params = edit.toParams()
                         val info = RawDecoder.readCameraInfo(context, path, cancellation)
-                        var decoded = if (info == null || info.take(9).all { it == 0f }) RawDecoder.neutralPreview(context, path, null, cancellation) else null
-                        val xyz = decoded?.cameraXyz ?: info!!.copyOfRange(0, 9)
-                        val shot = decoded?.cameraMultipliers ?: info!!.copyOfRange(9, 13)
+                        // 相机信息要求 13 个浮点（0..8 色彩矩阵，9..12 拍摄倍率）；长度不足按缺失处理，避免 !! 与 copyOfRange 越界
+                        val camInfo = info?.takeIf { it.size >= 13 }
+                        var decoded = if (camInfo == null || camInfo.take(9).all { it == 0f }) RawDecoder.neutralPreview(context, path, null, cancellation) else null
+                        val xyz = decoded?.cameraXyz ?: camInfo?.copyOfRange(0, 9) ?: throw IllegalStateException("NEUTRAL_PICK_NO_CAMERA_INFO")
+                        val shot = decoded?.cameraMultipliers ?: camInfo?.copyOfRange(9, 13) ?: throw IllegalStateException("NEUTRAL_PICK_NO_CAMERA_INFO")
                         val multipliers = CameraWhiteBalance.resolve(params, xyz, shot)
                         if (multipliers != null || decoded == null) decoded = RawDecoder.neutralPreview(context, path, multipliers, cancellation)
                         decoded

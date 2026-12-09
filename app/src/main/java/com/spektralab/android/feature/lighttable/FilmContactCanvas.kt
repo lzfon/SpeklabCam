@@ -17,20 +17,13 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -47,7 +40,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import org.json.JSONObject
 import com.spektralab.android.core.model.TableGeometry
 import com.spektralab.android.core.model.TablePoint
 
@@ -178,9 +170,9 @@ internal fun PhotoWallCanvas(
     }
     fun wallBitmap(photo: ViewingPhoto) = (if (state.zoom > 1.05f || magnifierOn) photo.wallDetail else null)
         ?.takeUnless { it.isRecycled } ?: photo.thumbnail?.takeUnless { it.isRecycled }
-    val background = lerp(Color(0xFF171819), Color(0xFFF3F0E8), lamp)
+    val background = lerp(StandColors.night, StandColors.paper, lamp)
     val bitmapPaint = remember(lamp) { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        val light = .075f + .925f * lamp
+        val light = .30f + .70f * lamp
         colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
             light, 0f, 0f, 0f, 1.5f * (1 - lamp),
             0f, light, 0f, 0f, 1.2f * (1 - lamp),
@@ -281,7 +273,7 @@ internal fun PhotoWallCanvas(
             // The table lighting is fixed in the viewport while the photographs move.
             drawRect(background)
             drawRect(Brush.radialGradient(listOf(
-                lerp(Color(0xFF22201D), Color(0xFFFFFDF5), lamp), background),
+                lerp(StandColors.film, StandColors.paper, lamp), background),
                 center = center.copy(y = size.height * .4f), radius = max(size.width, size.height) * .85f))
             val canvas = drawContext.canvas.nativeCanvas
             val saved = canvas.save()
@@ -316,7 +308,7 @@ internal fun PhotoWallCanvas(
                         canvas.restoreToCount(inside)
                     }
                 } else {
-                    fill.color = lerp(Color(0xFF242424), Color(0xFFE2DED5), lamp).toArgb()
+                    fill.color = lerp(StandColors.film, StandColors.line, lamp).toArgb()
                     fill.alpha=255
                     val transformed = canvas.save()
                     canvas.rotate(frame.rotation, frame.bounds.center.x, frame.bounds.center.y)
@@ -364,25 +356,7 @@ internal fun PhotoWallCanvas(
                         })
                 })
         }
-        if (magnifierOn && targets.isNotEmpty()) PhotoLoupe(rootBounds, targets, .075f + .925f * lamp, background,
+        if (magnifierOn && targets.isNotEmpty()) PhotoLoupe(rootBounds, targets, .30f + .70f * lamp, background,
             onBoundsChange={loupeBounds=it})
-    }
-}
-
-@Composable
-internal fun FilmCanvasToolbar(state: FilmCanvasState, lightOn: Boolean, modifier: Modifier = Modifier) {
-    val ink = if (lightOn) StandColors.ink else StandColors.white
-    Row(modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if(state.joinPreview!=null) "松手拼接" else "靠边吸附 · 重叠透光", Modifier.weight(1f).padding(start = 8.dp),
-            color = if (lightOn) StandColors.muted else StandColors.soft, style = MaterialTheme.typography.labelSmall)
-        IconButton(onClick = { state.zoomBy(1f / 1.25f) }, enabled = state.zoom > .35f) {
-            Icon(Icons.Rounded.Remove, "缩小画布", tint = ink)
-        }
-        TextButton(onClick = { state.reset() }, modifier = Modifier.widthIn(min = 64.dp).semantics { contentDescription = "重置画布" }) {
-            Text("${(state.zoom * 100).roundToInt()}%", color = ink, style = MaterialTheme.typography.labelLarge)
-        }
-        IconButton(onClick = { state.zoomBy(1.25f) }, enabled = state.zoom < 6f) {
-            Icon(Icons.Rounded.Add, "放大画布", tint = ink)
-        }
     }
 }

@@ -3,7 +3,7 @@ package com.spektralab.android.feature.editor.ui
 
 /** Display names only. Callbacks and saved edits continue to use the engine's wire values. */
 private val editorOptionNames = mapOf(
-    "balanced" to "均衡测光", "center" to "中央重点",
+    "balanced" to "均衡测光",
     "protect_highlights" to "保护高光", "protect_shadows" to "保护阴影",
     "w8" to "Wratten 8 号", "w11" to "Wratten 11 号", "w12" to "Wratten 12 号",
     "w15" to "Wratten 15 号", "w21" to "Wratten 21 号", "w25" to "Wratten 25 号",

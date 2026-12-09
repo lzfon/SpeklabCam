@@ -7,9 +7,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Redo
-import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.automirrored.rounded.RotateLeft
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,39 +38,6 @@ internal class TableProjectUiState {
     fun request(controller: LightTableProjectsController, action: () -> Unit) {
         if (controller.pending) return
         if (controller.dirty) leave = action else action()
-    }
-}
-
-@Composable
-internal fun TableProjectToolbar(controller: LightTableProjectsController, state: FilmCanvasState,
-    ui: TableProjectUiState, lightOn: Boolean, enabled: Boolean, onExport: () -> Unit = {}, onSave: () -> Unit) {
-    val ink = if (lightOn) StandColors.ink else StandColors.white
-    val accent = if (lightOn) StandColors.brown else StandColors.amber
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = controller::showProjects, enabled = !controller.pending, modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.textButtonColors(contentColor = accent)) {
-                Icon(Icons.Rounded.FolderOpen, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
-                Text(controller.current?.name ?: stringResource(R.string.table_projects), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            IconButton(onClick = state::undo, enabled = enabled && !controller.pending && state.canUndo) {
-                Icon(Icons.AutoMirrored.Rounded.Undo, stringResource(R.string.table_undo), tint = if (enabled && !controller.pending && state.canUndo) ink else ink.copy(alpha = .38f))
-            }
-            IconButton(onClick = state::redo, enabled = enabled && !controller.pending && state.canRedo) {
-                Icon(Icons.AutoMirrored.Rounded.Redo, stringResource(R.string.table_redo), tint = if (enabled && !controller.pending && state.canRedo) ink else ink.copy(alpha = .38f))
-            }
-            IconButton(onClick = onSave, enabled = enabled && !controller.pending) {
-                Icon(Icons.Rounded.Save, stringResource(R.string.table_save), tint = accent)
-            }
-            IconButton(onClick = onExport, enabled = enabled && !controller.pending) {
-                Icon(Icons.Rounded.FileDownload, stringResource(R.string.table_output), tint = accent)
-            }
-        }
-        if (controller.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
-        else if (controller.current != null) Text(
-            if (controller.dirty) stringResource(R.string.table_unsaved) else controller.message ?: stringResource(R.string.table_preview_hint),
-            Modifier.padding(start = 8.dp, bottom = 4.dp), style = MaterialTheme.typography.labelSmall,
-            color = if (lightOn) StandColors.muted else StandColors.soft)
     }
 }
 
@@ -196,8 +163,8 @@ private fun TablePlacementSheet(key: String, name: String, state: FilmCanvasStat
                         onValueChangeFinished = { state.finishGesture() }, valueRange = -180f..180f,
                         modifier = Modifier.semantics { contentDescription = "旋转角度" })
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = { state.rotate(key, normalize(rotation - 90f)) }, enabled = enabled) { Icon(Icons.Rounded.RotateLeft, stringResource(R.string.table_rotate_left)) }
-                        OutlinedButton(onClick = { state.rotate(key, normalize(rotation + 90f)) }, enabled = enabled) { Icon(Icons.Rounded.RotateRight, stringResource(R.string.table_rotate_right)) }
+                        OutlinedButton(onClick = { state.rotate(key, normalize(rotation - 90f)) }, enabled = enabled) { Icon(Icons.AutoMirrored.Rounded.RotateLeft, stringResource(R.string.table_rotate_left)) }
+                        OutlinedButton(onClick = { state.rotate(key, normalize(rotation + 90f)) }, enabled = enabled) { Icon(Icons.AutoMirrored.Rounded.RotateRight, stringResource(R.string.table_rotate_right)) }
                     }
                 }
                 item { FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

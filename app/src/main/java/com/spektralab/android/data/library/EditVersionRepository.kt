@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import com.spektralab.android.core.model.AlbumNames
 import com.spektralab.android.core.model.EditVersion
-import com.spektralab.android.core.model.EditVersionUri
 import java.util.UUID
 import org.json.JSONObject
 
@@ -73,7 +72,9 @@ internal class EditVersionRepository(private val db: SQLiteDatabase, private val
     }
 
     private fun current(expected: EditVersion): EditVersion {
-        val actual = if (expected.isDefault) list(expected.assetId).first() else find(expected.id)
+        // 默认版本行可能在并发删除后消失，first() 会抛 NoSuchElementException；统一按版本已变更处理
+        val actual = (if (expected.isDefault) list(expected.assetId).firstOrNull() else find(expected.id))
+            ?: throw IllegalStateException("EDIT_VERSION_CHANGED")
         check(actual.id == expected.id && actual.assetId == expected.assetId && actual.sourceUri == expected.sourceUri &&
             actual.revision == expected.revision && actual.paramsJson == expected.paramsJson) { "EDIT_VERSION_CHANGED" }
         return actual

@@ -381,23 +381,6 @@ class SonyPtpCamera(private val transport: PtpTransport) {
         return result
     }
 
-    /**
-     * Send a Sony SetControlDeviceA (0x9205) command with uint16 data payload.
-     * Used for properties like StillImageStoreDestination (0xD222).
-     */
-    private fun setControlDeviceA16(propCode: Int, value: Int): PtpResponse {
-        val data = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN)
-            .putShort(value.toShort())
-            .array()
-        val result = transport.sendCommandWithDataOut(
-            PtpConstants.OP_SONY_SET_CONTROL_DEVICE_A, data, propCode
-        )
-        if (!result.isSuccess) {
-            Log.w(TAG, "SetControlDeviceA(0x${propCode.toString(16)}, 0x${value.toString(16)} [u16]): " +
-                    PtpConstants.responseCodeName(result.responseCode))
-        }
-        return result
-    }
 
     /**
      * Download an object (captured photo) from the camera by handle.
@@ -466,7 +449,7 @@ class SonyPtpCamera(private val transport: PtpTransport) {
 
             // Check for new object handles
             val currentHandles = getObjectHandles(storageId)
-            if (currentHandles != null && beforeHandles != null &&
+            if (currentHandles != null &&
                 currentHandles.size > beforeHandles.size) {
                 // New object appeared — find the new handle
                 val newHandle = currentHandles.lastOrNull { it !in beforeHandles }
@@ -766,46 +749,6 @@ class SonyPtpCamera(private val transport: PtpTransport) {
         return if (start == 0) data else data.copyOfRange(start, data.size)
     }
 
-    /**
-     * Extract the largest embedded JPEG from data that may be a RAW file.
-     * Sony ARW files contain a small thumbnail JPEG and a full-size preview JPEG.
-     * We find all JPEG starts and pick the one that decodes to the largest image.
-     */
-    private fun extractLargestJpeg(data: ByteArray): ByteArray? {
-        if (data.size < 3) return null
-
-        // Find all JPEG start positions
-        val jpegStarts = mutableListOf<Int>()
-        var searchFrom = 0
-        while (searchFrom < data.size - 2) {
-            val pos = findJpegStart(data, searchFrom)
-            if (pos < 0) break
-            jpegStarts.add(pos)
-            searchFrom = pos + 3
-        }
-
-        if (jpegStarts.isEmpty()) return null
-        if (jpegStarts.size == 1) return data.copyOfRange(jpegStarts[0], data.size)
-
-        Log.d(TAG, "Found ${jpegStarts.size} embedded JPEGs at offsets: ${jpegStarts.joinToString()}")
-
-        // Try bounds-only decode on each to find the largest
-        var bestStart = jpegStarts[0]
-        var bestPixels = 0
-        for (start in jpegStarts) {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(data, start, data.size - start, opts)
-            val pixels = opts.outWidth * opts.outHeight
-            Log.d(TAG, "  JPEG@$start: ${opts.outWidth}x${opts.outHeight}")
-            if (pixels > bestPixels) {
-                bestPixels = pixels
-                bestStart = start
-            }
-        }
-
-        Log.d(TAG, "Selected JPEG at offset $bestStart (${bestPixels} pixels)")
-        return data.copyOfRange(bestStart, data.size)
-    }
 
     /**
      * Find a valid JPEG start: FFD8FF (SOI followed by a marker).

@@ -1,7 +1,6 @@
 package com.spektralab.android.engine
 
 import android.graphics.Bitmap
-import android.graphics.ColorSpace
 import androidx.core.graphics.createBitmap
 import com.spektralab.android.core.geometry.FinishedCrop
 

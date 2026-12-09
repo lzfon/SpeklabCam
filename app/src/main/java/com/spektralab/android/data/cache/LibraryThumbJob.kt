@@ -1,7 +1,6 @@
 package com.spektralab.android.data.cache
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface

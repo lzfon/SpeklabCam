@@ -146,7 +146,10 @@ object EditStore {
     @Synchronized
     internal fun hidePhotosByUri(context: Context, uris: List<String>) = checked {
         val repo = repository(context)
-        val fresh = uris.mapNotNull { uri -> runCatching { repo.findByUri(Uri.parse(uri)) }.getOrNull() }
+        val fresh = uris.mapNotNull { uri ->
+            runCatching { repo.findByUri(Uri.parse(uri)) }
+                .onFailure { android.util.Log.w("EditStore", "hidePhotosByUri could not resolve $uri", it) }.getOrNull()
+        }
         val visible = repo.visibleForHiding(fresh)
         if (visible.isNotEmpty()) repo.hide(visible)
         // 从图库移走（或手机相册里已经真删、这里只是收尾）就把这张的缩略图一起清掉：

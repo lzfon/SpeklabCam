@@ -13,7 +13,7 @@ internal object RenderAdmission {
         else null
 
     fun check(context: Context) {
-        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
         val state = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
         reason(Memory(state.availMem, state.threshold, state.lowMemory))?.let {
             throw SpkException(it)

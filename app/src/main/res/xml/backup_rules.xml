@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11(API 30)及以下使用的旧格式，对应 android:fullBackupContent。
+  Android 12+ 会忽略本文件、改用 @xml/data_extraction_rules，两份都要有。
+  cacheDir 系统默认不备份；此处只剔除可再生的引擎解压副本与导出分享副本。
+-->
+<full-backup-content>
+    <exclude domain="file" path="engine" />
+    <exclude domain="external" path="Pictures" />
+</full-backup-content>

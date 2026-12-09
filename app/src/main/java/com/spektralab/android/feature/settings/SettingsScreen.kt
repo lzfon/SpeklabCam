@@ -13,7 +13,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.spektralab.android.core.model.AppSettings
@@ -137,15 +136,8 @@ internal class SettingsController(context: Context, private val scope: Coroutine
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsBody(controller: SettingsController,
-                          workspace: DiagnosticReport.Workspace = DiagnosticReport.Workspace(),
                           onOpenHelp: (() -> Unit)? = null) {
     LaunchedEffect(Unit) { controller.refresh() }
-    val context = LocalContext.current
-    val latestWorkspace by rememberUpdatedState(workspace)
-    val diagnosticsLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        controller.exportDiagnostics(uri, latestWorkspace)
-    }
     val editable = !controller.busy
     val value = controller.value
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -206,40 +198,13 @@ internal fun SettingsBody(controller: SettingsController,
                     color = MaterialTheme.colorScheme.primary)
             }
         }
-
-        Section("缓存")
-        Choice("渲染缓存预算", AppSettings.CACHE_LIMITS.map {
-            it.toString() to if (it == 0) "关闭" else "${it} MB"
-        }, value.renderCacheMiB.toString(), editable) {
-            controller.update(value.copy(renderCacheMiB = it.toInt()))
-        }
-        controller.storage?.let { storage ->
-            Text("已用 ${android.text.format.Formatter.formatShortFileSize(context, storage.bytes)} · ${storage.entries} 项 · 预算 ${storage.budget / (1024 * 1024)} MB",
-                style = MaterialTheme.typography.bodyMedium)
-        }
-        OutlinedButton(onClick = controller::clearCache, enabled = editable, shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("清空渲染缓存") }
-        Text("只清除可重新生成的临时渲染数据，不影响原图与已保存的编辑。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-        Section("诊断")
-        OutlinedButton(onClick = {
-            diagnosticsLauncher.launch("SpekLab诊断-" +
-                java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT)
-                    .format(java.util.Date()) + ".zip")
-        }, enabled = editable, shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("导出诊断报告（.zip）") }
-        Text("只有版本号、设备型号、当前设置和缓存统计，用来排查渲染异常。" +
-            "不含照片、文件名、路径、定位信息或日志，也不会自动上传。保存位置由你选择。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 /** 首页的整页设置：外壳是 Scaffold + 返回，内容与编辑页齿轮同一份。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsScreen(controller: SettingsController, onBack: () -> Unit,
-                            workspace: DiagnosticReport.Workspace = DiagnosticReport.Workspace()) {
+internal fun SettingsScreen(controller: SettingsController, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     Scaffold(containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -253,7 +218,7 @@ internal fun SettingsScreen(controller: SettingsController, onBack: () -> Unit,
         Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 20.dp)) {
-                SettingsBody(controller, workspace)
+                SettingsBody(controller)
                 Spacer(Modifier.height(12.dp))
             }
         }

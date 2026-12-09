@@ -31,10 +31,10 @@ android {
         // versionCode 从 1000 起，每发一个包只加 1，永不回退、永不复用（内部调试号 v87/v88 不进公开版本）。
 // 两条线共用一个计数器：1010 正式线 1.2.1；1011–1015 测试线 r62–r66；
         // 本轮 1.3.9 正式发布取 1016（测试线 1015 不占正式号）。
-        versionCode = 1016
+        versionCode = 1060
         // 对外版本用语义化版本（SemVer 2.0）。versionName 只放短号本身，不带任何后缀
         // （手机“应用信息 / 应用软件详情”里显示的就是这一串）；上游基座版本单独标注在关于页与仓库文档里。
-        versionName = "1.3.9"
+        versionName = "1.4.42"
         testInstrumentationRunner = "com.spektralab.android.FunctionalAuditInstrumentation"
 
         // Vulkan 与 LibRaw 在 64 位 ARM 上最稳；加 x86_64 方便在模拟器上跑。
