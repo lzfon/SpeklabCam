@@ -1206,3 +1206,11 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - 产物 53,617,523 B，SHA-256 `F5F83215E1FE8A9F000F849ADDFF8CC4424339DE0640586BC7D579F5306DBABD`；归档 `C:\dev\rel\speklabcam-1.4.41-arm64-release-signed.apk`。
 - **已知边界**：成对 JPG 仍写系统 MediaStore（系统相册可见），只是不写 App 图库行；索尼 JPG-only 按单出入链；第三张成片的确切来源需真机双格式复测结合导出文件名与 logcat 复核；进程被系统回收后的完整恢复路径仍待后台长跑。
 - 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.41 未推送、未建 Release；4 个 presets json 仍未跟踪。
+
+## 1.4.42 / 1060（2026-12-09）「自动冲印」按钮文案更名 + 主线发布前核验
+
+- **文案更名**：首页联机菜单置顶开关的名称由「暗房代班」改为「自动冲印」（`HomeScreen.kt`）；同步清理代码注释里的旧别名，功能口径不变。
+- **发布口径**：GitHub 上一公开版本为 1.3.9。本次随主线发布的内容仅包含已测试通过的两段——1.4.0~1.4.21（USB 联机重做、参数竞态与图库收口、r80/r81/r82 审计清理与 P2 修复）与 1.4.39~1.4.41（自动冲印流水、RAW/JPG 配对规则、双格式竞态修复）；1.4.22~1.4.38 的 LUT 全链 / 自动测光 / 宽容度 / SourceDenoise / SpotSuppress / previewTier / fullTier 等功能实验未通过测试，**不合并主线**，保留在 archive 分支。
+- **改动文件**：`feature/home/HomeScreen.kt`（开关标题文案）；`feature/editor/EditorViewModel.kt`、`data/auto/AutoModeStore.kt`（注释别名清理）；`app/build.gradle.kts`：versionCode 1059→**1060**，versionName 1.4.41→**1.4.42**。
+- **核验**：main 树不含 `LutController/LutResolver/LutLibrary/Lut3D/SourceDenoise/SpotSuppress` 等 LUT 功能线 Kotlin 源码；待推送 19 个提交均属上述两段已测试范围；离线编译通过，签名与既有证书一致。
+- 遗留：archive 功能线仍不合并；4 个 presets json 仍未跟踪；进程被系统回收后的完整恢复路径待后台长跑复核。

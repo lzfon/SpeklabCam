@@ -183,11 +183,11 @@ internal fun HomeScreen(
                             }
                             DropdownMenu(expanded = cameraMenuExpanded,
                                 onDismissRequest = { cameraMenuExpanded = false }) {
-                                // 自动冲印（暗房代班）：开关置顶；开启后回传照片自动显影并按导出规则出片。
+                                // 自动冲印：开关置顶；开启后回传照片自动显影并按导出规则出片。
                                 DropdownMenuItem(
                                     text = {
                                         Column {
-                                            Text("暗房代班")
+                                            Text("自动冲印")
                                             Text(
                                                 if (vm.autoModeEnabled)
                                                     "已开启 · 拍完自动显影导出"

@@ -405,7 +405,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val smartAnalysisMutex = kotlinx.coroutines.sync.Mutex()
     private val freshlySmartDeveloped = mutableSetOf<Uri>()
 
-    // ── 自动冲印模式（暗房代班）：开启后微单/手机回传的照片逐张自动显影并导出 ──
+    // ── 自动冲印模式：开启后微单/手机回传的照片逐张自动显影并导出 ──
     var autoModeEnabled by mutableStateOf(AutoModeStore.isEnabled(app)); private set
     var autoRunning by mutableStateOf(false); private set
     var autoCompleted by mutableStateOf(0); private set
@@ -2822,7 +2822,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ── 自动冲印模式（暗房代班） ──
+    // ── 自动冲印模式 ──
 
     /** 开关入口：开 = 冻结当前配方/参数/导出规格并清空工作台；关 = 停止接新片，队列跑完收口。 */
     fun toggleAutoMode(enable: Boolean) {
