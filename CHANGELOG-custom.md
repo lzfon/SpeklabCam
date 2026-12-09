@@ -1168,3 +1168,22 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - 产物 53,601,143 B，SHA-256 `3851159E4A84BBAA4570340BE2370BAED140F22585AF0EA46660F5506F400E2B`；归档 `C:\dev\rel\speklabcam-1.4.39-arm64-release-signed.apk`。
 - **已知边界**：系统相机拍下的 JPG 仍先由系统相机写进系统相册，自动模式下只是不进本 App 工作台 / 图库，没有搬进私有目录；索尼本就 JPG-only，armed 时落私有但无 RAW 可导；快照里 `exportDir` 字段留档，实际导出目录仍读导出目录持久化偏好。
 - 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.39 未推送、未建 Release；自动流水协程挂 viewModelScope，进程被系统回收后的完整恢复路径需真机后台长跑复核。
+
+## 1.4.40 / 1058（2026-12-09）RAW/JPG 配对规则修正 + 原图统一落 SpeklabRaw + 导出目录冻结
+
+- **背景**：1.4.39 现场实测——手机只认 RAW、JPG 不自动显影；相机单出 JPG 回传后进不了图库也不显影；RAW+JPG 双格式时成对 JPG 既没进图库也没存进私有目录。按用户口径修正如下。
+- **配对规则**（`EditorViewModel.onAutoArrive`）：
+  - 联机相机按「去扩展名同名」归堆：**RAW+JPG 成对**时只显影 RAW，同名 JPG 保留原图、不进 App 照片图库、不进显影链；**单出 JPG / 单出 RAW** 都直接进自动显影链；JPG 先到时等 `AUTO_PAIR_WAIT_MS=1200ms` 的短配对窗口，超时仍无同名 RAW 即按单出 JPG 处理，槽位超时自清。
+  - **系统相机（手机）**：手机出不了同名 RAW+JPG 成对，JPG 与 RAW 一律直接入显影链，不做配对旁路。
+- **原图落盘**：所有回传原图（RAW / JPG）一律写 MediaStore 公共目录 `Pictures/SpeklabRaw`（原 `Pictures/SpeklabNikon`）；删除 1.4.39 的 `filesDir/auto-jpg` 私有暂存分支与 `savePrivate`。尼康 / 佳能 / 索尼三路 persist 统一走 `CameraImportStore.save`，索尼 armed 图也进待导入队列参与配对判定。
+- **导出目录冻结**：开启自动模式时把所选导出目录一并冻结进快照（`frozenExportDir`），自动流水出片按冻结目录发布，不再跟随运行时目录偏好变化；未选目录时回落到当前目录偏好。
+- **改动文件**：
+  - `data/tether/CameraImportStore.kt`：桶名改 `SpeklabRaw`，删 `savePrivate` / 未用 `File` 导入，RAW 扩展名与 MIME 补全；
+  - `feature/editor/EditorViewModel.kt`：`onAutoArrive` 配对槽位 + `pairBasename` + `frozenExportDir`，arm/disarm 维护槽位与冻结目录，`exportPublisher` 自动模式优先用冻结目录；
+  - `data/tether/NikonTether.kt`、`data/tether/CanonTether.kt`、`data/tether/sony/SonyTether.kt`：去掉 armed 非 RAW 私有分支，统一落 `SpeklabRaw` 并入队；
+  - `app/TheiaRoot.kt`：联机轮询与系统相机两路改走 `onAutoArrive`，新增 `probeShot`（读文件名 + `RawDecoder.isRaw` 判定）；
+  - `app/build.gradle.kts`：versionCode 1057→**1058**，versionName 1.4.39→**1.4.40**。
+- **装机取证**：USB adb `install -r -g` Success；`versionCode=1058 / versionName=1.4.40`，`firstInstallTime=2026-11-24 11:49:04` 未变；拉起后进程存活，logcat 无 FATAL / AndroidRuntime。
+- 产物 53,617,526 B，SHA-256 `3D96790566782621B8F445A26482C6483AA63A3228C5F0256CFDBFF60B79D598`；归档 `C:\dev\rel\speklabcam-1.4.40-arm64-release-signed.apk`。
+- **已知边界**：成对 JPG 写入系统 MediaStore（系统相册可见），只是不写 App 图库行、不进显影链；索尼本就 JPG-only，按单出 JPG 入链；进程被系统回收后的完整恢复路径仍待真机后台长跑复核。
+- 遗留：main 基线与 archive 功能线尚未合并；1.4.1~1.4.40 未推送、未建 Release；4 个 presets json 仍未跟踪。

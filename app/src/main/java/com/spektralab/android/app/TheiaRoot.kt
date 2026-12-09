@@ -139,16 +139,9 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 fresh.forEach { uri ->
                     vm.persistReadPermission(uri)
                     if (vm.autoModeEnabled) {
-                        // 自动冲印模式：只把 RAW 送入后台流水；JPG 不进工作台。
-                        val name = runCatching {
-                            context.contentResolver.query(
-                                uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null
-                            )?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else uri.lastPathSegment.orEmpty() }
-                        }.getOrDefault(uri.lastPathSegment.orEmpty())
-                        val isRaw = runCatching {
-                            com.spektralab.android.engine.RawDecoder.isRaw(context, uri, name)
-                        }.getOrDefault(false)
-                        if (isRaw) vm.enqueueAuto(uri)
+                        // 手机出不了同名 RAW+JPG 成对：JPG/RAW 都直接进自动显影链。
+                        val (name, isRaw) = probeShot(context, uri)
+                        vm.onAutoArrive(uri, name, isRaw, fromPhone = true)
                         return@forEach
                     }
                     var settled = false
@@ -202,8 +195,11 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 fresh.forEach { uri ->
                     var guard = 0
                     if (vm.autoModeEnabled) {
-                        // 自动冲印模式：进后台流水队列；队列满或重复时留在待导入队列，下一轮再试。
-                        if (vm.enqueueAuto(uri)) NikonTether.consumeImport(listOf(uri))
+                        // 自动冲印模式：按同名 RAW+JPG 成对判定；成对 JPG 旁路，单出 JPG/RAW 入链。
+                        val (name, isRaw) = probeShot(context, uri)
+                        if (vm.onAutoArrive(uri, name, isRaw, fromPhone = false)) {
+                            NikonTether.consumeImport(listOf(uri))
+                        }
                     } else {
                         while (!vm.importPhotos(listOf(uri), addToSession = true) && guard < 40) {
                             kotlinx.coroutines.delay(500L); guard++
@@ -366,6 +362,20 @@ internal fun TheiaRoot(vm: EditorViewModel) {
     }
     BackHandler(enabled = vm.busy || vm.isExporting || vm.isBatchExporting) { }
 }
+
+/** 读文件名并判定是否 RAW，供自动流水按同名成对分组。 */
+private suspend fun probeShot(context: android.content.Context, uri: android.net.Uri): Pair<String, Boolean> =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val name = runCatching {
+            context.contentResolver.query(
+                uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else uri.lastPathSegment.orEmpty() }
+        }.getOrDefault(uri.lastPathSegment.orEmpty()) ?: uri.lastPathSegment.orEmpty()
+        val isRaw = runCatching {
+            com.spektralab.android.engine.RawDecoder.isRaw(context, uri, name)
+        }.getOrDefault(false)
+        name to isRaw
+    }
 
 /** 系统相机返回后，取比 [afterId] 更新的照片（最多 9 张，跳过本应用自己的导出）。
  *  只收「已写完」的条目：IS_PENDING=0 且大小>0，并读文件头确认不是半截文件，

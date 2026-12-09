@@ -414,6 +414,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var autoJob: Job? = null
     private val autoPending = java.util.Collections.synchronizedList(ArrayList<Uri>())
     private var autoSnapshot: AutoModeStore.Snapshot = AutoModeStore.load(app)
+    /** 开启时冻结的导出目录；自动流水出片按此目录，不跟随运行时目录偏好变化。 */
+    private var frozenExportDir: Uri? = null
+    /** 相机 RAW+JPG 成对暂存槽：按去扩展名的文件名归堆。 */
+    private val autoPairSlots = mutableMapOf<String, PairSlot>()
+    private class PairSlot(
+        var raw: Uri? = null,
+        var jpg: Uri? = null,
+        var jpgJob: Job? = null,
+    )
     private val autoMutex = kotlinx.coroutines.sync.Mutex()
     var log by mutableStateOf("（未创建引擎）\n")
         private set
@@ -2833,6 +2842,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             done = AutoModeStore.load(app).done,
         )
         AutoModeStore.save(app, autoSnapshot)
+        frozenExportDir = autoSnapshot.exportDir?.let { runCatching { Uri.parse(it) }.getOrNull() }
         autoModeEnabled = true
 
         // 开启自动模式时清空当前工作台照片。
@@ -2855,11 +2865,65 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         autoModeEnabled = false
         autoJob?.cancel(); autoJob = null
         synchronized(autoPending) { autoPending.clear() }
+        synchronized(autoPairSlots) {
+            autoPairSlots.values.forEach { it.jpgJob?.cancel() }
+            autoPairSlots.clear()
+        }
+        frozenExportDir = null
         autoRunning = false
         autoMessage = ""
         AutoModeStore.save(app, autoSnapshot.copy(enabled = false))
         stopAutoServiceIfIdle()
     }
+
+    /**
+     * 自动流水接片入口。
+     * @param fromPhone 系统相机拍摄：手机出不了同名 RAW+JPG 成对，JPG/RAW 都直接显影。
+     * 联机相机按同名归堆：成对时 JPG 只保留原图、不进图库不显影，只显影 RAW；
+     * 超时未等到同名 RAW 的单出 JPG，按正常片入显影链。
+     * @return true = 已接收（调用方可以清待导入队列）。
+     */
+    internal fun onAutoArrive(uri: Uri, name: String, isRaw: Boolean, fromPhone: Boolean): Boolean {
+        if (!autoModeEnabled) return false
+        if (fromPhone) return enqueueAuto(uri)
+        val base = pairBasename(name)
+        val slot = synchronized(autoPairSlots) { autoPairSlots.getOrPut(base) { PairSlot() } }
+        if (isRaw) {
+            val hadJpg = synchronized(slot) {
+                slot.raw = uri
+                slot.jpgJob?.cancel(); slot.jpgJob = null
+                slot.jpg != null
+            }
+            enqueueAuto(uri)
+            if (hadJpg) {
+                synchronized(autoPairSlots) { autoPairSlots.remove(base) }
+            } else {
+                // 暂时单出的 RAW：给迟到同名 JPG 留一个配对窗口，超时清槽，避免槽位堆积。
+                viewModelScope.launch {
+                    delay(AUTO_PAIR_WAIT_MS)
+                    synchronized(autoPairSlots) {
+                        val s = autoPairSlots[base]
+                        if (s != null && s.jpg == null) autoPairSlots.remove(base)
+                    }
+                }
+            }
+            return true
+        }
+        synchronized(slot) {
+            if (slot.raw != null) return true // 成对 JPG：原图已落盘，旁路显影与图库
+            slot.jpg = uri
+            slot.jpgJob = viewModelScope.launch {
+                delay(AUTO_PAIR_WAIT_MS)
+                val alone = synchronized(slot) { slot.raw == null }
+                if (alone) enqueueAuto(uri)
+                synchronized(autoPairSlots) { autoPairSlots.remove(base) }
+            }
+        }
+        return true
+    }
+
+    private fun pairBasename(name: String): String =
+        name.substringBeforeLast('.', name).trim().lowercase()
 
     /** 新回传/拍摄的照片进自动流水队列。false = 未开启 / 重复 / 达到 15 张上限。 */
     internal fun enqueueAuto(uri: Uri): Boolean {
@@ -3852,7 +3916,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun exportPublisher(taken: Long? = null) = ExportPublisher(app, ::checkExportCancellation, {
         exportCancelRequested = false
         isExportCommitCompleted = true
-    }, exportDirUri).also { publisher ->
+    }, if (autoModeEnabled) frozenExportDir ?: exportDirUri else exportDirUri).also { publisher ->
         // 明确告诉媒体库这张的拍摄时刻，避免扫描器把无时区的 EXIF 时间当 UTC（相册会偏 +8 小时）。
         publisher.takenEpochMs = taken
         publisher.onPrepared = { activeExportTask?.publishing(it) }
@@ -4002,6 +4066,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         const val GALLERY_PREVIEW_CACHE_SIZE = 6
         const val AUTO_QUEUE_LIMIT = 15
         const val AUTO_BEAT_MS = 500L
+        /** 同名 JPG 等待配对 RAW 的窗口；超时仍无同名 RAW 即按单出 JPG 直接显影。 */
+        const val AUTO_PAIR_WAIT_MS = 1200L
         const val KEY_FRAME_ROLL = "frame_roll"
     const val KEY_FRAME_MANUAL = "frame_manual"
     const val KEY_MANUAL_FRAME = "frame_manual_number"

@@ -6,18 +6,16 @@ import android.net.Uri
 import android.content.ContentUris
 import android.os.Build
 import android.provider.MediaStore
-import java.io.File
 
 /**
- * 相机回传落盘：只写系统公共目录 `Pictures/SpeklabNikon`（MediaStore），JPG / NEF 保留原始字节。
- * 不再使用应用私有目录 camera-import/。
+ * 相机回传落盘：只写系统公共目录 `Pictures/SpeklabRaw`（MediaStore），JPG / RAW 保留原始字节。
+ * 不再使用应用私有目录 camera-import/，也不再在 filesDir 下暂存 JPG。
  *
- * r51 清理：原先这里还维护一份「本次回传列表」的内存 StateFlow（items / refresh / delete / clearAll），
- * 联机页改版成「本次拍摄 / 已回传」计数以后没有任何界面再读它，`refresh` 每次连接还要全量扫一遍
- * MediaStore，属于纯开销，已整块删除。落盘本身只依赖 [save]，同名由系统自动改名，不覆盖上一张。
+ * 落盘本身只依赖 [save]，同名由系统自动改名，不覆盖上一张；是否进 App 照片图库 / 自动显影，
+ * 由自动流水按「同名 RAW+JPG 成对」规则在上层判定，本类只负责原样存回原图。
  */
 object CameraImportStore {
-    private const val MEDIA_BUCKET = "SpeklabNikon"
+    private const val MEDIA_BUCKET = "SpeklabRaw"
 
     data class Item(
         val fileName: String,
@@ -41,21 +39,9 @@ object CameraImportStore {
     }
 
     /**
-     * 自动模式下的 JPG 原样落盘：只写应用私有目录，不进 MediaStore 图库、不进工作台。
-     * 返回私有文件；写不出来返回 null（不影响 RAW 出片主流程）。
+     * 所有回传原图（RAW / JPG）一律原样落公共目录 `Pictures/SpeklabRaw`；
+     * 成对 JPG 是否进图库 / 显影由上层配对规则决定，落盘这里不区分。
      */
-    fun savePrivate(context: Context, rawName: String, bytes: ByteArray): File? {
-        if (bytes.isEmpty()) return null
-        val dir = File(context.filesDir, "auto-jpg")
-        if (!dir.exists()) dir.mkdirs()
-        val name = sanitize(rawName, bytes)
-        val file = File(dir, name)
-        return runCatching {
-            file.writeBytes(bytes)
-            file
-        }.getOrNull()
-    }
-
     fun isRaw(name: String) = isRawName(name)
 
     private fun insertIntoMediaStore(context: Context, name: String, bytes: ByteArray): Item? {
@@ -69,7 +55,7 @@ object CameraImportStore {
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, if (isRaw) "image/x-nikon-nef" else "image/jpeg")
+            put(MediaStore.MediaColumns.MIME_TYPE, if (isRaw) "image/x-raw" else "image/jpeg")
             put(MediaStore.MediaColumns.SIZE, bytes.size.toLong())
             put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/$MEDIA_BUCKET")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -111,7 +97,7 @@ object CameraImportStore {
             .replace(Regex("^\\."), "_")
         if (cleaned.isEmpty()) cleaned = "NIKON_${System.currentTimeMillis()}.jpg"
         val ext = cleaned.substringAfterLast('.', "").lowercase()
-        if (ext !in setOf("jpg", "jpeg", "nef", "nrw")) {
+        if (ext !in setOf("jpg", "jpeg", "nef", "nrw", "dng", "cr2", "cr3", "crw", "arw", "rw2", "raf")) {
             val magic = when {
                 bytes.size >= 4 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() -> "jpg"
                 bytes.size >= 4 && (bytes[0] == 'M'.code.toByte() || bytes[0] == 'I'.code.toByte()) -> "nef"
