@@ -77,6 +77,11 @@ internal class ExportCoordinator private constructor(context: Context) {
             val source = requireNotNull(staged)
             val runtimeIdentity=withContext(Dispatchers.IO){ExportRuntimeIdentity.current(app)}
             val paramsEdit = edit.toParams()
+            // 旁路片（LUT / 数字旁路）的侧车可能残留胶片链字段（库存、颗粒、光晕、预闪、放大曝光、
+            // 滤色偏移、场景宽容度、EDR、滤镜）。与开图会话 openPhoto 的中性化兜底保持一致：旁路下
+            // 这些胶片字段不再进引擎，几何 / 片边 / 日期 / 调色 / 曝光保留。
+            if (paramsEdit.filmOff) paramsEdit.neutralizeFilmForLut()
+            val frozenEdit = EditSnapshot.capture(paramsEdit)
             val rawFlag = RawDecoder.isRaw(app, uri, name)
             // 预览的自动测光 EV 只缓存在开图会话内存里；批量导出的目标片不会重走开图，
             // 这里按片半分辨率解码线性源重测一次，随请求冻结进成片 grade。失败回 0，不阻断导出。
@@ -93,15 +98,25 @@ internal class ExportCoordinator private constructor(context: Context) {
                     0f
                 }
             } else 0f
+            Log.i("SpkExport", "audit name=$name raw=$rawFlag filmOff=${paramsEdit.filmOff} " +
+                "autoMetering=${paramsEdit.autoMetering} method=${paramsEdit.autoExposureMethod} " +
+                "autoExposure=${paramsEdit.autoExposure} exposureEv=${paramsEdit.exposureEv} " +
+                "gradeExposure=${paramsEdit.gradeExposure} printExposure=${paramsEdit.printExposure} " +
+                "preflash=${paramsEdit.preflashExposure} latitude=${paramsEdit.sceneLatitudeActive} " +
+                "halation=${paramsEdit.halationActive} boost=${paramsEdit.halationBoostEv} " +
+                "edr=${paramsEdit.extendedDynamicRange} filter=${paramsEdit.cameraFilter} " +
+                "mShift=${paramsEdit.mFilterShift} yShift=${paramsEdit.yFilterShift} " +
+                "film=${paramsEdit.filmId} paper=${paramsEdit.paperId} lut=${paramsEdit.lutId} " +
+                "lutAmt=${paramsEdit.lutAmount} meterEv=$meterEv")
             val request = frozen ?: ExportFrameRequest(UUID.randomUUID().toString(), source.sha256, name.take(512),
-                rawFlag, edit, options, RawDecoder.decoderIdentity, EngineClient.buildInfo(),
+                rawFlag, frozenEdit, options, RawDecoder.decoderIdentity, EngineClient.buildInfo(),
                 appIdentity=runtimeIdentity,artifact=artifact, meterEv=meterEv)
             require(request.sourceHash==source.sha256){"源照片已经改变，此任务未重新导出"}
             require(request.decoderIdentity==RawDecoder.decoderIdentity && request.rendererIdentity==EngineClient.buildInfo()) {
                 "解码器或显影引擎已更新，请打开原图重新导出"
             }
             require(request.appIdentity==runtimeIdentity){"应用或材料资源已更新，请打开原图重新导出"}
-            require(request.edit==edit && request.options==options)
+            require(request.edit==frozenEdit && request.options==options)
             require(request.artifact==artifact)
             val task = Task(request, { source.verifyOriginal(app, uri, options.keepLocation, check) }, recordReceipt)
             withContext(Dispatchers.IO) { if (recordReceipt) store.write(request, ExportJobStore.State.QUEUED,

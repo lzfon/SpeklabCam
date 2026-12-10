@@ -14,6 +14,9 @@ internal object FinishedPhoto {
         val params = request.edit.toParams()
         val options = request.options
         val grade = EditorGrade.from(params, request.meterEv)
+        android.util.Log.i("SpkExport", "grade name=${request.sourceName} raw=${request.raw} filmOff=${params.filmOff} " +
+            "meterEv=${request.meterEv} gradeExposure=${params.gradeExposure} exposureEv=${params.exposureEv} " +
+            "exponent=${params.gradeExposure + params.exposureEv + request.meterEv} lut=${params.lutId}")
         val finished = FinishedRgba16Source.wrap(source, grade, params.finishedCrop, check)
         val sized = SizedRgba16Source.wrap(finished, options.customSize, check)
         return OutputConvertedSource.wrap(sized, if (sized.gradeApplied) EditorGrade.identity else grade,

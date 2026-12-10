@@ -1358,3 +1358,14 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **改动文件**：`engine/AutoMetering.kt`（新增）、`feature/editor/EditorViewModel.kt`、`core/model/ExportFrameRequest.kt`、`data/export/ExportCoordinator.kt`、`engine/EditorGrade.kt`、`data/export/FinishedPhoto.kt`；`app/build.gradle.kts`：versionCode 1067→**1068**，versionName 1.4.49→**1.4.50**。
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,051 B，SHA-256 `1DEDED1BD9DCA768DBB48DAF96C9EB184C1E9A8231796BD9EE0BF3FF185D4427`；设备核对 `com.spektralabcam.android` / `1068` / `1.4.50`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.50-arm64-release-signed.apk`。
 - **待真机复测**：两 RAW（一张挂 LUT + 测光、一张都关）分别在两个窗口批量导出，目标片应带上自己的测光校正；单张导出手动曝光补偿应生效。JPG 目标片过曝属另一处独立问题（侧车胶片残留未中性化 / host 会话残留两候选），本版未动，继续挂账取证。
+
+## 1.4.51 / 1069（2026-12-11）旁路目标片进导出前补胶片中性化 + 导出参数审计日志
+
+- **背景**：1.4.50 装机复测未闭环——旁路/LUT 模式下目标 RAW 仍丢测光校正、JPG 目标片仍过曝；胶片模拟模式正常。1.4.50 的按片重测光与 Grade 补 EV 已接通到代码，但运行时取值是否如预期、侧车是否残留胶片字段，release 包不可 run-as、缓冲日志已轮转，缺现场证据。
+- **改动**：
+  1. data/export/ExportCoordinator.kt：目标片参数取出后，若 ilmOff（数字旁路/LUT）则与开图会话 openPhoto 一致先 
+eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/预闪/放大曝光/滤色偏移/宽容度/EDR/滤镜，几何、片边、日期、调色、曝光保留；中性化后重新冻结快照进请求。
+  2. 协调器与 FinishedPhoto.prepare 各加一条 SpkExport 只读审计日志：逐片打出 raw/filmOff/autoMetering/method/autoExposure/exposureEv/gradeExposure/printExposure/preflash/latitude/halation/edr/filter/shift/film/paper/lut/lutAmt/meterEv，以及成片 grade 曝光指数。
+- **改动文件**：data/export/ExportCoordinator.kt、data/export/FinishedPhoto.kt；pp/build.gradle.kts：versionCode 1068→**1069**，versionName 1.4.50→**1.4.51**。
+- **编译**：gradle :app:assembleRelease --offline BUILD SUCCESSFUL（未排除 generateMaterialCatalog）。产物 53,651,048 B，SHA-256 FFB35D3E9ABD2CAC054DA6C4BC4A150E235F3C2D77BC0C8B55538A70E1717246；设备核对 com.spektralabcam.android / 1069 / 1.4.51。归档 C:\dev\rel\自动冲印\speklabcam-1.4.51-arm64-release-signed.apk。
+- **待真机复测取证**：清空日志后在旁路模式各跑一遍两 RAW、JPG+RAW 批量导出，回读 SpkExport 审计行，核对目标片 meterEv 是否非 0、胶片残留字段是否已清零；若 RAW 仍暗而日志 meterEv=0，再查重测光解码是否被吞；若 JPG 仍过曝而日志残留字段已清，转向 host 会话状态残留。
