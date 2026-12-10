@@ -56,6 +56,7 @@ import com.spektralab.android.engine.NativeRenderResult
 import com.spektralab.android.engine.RawDecodeCancellation
 import com.spektralab.android.engine.RawDecodeResult
 import com.spektralab.android.engine.RawDecoder
+import com.spektralab.android.engine.host.ExportNotification
 import com.spektralab.android.engine.SpkException
 import com.spektralab.android.engine.SpkResult
 import com.spektralab.android.engine.Stock
@@ -2228,6 +2229,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             renderStage = exportStageLabel(stage)
                             renderProgress = if (stage == "encoding") 96f
                                 else max(renderProgress ?: 8f, 8f + percent * .86f).coerceAtMost(94f)
+                            ExportNotification.update(app, null, null, percent)
                         },
                     ) { result, metadata, task ->
                         activeExportTask = task
@@ -2273,6 +2275,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     renderProgress = null
                     renderStage = ""
+                    ExportNotification.cancel(app)
                     exportCancelRequested = false
                     isExportCommitCompleted = false
                     isExporting = false
@@ -2315,6 +2318,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         progress = { stage, percent ->
                             renderStage = exportStageLabel(stage)
                             renderProgress = max(renderProgress ?: 8f, 8f + percent * .86f).coerceAtMost(94f)
+                            ExportNotification.update(app, null, null, percent)
                         },
                         frozen = frozen,
                     ) { pixels, metadata, task ->
@@ -2345,6 +2349,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     renderProgress = null
                     renderStage = ""
+                    ExportNotification.cancel(app)
                     exportCancelRequested = false
                     isExportCommitCompleted = false
                     isExporting = false
@@ -2993,6 +2998,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     lease.close()
                     withContext(Dispatchers.Main.immediate) {
                         autoRunning = false
+                        ExportNotification.cancel(app)
                         if (autoModeEnabled) autoMessage = "本轮已出 ${autoCompleted} 张"
                     }
                 }
@@ -3010,7 +3016,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             uri, queryDisplayName(uri) ?: "photo", edit, options,
             ::checkExportCancellation,
             beforeNative = { RenderAdmission.check(app) },
-            progress = { stage, _ -> renderStage = "自动冲印：${exportStageLabel(stage)}" },
+            progress = { stage, percent ->
+                renderStage = "自动冲印：${exportStageLabel(stage)}"
+                ExportNotification.update(app, null, null, percent)
+            },
         ) { result, metadata, task ->
             activeExportTask = task
             saveNativeResult(result, "auto-${System.nanoTime()}", prepared, options, metadata, uri)
@@ -3354,6 +3363,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         isExportCommitCompleted = false
         renderProgress = 0f
         renderStage = "准备批量导出"
+        ExportNotification.update(app, 1, batchPhotos.size, 0f)
         saveCurrentSidecar()
         val activeUri = currentUri
         val activeParams = EditSnapshot.capture(params).toParams()
@@ -3387,8 +3397,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             uri, queryDisplayName(uri) ?: "photo", edits.getValue(uri), options,
                             ::checkExportCancellation,
                             beforeNative = { needsRestore = true; e.park(); RenderAdmission.check(app) },
-                            progress = { stage, _ ->
+                            progress = { stage, percent ->
                                 renderStage = "第 ${i + 1}/${batchPhotos.size} 张：${exportStageLabel(stage)}"
+                                ExportNotification.update(app, i + 1, batchPhotos.size, percent)
                             },
                         ) { result, metadata, task ->
                             activeExportTask = task
@@ -3436,6 +3447,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         isBatchExporting = false
                         renderProgress = null
                         renderStage = ""
+                        ExportNotification.cancel(app)
                         exportCancelRequested = false
                         isExportCommitCompleted = false
                         resumePreview(interruptedPreview)

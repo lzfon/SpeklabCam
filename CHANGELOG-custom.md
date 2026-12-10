@@ -1226,7 +1226,25 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
   - 自愈后重拉取景：`selfHeal()` 两处 `openOnce` 成功分支后，若 `liveWanted` 为真调 `startLiveWorker()` 重新拉起取景（内部有 `liveJob?.isActive` 守卫）。
 - **改动文件**：`data/tether/nikon/NikonUsbTether.kt`；`app/build.gradle.kts`：versionCode 1060→**1061**，versionName 1.4.42→**1.4.43**。
 - **装机核验**：无线 adb `install -r` Success；`versionCode=1061 / versionName=1.4.43`，`firstInstallTime=2026-11-24 11:49:04` 未变；签名 SHA-256 `a11fc44c…3713cc34b` 一致；离线编译 BUILD SUCCESSFUL，拉起后进程存活（pid 11296），logcat 无 FATAL / FileNotFoundException。
-- 产物 53,617,526 B，SHA-256 `69834429504243EB83176D9F277FF701A64594853AE59372D19C9A214E76540B`；归档 `C:\dev\rel\自动冲印\speklabcam-1.4.43-arm64-release-signed.apk`。
+- 第二包产物 53,617,526 B，SHA-256 `69834429504243EB83176D9F277FF701A64594853AE59372D19C9A214E76540B`。
+- **第三包（pendingLock 竞态收口）**：补「排空后、放开 busy 前」触点落单竞态——`pendingLock` 守护 `focusBusy ↔ pendingFocus` 配对判定，`finally` 同锁捞回漏网触点补派；产物 53,617,534 B，SHA-256 `DE1E761A3772EBA69CA8F406B37F40246676DD5BB906393CC275B155B7471527`；归档 `C:\dev\rel\自动冲印\speklabcam-1.4.43-arm64-release-signed.apk`。真机六连发全 `0x2001`，pid 14505 存活无 FATAL / USB close。
 - **打包注意**：`generateMaterialCatalog` 生成 `assets/engine/material-catalog.json`（`StockCatalog.load` 启动必读），出包不能再 `-x generateMaterialCatalog`，否则首启动 `FileNotFoundException` 闪退。
 - **待真机复测**：单发、1s/0.5s/0.3s 间隔、150ms 快连发；观察 `0x2019` 是否退避重试成功、是否还出现拉黑 / 取景关闭 / 自愈起不来；拉风箱主体忙态窗口更宽，退避阈值留待真机再调。
 - 遗留：main 与 archive 未合并；4 个 presets json 仍未跟踪；进程回收恢复待后台长跑。
+
+## 1.4.44 / 1062（2026-12-09）点对焦坐标空间修正 + 冲印通知进度改造
+
+- **点对焦坐标错位修正**（`data/tether/nikon/NikonUsbTether.kt`）：
+  - 定性：`0x9205 ChangeAfArea` 认活动传感器整幅像素空间；旧实现把归一坐标乘到预览帧 640×424 像素，数值偏小，机身把对焦点系统性摆到左上；自动区域/主体追踪模式机身忽略传入点自选主体，表面「没错」。
+  - 取景帧前导头解析 Whole Size：`probeWholeSize()` 在 `0x9203` 帧里 JPEG 起始位置之前找头，偏移 16/20 按大端/小端、宽高互换各试一种，尺寸落在 400..10000、长宽比 1.2..2.1 才采纳；第一帧解析后缓存 `wholeW/wholeH`，断连重连时清零重探。
+  - 候选顺序：`0x9205 传感器像素`（Whole Size 映射，坐标钳进 0..whole）→ `0x9205 千分比` → `0x9205 预览像素`（旧兜底）→ `0x9206 像素` → `0x9206 千分比` → `0x9205 翻转Y`。
+  - 帧头取不到合法尺寸时兜底 DX 静态 `3984×2240`，并在联机日志打一行实际采纳的尺寸 / 头字节，便于真机核对；镜像 X 翻转暂未接（待确认机身镜像状态）。
+- **冲印前台通知改造**（`engine/host/ExportNotification.kt` 新建；`RenderHostService.kt`；`feature/editor/EditorViewModel.kt`；`strings.xml`）：
+  - 去掉原固定正文「保持原始画质处理照片，可返回应用查看进度」（`export_host_working` 串已删）；标题保留「SpekLab相机 正在冲印」。
+  - 批量队列：正文 `第几张/总张数，当前照片%`，进度条按当前照片百分比走；单张导出 / 重发 / 自动冲印逐张模式：正文只显示当前完成百分比；进度未就绪时不定态进度条、不挂占位文案。
+  - 主进程三条路径（单张 `export()`、批量 `batchExport()`、自动 `processAutoPhoto`）进度回调接入通知更新，结束/finally 收回通知；批量进度回调原先忽略的单张 percent 现已取用。
+- **改动文件**：`data/tether/nikon/NikonUsbTether.kt`；`engine/host/ExportNotification.kt`（新）；`engine/host/RenderHostService.kt`；`feature/editor/EditorViewModel.kt`；`res/values/strings.xml`；`app/build.gradle.kts`：versionCode 1061→**1062**，versionName 1.4.43→**1.4.44**。
+- **装机核验**：离线编译 BUILD SUCCESSFUL；无线 adb `install -r` Success；`versionCode=1062 / versionName=1.4.44`，`firstInstallTime=2026-11-24 11:49:04` 未变；拉起后进程存活（pid 21659），logcat 无 FATAL / FileNotFoundException / StockCatalog。
+- 产物 53,617,075 B，SHA-256 `BEECDBBE56FD09395657342F9D4C36582B4CC12A3ECFB4BD0B850B7AA27B7273`；归档 `C:\dev\rel\自动冲印\speklabcam-1.4.44-arm64-release-signed.apk`。
+- **待真机复测**：① 联机取景后看日志「取景帧 Whole Size …」/「兜底 3984×2240」一行，确认帧头是否存在、宽高偏移与字节序；② 点屏幕中心/四角，机身后背对焦点应与触点同位，仍偏左上则回贴日志与对比照继续校准兜底尺寸；③ 批量导出看通知 `x/y，%` 与进度条，单张/自动冲印看只显 `%`。
+- 遗留：0x9206 按 libmtp 标注为 AfDriveCancel（无参），本仓候选表仍带坐标，待复核；23:19 自愈重开 `openDevice` 返 null 的重开失败路径尚未加固；main 与 archive 未合并；4 个 presets json 仍未跟踪。

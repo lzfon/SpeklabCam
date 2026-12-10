@@ -61,6 +61,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -121,6 +123,9 @@ class NikonUsbTether(context: Context, private val events: Events) {
     @Volatile private var liveWanted = false
     /** 真在出帧。 */
     @Volatile private var liveStreaming = false
+    /** 取景帧头 Whole Size 解析出的活动传感器整幅像素；0 = 尚未取到有效帧。 */
+    @Volatile private var wholeW = 0
+    @Volatile private var wholeH = 0
     private var pollJob: Job? = null
     private var liveJob: Job? = null
 
@@ -129,6 +134,8 @@ class NikonUsbTether(context: Context, private val events: Events) {
     @Volatile private var focusBusy = false
     /** 上一发还在跑期间新来的触点（nx, ny, pixelW, pixelH）；只留最后一个，不叠命令。 */
     private var pendingFocus: FloatArray? = null
+    /** 守护 focusBusy ↔ pendingFocus 的配对判定，避开「排空后、放开 busy 前」的触点落单。 */
+    private val pendingLock = Any()
 
     /** 交接会话的临界区：连接、断开、自愈三处都要它，别让两条路径同时改 session。 */
     private val reinit = Mutex()
@@ -279,6 +286,8 @@ class NikonUsbTether(context: Context, private val events: Events) {
         connectedFlag = false
         liveWanted = false
         liveStreaming = false
+        // 换机身重连后整幅像素缓存失效，下一轮取景帧重新探。
+        wholeW = 0; wholeH = 0
         pollJob?.cancel(); pollJob = null
         liveJob?.cancel(); liveJob = null
         synchronized(heldLock) { heldHandles.clear() }
@@ -631,8 +640,14 @@ class NikonUsbTether(context: Context, private val events: Events) {
         val fx = normX.coerceIn(0f, 1f)
         val fy = normY.coerceIn(0f, 1f)
         val coords = floatArrayOf(fx, fy, pixelW.toFloat(), pixelH.toFloat())
-        if (focusBusy) {
-            pendingFocus = coords
+        // 判定忙态与写排队触点必须同锁，否则触点可能落在「已排空、未放开 busy」的窗口里。
+        val enqueued = synchronized(pendingLock) {
+            if (focusBusy) {
+                pendingFocus = coords
+                true
+            } else false
+        }
+        if (enqueued) {
             events.onLog("USB 点对焦：上一发未完成，连点已合并为最后触点")
             return CommandOutcome(true, PtpResponseCode.OK, "已合并到最后触点")
         }
@@ -643,8 +658,7 @@ class NikonUsbTether(context: Context, private val events: Events) {
                 var last = CommandOutcome(false, NO_RESPONSE, "没有可发的写法")
                 do {
                     last = runTouchFocusOnce(current[0], current[1], current[2].toInt(), current[3].toInt())
-                    val next = pendingFocus
-                    pendingFocus = null
+                    val next = synchronized(pendingLock) { val n = pendingFocus; pendingFocus = null; n }
                     if (next != null && alive()) {
                         events.onLog("USB 点对焦：补处理排队的最后触点")
                         delay(FOCUS_SETTLE_MS)
@@ -654,6 +668,13 @@ class NikonUsbTether(context: Context, private val events: Events) {
                 last
             } finally {
                 focusBusy = false
+                // 兜底：若触点在排空窗口瞬间写入，这里同锁捞回并补派，不拖到下次点击。
+                val leftover = synchronized(pendingLock) { val n = pendingFocus; pendingFocus = null; n }
+                if (leftover != null) {
+                    scope.launch {
+                        runCatching { touchFocus(leftover[0], leftover[1], leftover[2].toInt(), leftover[3].toInt()) }
+                    }
+                }
             }
         }
     }
@@ -661,14 +682,21 @@ class NikonUsbTether(context: Context, private val events: Events) {
     /** 单次点对焦：候选写法依次试；忙态退避重试，硬不支持才扫尾，全程不叠第二发进来。 */
     private suspend fun runTouchFocusOnce(fx: Float, fy: Float, pixelW: Int, pixelH: Int): CommandOutcome {
         val permille = listOf((fx * 1000).toInt().toLong(), (fy * 1000).toInt().toLong())
+        // 0x9205 首选空间：帧头 Whole Size 的活动传感器整幅像素。
+        val sensor = if (wholeW > 0 && wholeH > 0)
+            listOf(
+                (fx * wholeW).toInt().coerceIn(0, wholeW).toLong(),
+                (fy * wholeH).toInt().coerceIn(0, wholeH).toLong(),
+            ) else null
+        // 旧候选：预览帧 640×424 像素，只在传感器尺寸取不到时兜底。
         val pixels = if (pixelW > 0 && pixelH > 0)
             listOf((fx * pixelW).toInt().toLong(), (fy * pixelH).toInt().toLong()) else null
-        // 候选顺序照无线侧已验证口径：0x9205 像素 → 0x9205 千分比 → 0x9206 像素 → 0x9206 千分比 → 0x9205 翻转Y。
         val flippedY = if (pixels != null && pixelH > 0)
             listOf(pixels[0], (pixelH.toLong() - pixels[1]).coerceAtLeast(0L)) else null
         val attempts = buildList {
-            if (pixels != null) add(Triple(OP_MOVE_AF_AREA, pixels, "0x9205 像素"))
+            if (sensor != null) add(Triple(OP_MOVE_AF_AREA, sensor, "0x9205 传感器像素"))
             add(Triple(OP_MOVE_AF_AREA, permille, "0x9205 千分比"))
+            if (pixels != null) add(Triple(OP_MOVE_AF_AREA, pixels, "0x9205 预览像素"))
             if (pixels != null) add(Triple(OP_TOUCH_AF, pixels, "0x9206 像素"))
             add(Triple(OP_TOUCH_AF, permille, "0x9206 千分比"))
             if (flippedY != null) add(Triple(OP_MOVE_AF_AREA, flippedY, "0x9205 翻转Y"))
@@ -807,7 +835,9 @@ class NikonUsbTether(context: Context, private val events: Events) {
                 // 读卡 / 回传 / 读参数期间取景让路，别把命令通道占满
                 if (heavyOp) { delay(90); continue }
                 val frame = runCatching { s.executeDataInOperation(OP_GET_LIVE_VIEW) }
-                val jpeg = frame.getOrNull()?.let { extractJpeg(it) }
+                val rawFrame = frame.getOrNull()
+                probeWholeSize(rawFrame)
+                val jpeg = rawFrame?.let { extractJpeg(it) }
                 if (jpeg == null) {
                     misses++
                     if (misses >= 5) break
@@ -978,6 +1008,50 @@ class NikonUsbTether(context: Context, private val events: Events) {
         }.getOrDefault(0L)
     }
 
+    /**
+     * 从取景帧前导头解析 Whole Size（活动传感器整幅像素）。0x9205 ChangeAfArea 认的是这套空间，
+     * 不是预览帧 640×424；旧实现把归一坐标乘到预览帧像素，数值偏小，机身把对焦点摆到左上。
+     * 帧头大端、宽在偏移 16、高在偏移 20；取不到合法尺寸就退回机型静态兜底。只在第一帧解析一次并缓存。
+     */
+    private fun probeWholeSize(bytes: ByteArray?) {
+        if (bytes == null || bytes.size < 24 || wholeW > 0) return
+        val jpegStart = if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) 0
+        else findMarker(bytes, 0xFF.toByte(), 0xD8.toByte(), 0)
+        // 整帧直接就是 JPEG（无前导头）：用兜底传感器尺寸映射。
+        if (jpegStart <= 0) {
+            wholeW = FALLBACK_SENSOR_W
+            wholeH = FALLBACK_SENSOR_H
+            events.onLog("取景帧无 Whole Size 头，点对焦按兜底 ${wholeW}×${wholeH} 映射")
+            return
+        }
+        val candidates = listOf(
+            readU32(bytes, 16, true) to readU32(bytes, 20, true),
+            readU32(bytes, 16, false) to readU32(bytes, 20, false),
+            readU32(bytes, 20, true) to readU32(bytes, 16, true),
+            readU32(bytes, 20, false) to readU32(bytes, 16, false),
+        )
+        for ((w, h) in candidates) {
+            if (w in 400..10_000 && h in 400..10_000) {
+                val aspect = w.toFloat() / h
+                if (aspect in 1.2f..2.1f) {
+                    wholeW = w; wholeH = h
+                    events.onLog("取景帧 Whole Size ${w}×${h}，点对焦按传感器整幅像素映射")
+                    return
+                }
+            }
+        }
+        val headHex = bytes.copyOfRange(0, jpegStart.coerceAtMost(32)).joinToString(" ") { "%02x".format(it.toInt() and 0xFF) }
+        wholeW = FALLBACK_SENSOR_W
+        wholeH = FALLBACK_SENSOR_H
+        events.onLog("取景帧头解析不出 Whole Size（头: $headHex），按兜底 ${wholeW}×${wholeH} 映射")
+    }
+
+    private fun readU32(bytes: ByteArray, offset: Int, bigEndian: Boolean): Int {
+        if (offset + 3 >= bytes.size) return 0
+        val order = if (bigEndian) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
+        return ByteBuffer.wrap(bytes, offset, 4).order(order).int.and(0x7FFF_FFFF)
+    }
+
     /** 取景帧里扒出内嵌 JPEG（尼康 0x9203 一般直接给 JPEG，个别型号前面带 128 字节头）。 */
     private fun extractJpeg(bytes: ByteArray?): ByteArray? {
         if (bytes == null || bytes.size < 4) return null
@@ -1031,6 +1105,10 @@ class NikonUsbTether(context: Context, private val events: Events) {
         private const val FOCUS_SETTLE_MS = 300L
         /** 机身回 DeviceBusy 后的退避时长：同一触点重试一次，不扫候选、不拉黑。 */
         private const val FOCUS_BUSY_BACKOFF_MS = 400L
+
+        /** 帧头取不到 Whole Size 时的兜底：Z50（DX）活动传感器整幅像素。 */
+        private const val FALLBACK_SENSOR_W = 3984
+        private const val FALLBACK_SENSOR_H = 2240
 
         /** 硬不支持的响应码：只有这类才换下一种写法扫尾；忙态/传输坏/无响应不算。 */
         private val HARD_REJECT_CODES = setOf(
