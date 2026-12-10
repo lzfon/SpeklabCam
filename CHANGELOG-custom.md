@@ -1277,3 +1277,20 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - 产物 53,617,075 B，SHA-256 `BEECDBBE56FD09395657342F9D4C36582B4CC12A3ECFB4BD0B850B7AA27B7273`；归档 `C:\dev\rel\自动冲印\speklabcam-1.4.44-arm64-release-signed.apk`。
 - **待真机复测**：① 联机取景后看日志「取景帧 Whole Size …」/「兜底 3984×2240」一行，确认帧头是否存在、宽高偏移与字节序；② 点屏幕中心/四角，机身后背对焦点应与触点同位，仍偏左上则回贴日志与对比照继续校准兜底尺寸；③ 批量导出看通知 `x/y，%` 与进度条，单张/自动冲印看只显 `%`。
 - 遗留：0x9206 按 libmtp 标注为 AfDriveCancel（无参），本仓候选表仍带坐标，待复核；23:19 自愈重开 `openDevice` 返 null 的重开失败路径尚未加固；main 与 archive 未合并；4 个 presets json 仍未跟踪。
+
+## 1.4.45 / 1063（2026-12-10）LUT 试验分支 lut.1–lut.5 并入主线
+
+- **口径**：主线 1.4.44（`422e5d7`）内容一字未改；把 `feat/lut-coreswap`（`e8f0dcf`）五笔提交里**与 LUT 有关的实现**整段合进来（`8e18e56`，`--no-ff`）。分支身份不并入：包名仍是 `com.spektralabcam.android`、应用名仍是「SpekLab相机」、签名仍是 `a11fc44c…3713cc34b`、关于页「独立身份」文案保持主线口径、`-lut.N` 版本后缀不带到主线。
+- **并入的内容**：
+  - LUT 三维表内核换成像素工坊纯 JVM 实现（`core/color/Lut3D.kt` 新建：`LutTable`/`LutParser`/`LutInstance`，认 `.cube/.3dl/.vlt`、`DOMAIN_MIN/MAX`、`LUT_3D_INPUT_RANGE`，缺失尺寸按样本数开立方反推）；`data/local/LutLibrary.kt`、`engine/LutResolver.kt`、`feature/editor/LutController.kt` 新建。
+  - LUT 收尾统一挂三处出口：`gradeAt` 末端、`nativeRows`、`nativeArgbRows`，每条路径只作用一次；`applyLutToPixels` 改每次新建局部数组，去掉共享 `lutScratch`（双线程条带会写坏）。
+  - 工作模式：`UiPrefs.MODE_LUT` + 设置页「工作模式」开关；LUT 模式下智能显影面板换成 LUT 库、菜单隐藏项、首页悬浮簇显 LUT 名；`EditorParams` 增 `lutId`/`lutAmount`（含 `toJson`/`copyAllFrom`/`fromJson` 三处序列化）。
+  - 旁路 RAW 自动测光校正：`EditorParams.autoMetering`（默认 true，键 `auto_metering`）、`EditorViewModel.measureMeteringEvs`（256px 采样、Rec.709 Y、p1–p99 截尾几何平均锚中灰 0.184、±3EV 限幅），三档方法 balanced / protect_highlights / protect_shadows 共用同一次测量；增益只在 `autoMetering && filmOff && 输入为 ProPhoto RGB` 三条同时成立时计入，胶片段仍由引擎自己测光。
+  - 面板：`GradePanel.MeteringGradeContent` 挂在「调色 → 测光」，排在「影调」左边，只有「自动测光校正」开关 + 「测光方法」下拉（说明段与读数行均已按 lut.4/lut.5 口径删掉）；`EditorMenu` 测光药丸门控为 `currentIsRaw && params.filmOff`，开胶片模拟时不出。
+  - 工具箱按 1.4.25 口径改造且只在 LUT 模式生效：去「编辑配方」、「复制配方」改「复制调色」；复制页标题随模式变，勾选组限定 调色/曲线/色彩/暗角/构图/片边（默认前四组），隐藏名称/描述/「复制并保存为我的配方」三项；胶片模式仍是原「编辑配方」+「复制配方」+ 存为配方开关。
+  - 文案：智能显影页两处标题去掉「当前模式：」前缀，只显示「智能配方」/「LUT 滤镜」。
+- **冲突处理**：仅 `app/build.gradle.kts` 冲突（applicationId / versionCode / versionName 三行），解为主线身份 + 新版本号；`strings.xml`、`EditorViewModel.kt` 自动合并后已核对两侧改动共存（1.4.44 的 Whole Size 映射与 `ExportNotification` 进度改造均在）。
+- **改动文件**：新增 `core/color/Lut3D.kt`、`data/local/LutLibrary.kt`、`engine/LutResolver.kt`、`feature/editor/LutController.kt`；改动 `ColorPipeline.kt`、`EditorGrade.kt`、`EditorParams.kt`、`EditTemplate.kt`、`EditVersion.kt`、`EditorViewModel.kt`、`TheiaRoot.kt`、`ui/AdjustmentWorkspace.kt`、`ui/EditToolsSheet.kt`、`ui/EditorMenu.kt`、`ui/EditorNavigation.kt`、`ui/EditorPreview.kt`、`ui/EditorScreen.kt`、`panels/GradePanel.kt`、`panels/ShootPanel.kt`、`home/HomeScreen.kt`、`settings/SettingsScreen.kt`、`smartdevelop/SmartDevelopUi.kt`、`ui/components/UiPrefs.kt`、`res/values/strings.xml`；`app/build.gradle.kts`：versionCode 1062→**1063**，versionName 1.4.44→**1.4.45**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,650,263 B，SHA-256 `16729838D9C7F78E16841E27E11ABF67982728B204F23E6B393F918718C222C2`；`aapt` 核对 `com.spektralabcam.android` / `1063` / `1.4.45` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\speklabcam-1.4.45-lut-merged.apk`。
+- **待真机复测**：① 智能配方模式走一遍原流程，确认 1.4.44 的点对焦定位与冲印通知进度未回退；② 设置里切到 LUT 模式，导入 `.cube` 看预览无亮点、显示条带与导出都套得上 LUT；③ LUT 模式下「调色 → 测光」只有开关+方法下拉、开胶片模拟时测光药丸消失；④ 工具箱只剩「裁剪/重置/复制调色」，复制调色页无名称/描述/存为配方三块，勾选项只有六组。
+- 遗留：lut 分支 `feat/lut-coreswap` 保留做对照，未删；main 与 archive 仍未合并；4 个 presets json 仍未跟踪。
