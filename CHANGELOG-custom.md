@@ -1332,5 +1332,6 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
   - `feature/editor/EditorViewModel.kt`：进裁剪工作区时把 `rotationDeg` 一并交 `Perspective.preview`。
 - **改动文件**：`core/geometry/Perspective.kt`、`engine/NativeSceneSession.kt`、`core/model/EditorParams.kt`、`feature/editor/EditorViewModel.kt`；`app/build.gradle.kts`：versionCode 1065→**1066**，versionName 1.4.47→**1.4.48**。
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,050 B，SHA-256 `F43F91FD231523ECDD302DB66F8DB1EBBDB198D2A9B16C173727FA7122FF4E73`；`aapt` 核对 `com.spektralabcam.android` / `1066` / `1.4.48` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.48-arm64-release-signed.apk`。
-- **待真机复测**：① 打开一张有水平/竖直线条的照片，拖「旋转/拉直」滑杆，画面随拖动实时填满、四角无黑边，回 0° 复原；② 拉直后导出成片与预览一致、无空角；③ 既有透视校正、90° 转向、翻转与自由裁剪不回退；④ 旋转方向与期望一致（若镜像反向再翻 sin 符号）。
+- **真机预览复测（PLJ110，1.4.48/1066）**：扶梯场景拖滑杆到 +13.4°、+29.6°、-34.3°，画面随拖动实时重算、四边满幅、四角无零填充黑边，中心构图随角度放大（填满裁剪生效）；复位回 +0.0° 构图复原；logcat 无 FATAL / AndroidRuntime 异常。
+- **仍待目视闭环**：① 拉直后导出成片与预览一致、无空角（导出复用同一绑定会话逆矩阵链路，代码已核，待出片对照）；② 既有透视校正、90° 转向、翻转与自由裁剪不回退；③ 顺/逆时针方向是否符合直觉（若镜像反向再翻 Rθ 的 sin 符号）。
 - 遗留：填满后的中心裁剪是否需要显式回写 `cropX/Y/W/H`（当前旋转角经 `rotationDeg` 持久化，框仍是用户提交的构图）待目视后定；尼康点对焦坐标错位未闭环；1.4.46 导出 LUT 三方对照挂账；4 个 presets json 仍未跟踪。
