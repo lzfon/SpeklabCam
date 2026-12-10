@@ -55,7 +55,7 @@ internal fun SmartDevelopSheet(vm: EditorViewModel, onDismiss: () -> Unit, onOpe
                     Icon(Icons.Rounded.Palette,null,Modifier.size(23.dp),tint=colors.primary)
                 }
                 Column(Modifier.weight(1f).padding(start=12.dp)) {
-                    Text("当前模式：智能配方",style=MaterialTheme.typography.titleLarge)
+                    Text("智能配方",style=MaterialTheme.typography.titleLarge)
                     Text("内置风格或自己的配方，每张照片单独判断",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                 }
                 TextButton(onClick={UiPrefs.updateEditMode(UiPrefs.MODE_LUT)}){Text("切换")}
@@ -198,7 +198,7 @@ private fun LutFilterSheet(vm: EditorViewModel, onDismiss: () -> Unit) {
                     Icon(Icons.Rounded.Palette,null,Modifier.size(23.dp),tint=colors.primary)
                 }
                 Column(Modifier.weight(1f).padding(start=12.dp)) {
-                    Text("当前模式：LUT 滤镜",style=MaterialTheme.typography.titleLarge)
+                    Text("LUT 滤镜",style=MaterialTheme.typography.titleLarge)
                     Text("导入的 .cube，套用在调色模块之后",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                 }
                 TextButton(onClick={UiPrefs.updateEditMode(UiPrefs.MODE_SPEKLAB)}){Text("切换")}

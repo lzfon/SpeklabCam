@@ -29,9 +29,9 @@ android {
         minSdk = 26
         targetSdk = 36
         // 独立分支自带一套包名与签名，版本号从 1 起，与主线计数器互不干扰。
-        versionCode = 4
+        versionCode = 5
         // 分支标记写进版本名：设备「应用信息」里一眼能认出这是 LUT 试验包。
-        versionName = "1.4.44-lut.4"
+        versionName = "1.4.44-lut.5"
         testInstrumentationRunner = "com.spektralab.android.FunctionalAuditInstrumentation"
 
         // Vulkan 与 LibRaw 在 64 位 ARM 上最稳；加 x86_64 方便在模拟器上跑。

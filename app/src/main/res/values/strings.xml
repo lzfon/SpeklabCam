@@ -77,6 +77,7 @@
     <string name="wheels_reset_all">还原全部色轮</string>
     <string name="wheels_unsupported">此照片包含当前版本无法读取的色轮数据，原数据已保留。还原全部色轮后可重新调整和导出。</string>
     <string name="edit_copy_title">复制编辑设置</string>
+    <string name="edit_copy_grade_title">复制调色</string>
     <string name="edit_copy_short_hint">选择参数组和目标照片，默认保留各自构图。</string>
     <string name="edit_presets_title">编辑配方</string>
     <string name="edit_save_preset">保存编辑配方</string>

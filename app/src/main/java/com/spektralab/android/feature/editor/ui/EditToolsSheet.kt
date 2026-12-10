@@ -31,6 +31,7 @@ import com.spektralab.android.R
 import com.spektralab.android.core.model.*
 import com.spektralab.android.feature.editor.EditTransferPreview
 import com.spektralab.android.feature.editor.EditorViewModel
+import com.spektralab.android.ui.components.UiPrefs
 import com.spektralab.android.ui.theme.TheiaShapes
 
 /** A focused extension of the darkroom: choose fields, inspect targets, then apply once. */
@@ -38,8 +39,11 @@ import com.spektralab.android.ui.theme.TheiaShapes
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    // LUT 模式下这套工具只承担「复制调色」：配方相关三件（名称 / 描述 / 存为配方）与胶片链路四组都不出现。
+    val isLut = UiPrefs.isLutMode
     var page by rememberSaveable { mutableStateOf(if (presets) "presets" else "groups") }
-    var groups by rememberSaveable { mutableStateOf(EditGroup.DEFAULT.map { it.key }) }
+    val initialGroups = if (isLut) EditGroup.LUT_COPY_DEFAULT.map { it.key } else EditGroup.DEFAULT.map { it.key }
+    var groups by rememberSaveable { mutableStateOf(initialGroups) }
     var targetKeys by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var sourceJson by rememberSaveable { mutableStateOf<String?>(null) }
     val source = remember(sourceJson) { sourceJson?.let { EditTemplate.fromJson(org.json.JSONObject(it)) } }
@@ -68,12 +72,14 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
     }
     LaunchedEffect(page) { catalog.clearTransferMessage() }
     val selectedGroups = groups.mapNotNull { key -> EditGroup.entries.firstOrNull { it.key == key } }.toSet()
+    val visibleGroups = EditGroup.entries.filter { !isLut || it in EditGroup.LUT_COPY_GROUPS }
     val enabled = vm.canTransferEdits && !catalog.pending
     val title = when (page) {
         "presets" -> R.string.edit_presets_title
         "save" -> R.string.edit_save_preset
         "rename" -> R.string.edit_rename_preset
         "targets" -> R.string.edit_select_targets
+        "groups" -> if (isLut) R.string.edit_copy_grade_title else R.string.edit_copy_title
         else -> R.string.edit_copy_title
     }
     val invalidTemplateMessage = stringResource(R.string.edit_template_unreadable)
@@ -131,25 +137,27 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
                 .padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (page) {
                     "groups", "save" -> {
-                        if (page == "save" || page == "groups") OutlinedTextField(name, { name = it.take(48) },
-                            label = { Text(stringResource(R.string.edit_preset_name)) }, singleLine = true,
-                            isError = duplicate, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = TheiaShapes.control)
-                        if (duplicate) Text(stringResource(R.string.edit_duplicate_name), color = colors.error, style = MaterialTheme.typography.bodySmall)
-                        OutlinedTextField(note, { note = it.take(120) },
-                            label = { Text("自定义描述：默认显示所选参数名") }, minLines = 2, maxLines = 4, enabled = enabled,
-                            modifier = Modifier.fillMaxWidth(), shape = TheiaShapes.control)
-                        if (page == "groups") Row(
-                            Modifier.fillMaxWidth().clip(TheiaShapes.control)
-                                .background(if (saveAsPreset) colors.surfaceContainerHigh else colors.surfaceContainerLow)
-                                .clickable(enabled = enabled) { saveAsPreset = !saveAsPreset }
-                                .padding(horizontal = 12.dp, vertical = 4.dp).heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("复制并保存为我的配方", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Switch(saveAsPreset, onCheckedChange = null, enabled = enabled)
+                        if (page == "save" || !isLut) {
+                            OutlinedTextField(name, { name = it.take(48) },
+                                label = { Text(stringResource(R.string.edit_preset_name)) }, singleLine = true,
+                                isError = duplicate, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = TheiaShapes.control)
+                            if (duplicate) Text(stringResource(R.string.edit_duplicate_name), color = colors.error, style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(note, { note = it.take(120) },
+                                label = { Text("自定义描述：默认显示所选参数名") }, minLines = 2, maxLines = 4, enabled = enabled,
+                                modifier = Modifier.fillMaxWidth(), shape = TheiaShapes.control)
+                            if (page == "groups") Row(
+                                Modifier.fillMaxWidth().clip(TheiaShapes.control)
+                                    .background(if (saveAsPreset) colors.surfaceContainerHigh else colors.surfaceContainerLow)
+                                    .clickable(enabled = enabled) { saveAsPreset = !saveAsPreset }
+                                    .padding(horizontal = 12.dp, vertical = 4.dp).heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("复制并保存为我的配方", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Switch(saveAsPreset, onCheckedChange = null, enabled = enabled)
+                            }
                         }
                         Text(stringResource(R.string.edit_groups_hint), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        EditGroup.entries.forEach { group ->
+                        visibleGroups.forEach { group ->
                             GroupChoice(group, group in selectedGroups, enabled) {
                                 groups = if (group.key in groups) groups - group.key else groups + group.key
                             }
@@ -267,7 +275,7 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
                 when (page) {
                     "groups" -> try {
                         val template = vm.captureEditTemplate(selectedGroups)
-                        if (saveAsPreset) {
+                        if (saveAsPreset && !isLut) {
                             savedAt = catalog.revision
                             catalog.save(name, note, template)
                         }

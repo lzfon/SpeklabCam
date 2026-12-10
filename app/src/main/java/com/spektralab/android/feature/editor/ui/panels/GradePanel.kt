@@ -63,7 +63,6 @@ internal fun MeteringGradeContent(vm: EditorViewModel) {
         vm.params.autoExposureMethod, Modifier.fillMaxWidth(), optionLabel = ::editorOptionLabel) {
         vm.params.autoExposureMethod = it; vm.scheduleGrade()
     }
-    vm.meteringGradeReadout?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
 /** 二级「影调」：曲线入口排在最前（曝光之前），再是影调滑轨。 */

@@ -28,6 +28,9 @@ enum class EditGroup(val key: String, val fields: Set<String>) {
 
     companion object {
         val DEFAULT: Set<EditGroup> = entries.toSet() - setOf(GEOMETRY, FRAME)
+        // LUT / 数字调色模式：胶片链路四组不可复制，只保留调色、构图与片边日期相关组。
+        val LUT_COPY_GROUPS: Set<EditGroup> = setOf(LIGHT, CURVES, COLOR, VIGNETTE, GEOMETRY, FRAME)
+        val LUT_COPY_DEFAULT: Set<EditGroup> = setOf(LIGHT, CURVES, COLOR, VIGNETTE)
         // Per-photo analysis, resolved camera data, dates and random identities never travel.
         val LOCAL_FIELDS = setOf("smart_develop_style", "smart_develop_summary", "smart_develop_version",
             "overscan_edge_text", "overscan_frame_number", "overscan_camera_seed", "overscan_frame_seed",
