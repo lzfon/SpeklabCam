@@ -111,7 +111,9 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
     fun chooseTemplate(template: EditTemplate, label: String, copy: Boolean) {
         sourceJson = template.toJson().toString()
         sourceName = label
-        targetKeys = if (copy) vm.photos.filter { it != vm.currentUri }.map(Uri::toString)
+        // 复制到其他照片时默认不预选任何目标：避免一进来就把其余照片全选成待套用对象，
+        // 需要用户在目标页逐行勾选（或手动点「全选」）后才会套用。
+        targetKeys = if (copy) emptyList()
             else listOfNotNull(vm.currentUri?.toString())
         page = "targets"
         localError = null

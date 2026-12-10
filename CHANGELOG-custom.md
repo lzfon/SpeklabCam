@@ -1337,3 +1337,12 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **裁剪回写结论（方案 A 维持）**：不把填满后的中心裁剪显式回写 `cropX/Y/W/H`——只持久化 `rotationDeg`，填满缩放作为派生变换每次开图/重渲染时由 `Perspective.make` 实时重算；实测预览、导出、重启、复位四条链路一致，旧裁剪框无需改写。
 - **组合场景回归（实测通过）**：旋转叠加手动自由裁剪、旋转叠加透视校正，表现与纯拉直一致，预览/导出对齐、无跳变无空角；90° 转向、翻转未回退。拉直填满链路至此全部闭环。
 - 遗留：顺/逆时针方向按日常使用直觉，若后续发现镜像反向再翻 Rθ 的 sin 符号；尼康点对焦坐标错位未闭环；1.4.46 导出 LUT 三方对照挂账；4 个 presets json 仍未跟踪。
+
+## 1.4.49 / 1067（2026-12-11）复制调色目标默认空选，不再预选其余全部照片
+
+- **背景**：批量导出复测中，用户反馈未点「复制调色 / 复制编辑设置」，成片却出现跨片效果。静态排查：批量导出链路本身不调用任何跨片写入；唯一活着的跨片入口是编辑页复制调色（`previewEditTransfer → applyEditTransfer → saveBatch`），需两步确认、导出期间被 `canTransferEdits` 禁用。
+- **发现的易误触点**：复制调色进入目标页时，默认把除当前片外的其余照片**全部预选**为待套用对象（`chooseTemplate(copy = true)`）；导出页按钮文案是「复制编辑设置」，实际打开的正是这套默认全选的复制面板，容易被误认为导出时自动同步。
+- **改动**：`feature/editor/ui/EditToolsSheet.kt`：`chooseTemplate` 复制到其他照片时 `targetKeys` 由「其余全部照片」改为**空列表**；用户需在目标页逐行勾选，或手动点「全选」后才会套用。目标页原有的全选 / 清空 / 逐行勾选保持不变；单张套配方（`copy = false`）仍只作用当前片。
+- **改动文件**：`feature/editor/ui/EditToolsSheet.kt`；`app/build.gradle.kts`：versionCode 1066→**1067**，versionName 1.4.48→**1.4.49**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,044 B，SHA-256 `7BB2A087C98DB1C28A56A91B83FFF08E1012CE36B970D43EC1DB2E8D95AC19A0`；设备核对 `com.spektralabcam.android` / `1067` / `1.4.49`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.49-arm64-release-signed.apk`。
+- **待真机复测**：不进复制面板直接批量导出，确认各片只出自己的 LUT / 测光；若目标片仍丢 LUT 或 JPG 过曝，则问题在侧车落盘时机或成片 Grade 曝光重建（`EditorGrade.from` 未带 `exposureEv / meterEv`），另行定位。
