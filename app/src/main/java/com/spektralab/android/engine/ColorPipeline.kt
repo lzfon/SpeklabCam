@@ -76,7 +76,6 @@ object ColorPipeline {
                         pixel[0] = native[i * 3]; pixel[1] = native[i * 3 + 1]; pixel[2] = native[i * 3 + 2]
                     } else grade.gradeAt(rgba16[index], rgba16[index + 1], rgba16[index + 2], pixel,
                         i % width, y + i / width, width, height)
-                    if (native != null) grade.applyLut(pixel)
                     transform.transform(pixel)
                     val r = (pixel[0] * 255f + .5f).toInt().coerceIn(0, 255)
                     val g = (pixel[1] * 255f + .5f).toInt().coerceIn(0, 255)
@@ -267,12 +266,15 @@ class Grade(
         check(usesNativeGrade)
         NativeCurveGrade.apply(input, offset, width, height, y, rows, nativeUniforms, curveTable, colorUniforms,
             vignetteGains, nativeBrightness, output)
+        // LUT 收尾：native 行缓冲在这里挂一次，保证所有走 native 的显示/导出路径都不会漏掉 LUT。
+        applyLutToSamples(output, 0, width * rows)
     }
 
     internal fun nativeArgbRows(input: ShortArray, offset: Int, width: Int, height: Int, y: Int,
                                 rows: Int, output: IntArray, histogram: IntArray) {
         NativeCurveGrade.applyArgb(input, offset, width, height, y, rows, nativeUniforms, curveTable,
             colorUniforms, vignetteGains, nativeBrightness, output, histogram, !usesNativeGrade)
+        applyLutToPixels(output, 0, width * rows)
     }
 
     private fun curve(x: Float, row: Int): Float {
@@ -391,22 +393,40 @@ class Grade(
         lut?.apply(out, lutAmount)
     }
 
-    private val lutScratch = FloatArray(3)
-
-    /** 对 native 直出的 ARGB 缓冲逐像素叠加 LUT；无 LUT 时原样返回。 */
+    /**
+     * 对 native 直出的 ARGB 缓冲逐像素叠加 LUT；无 LUT 时原样返回。
+     * 显示条带渲染是双线程流水，暂存数组按调用各建一次，避免跨线程共用写坏结果。
+     */
     internal fun applyLutToPixels(pixels: IntArray, offset: Int, count: Int) {
-        if (lut == null) return
+        val table = lut ?: return
+        if (count <= 0) return
+        val rgb = FloatArray(3)
         val end = offset + count
         for (k in offset until end) {
             val argb = pixels[k]
-            lutScratch[0] = ((argb ushr 16) and 255) / 255f
-            lutScratch[1] = ((argb ushr 8) and 255) / 255f
-            lutScratch[2] = (argb and 255) / 255f
-            lut.apply(lutScratch, lutAmount)
+            rgb[0] = ((argb ushr 16) and 255) / 255f
+            rgb[1] = ((argb ushr 8) and 255) / 255f
+            rgb[2] = (argb and 255) / 255f
+            table.apply(rgb, lutAmount)
             pixels[k] = (argb and -0x1000000) or
-                ((lutScratch[0] * 255f + .5f).toInt().coerceIn(0, 255) shl 16) or
-                ((lutScratch[1] * 255f + .5f).toInt().coerceIn(0, 255) shl 8) or
-                ((lutScratch[2] * 255f + .5f).toInt().coerceIn(0, 255))
+                ((rgb[0] * 255f + .5f).toInt().coerceIn(0, 255) shl 16) or
+                ((rgb[1] * 255f + .5f).toInt().coerceIn(0, 255) shl 8) or
+                ((rgb[2] * 255f + .5f).toInt().coerceIn(0, 255))
+        }
+    }
+
+    /** 对 native 直出的浮点行缓冲（RGB 三元组紧密排列）叠加 LUT；无 LUT 时原样返回。 */
+    private fun applyLutToSamples(samples: FloatArray, offset: Int, count: Int) {
+        val table = lut ?: return
+        if (count <= 0) return
+        val rgb = FloatArray(3)
+        var k = offset * 3
+        val end = (offset + count) * 3
+        while (k < end) {
+            rgb[0] = samples[k]; rgb[1] = samples[k + 1]; rgb[2] = samples[k + 2]
+            table.apply(rgb, lutAmount)
+            samples[k] = rgb[0]; samples[k + 1] = rgb[1]; samples[k + 2] = rgb[2]
+            k += 3
         }
     }
 

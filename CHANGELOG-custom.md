@@ -14,6 +14,21 @@
   作者本机旧包数据已用 `run-as` + tar 全量迁移进新包（编辑历史、配方、设置均在）。
 - Java/Kotlin 包名 `com.spektralab.android` 与上游版权头保持不变。
 
+## LUT 试验分支（2026-12-10）
+
+- 分支 `feat/lut-coreswap`，包名 `com.spektralabcam.lut`，应用名「SpekLab相机 LUT」，独立签名库
+  （`C:\dev\speklabcam-lut-keystore`），与主线 `com.spektralabcam.android` 可在同一台手机并存安装。
+  本线版本计数器与主线互不相干：`versionCode` 从 1 起，`versionName` 带 `-lut.N` 后缀。
+- LUT 三维表内核换成像素工坊安卓版 `engine/Lut.kt` 的纯 JVM 实现（落在 `core/color/Lut3D.kt`）：
+  `LutParser` 认 `.cube/.3dl/.vlt`、`DOMAIN_MIN/MAX`、`LUT_3D_INPUT_RANGE`，尺寸缺失时按样本数开立方反推，
+  12/16 位整数按最大值归一；`LutInstance` 先按 domain 归一再三线性插值，按强度与原色线性混合。
+  不写 native、不查纹理、通道间无空间邻域采样。
+- LUT 时机收到调色链末端：CPU 逐像素路径在 `gradeAt` 收尾，native 行缓冲在 `nativeRows`/`nativeArgbRows`
+  出口收尾，每条路径只作用一次，避免显示条带与导出走 native 时漏挂或重复挂。
+- 界面沿用 1.4.22–1.4.38 那套 LUT 模式（设置页工作模式开关、智能显影面板换 LUT 库、菜单隐藏项、
+  首页悬浮簇显 LUT 名），**不带**该线的测光校正 / 宽容度 / 降噪 / SpotSuppress。
+- 1.4.44-lut.2：53,634,349 B，SHA-256 `5533F39CAD893164A1024B8437A8B4033E2508719C874928C9F948D6E39E5B20`。
+
 ## 版本口径（2026-11-24 重新定义）
 
 - 对外版本号用语义化 SemVer 2.0：`MAJOR.MINOR.PATCH`；`versionName` **只用干净短号**（`1.0.0`），不带 `+` 后缀——
