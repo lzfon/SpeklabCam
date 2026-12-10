@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.AndroidViewModel
@@ -282,6 +283,53 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (workbenchChanged) persistWorkbench()
     }
     internal val editPresets by lazy { EditPresetController(app, viewModelScope) }
+    internal val luts by lazy { LutController(app, viewModelScope) }
+
+    private val lutPreferences = app.getSharedPreferences("lut_prefs", android.content.Context.MODE_PRIVATE)
+    private var selectedLutIdState by mutableStateOf(lutPreferences.getString("lut_id", "").orEmpty())
+    private var lutAmountState by mutableFloatStateOf(lutPreferences.getFloat("lut_amount", 100f).coerceIn(0f, 100f))
+    // LUT 模式「导入后自动套用」：对齐胶片模式的自动显影开关，默认开。已有编辑（侧车）不覆盖。
+    private var lutAutoState by mutableStateOf(lutPreferences.getBoolean("lut_automatic", true))
+    internal var lutAutoEnabled: Boolean
+        get() = lutAutoState
+        set(value) {
+            lutAutoState = value
+            lutPreferences.edit().putBoolean("lut_automatic", value).apply()
+        }
+    /** 面板单选的 LUT id（"" = 不挂）；点「应用」才写进当前照片参数。 */
+    internal var selectedLutId: String
+        get() = selectedLutIdState
+        set(value) {
+            selectedLutIdState = value
+            lutPreferences.edit().putString("lut_id", value).apply()
+        }
+    /** LUT 强度 0..100。 */
+    internal var lutAmount: Float
+        get() = lutAmountState
+        set(value) {
+            lutAmountState = value.coerceIn(0f, 100f)
+            lutPreferences.edit().putFloat("lut_amount", lutAmountState).apply()
+            if (hasPhoto) { params.lutAmount = lutAmountState; scheduleGrade() }
+        }
+
+    /** 把面板选中的 LUT 与强度写进当前照片；无照片时只记下选择，供接下来导入的照片套用。 */
+    internal fun applySelectedLut() {
+        params.lutId = selectedLutIdState
+        params.lutAmount = lutAmountState
+        if (hasPhoto) scheduleGrade()
+    }
+
+    /** 新建一张照片的默认参数：LUT 模式走常规引擎会话，胶片人工效果中性化归零。 */
+    private fun freshParams() = EditorParams().apply {
+        if (com.spektralab.android.ui.components.UiPrefs.isLutMode) neutralizeFilmForLut()
+    }
+
+    /** 从胶片模式切进 LUT 模式时，把当前已打开照片的胶片链参数就地中性化兜底（几何/片边/日期/调色保留）。 */
+    internal fun neutralizeCurrentForLut() {
+        if (!hasPhoto) return
+        params.neutralizeFilmForLut()
+        scheduleRender()
+    }
     internal var isApplyingEdits by mutableStateOf(false)
         private set
     internal var editTransferError by mutableStateOf<String?>(null)
@@ -487,6 +535,32 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         private set
     private var latitudeDelta: JSONObject? = null
 
+    // 旁路 RAW 的 App 层自动测光（LUT 模式 / 数字旁路）。开图时按场景亮度算三档曝光 EV 并缓存，
+    // 预览与导出共用同一增益；balanced = 截尾几何平均对齐中灰，protect_highlights 再往下封顶，
+    // protect_shadows 再往上抬底，三档都限幅 ±3EV。
+    private var meteringEvs = floatArrayOf(0f, 0f, 0f)
+
+    /** 面板读数行；非 ProPhoto 源（位图 / JPEG）不测光，返回 null。 */
+    val meteringGradeReadout: String?
+        get() {
+            if (previewInputColorSpace != "ProPhoto RGB") return null
+            if (!params.autoMetering) return "自动测光校正已关闭"
+            val ev = meteringEvFor(params.autoExposureMethod)
+            return "自动测光 · ${meteringModeLabel(params.autoExposureMethod)} %+.2f EV".format(ev)
+        }
+
+    private fun meteringModeLabel(method: String): String = when (method) {
+        "protect_highlights" -> "保护高光"
+        "protect_shadows" -> "保护阴影"
+        else -> "均衡测光"
+    }
+
+    fun meteringEvFor(method: String): Float = when (method) {
+        "protect_highlights" -> meteringEvs[1]
+        "protect_shadows" -> meteringEvs[2]
+        else -> meteringEvs[0]
+    }
+
     private var previewLinear: FloatArray? = null
     private var previewW = 0
     private var previewH = 0
@@ -685,7 +759,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         finishColorEdit(cancel = true)
         finishMixerEdit(cancel = true)
         finishWheelEdit(cancel = true)
-        params = EditorParams()
+        params = freshParams()
         // 重置会把 params 整个换成默认值，日期/拍摄参数要按当前这张照片重新填一遍，
         // 否则日期后背会退回系统当天（和导入时那个 bug 同一类）。
         dateImprintMetadata.applyTo(params)
@@ -1081,11 +1155,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // Layer 2 调色参数（应用侧）：白平衡 + 曝光 + 对比度/亮度 + 高光/阴影 + 黑点/白点 + 饱和度 + 色彩平衡。
     private fun grade(p: EditorParams = params): Grade {
         fun zone(temp: Float, tint: Float) = floatArrayOf(0.18f * temp, -0.12f * tint, -0.18f * temp)
+        // 旁路 RAW 的自动测光增益：只在「开关开 + 数字旁路 + ProPhoto 线性源」三条同时成立时计入，
+        // 胶片链路由引擎自己测光，这里必须回 0，否则两套测光叠加、片子会整片过曝。
+        val meterEv = if (p.autoMetering && p.filmOff && previewInputColorSpace == "ProPhoto RGB")
+            meteringEvFor(p.autoExposureMethod) else 0f
         return Grade(
             1f + p.temperature * 0.18f,                      // Windows layer2Uniforms
             1f - p.tint * 0.12f,
             1f - p.temperature * 0.18f,
-            Math.pow(2.0, (p.gradeExposure + p.exposureEv).toDouble()).toFloat(),  // exposureGain（调色曝光 + 手动曝光补偿叠加）
+            Math.pow(2.0, (p.gradeExposure + p.exposureEv + meterEv).toDouble()).toFloat(),  // 调色曝光 + 手动补偿 + 自动测光
             p.contrast / 100f,
             p.brightness / 100f,
             1f + p.saturation / 100f,
@@ -1098,6 +1176,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             zone(p.cbHighTemp / 100f, p.cbHighTint / 100f),
             p.vignetteAmount / 100f, p.vignetteSize / 100f, p.vignetteFeather / 100f, p.toneCurves, p.colorAdjustments,
             p.channelMixer, p.colorWheels,
+            com.spektralab.android.engine.LutResolver.resolve(p.lutId), (p.lutAmount / 100f).coerceIn(0f, 1f),
         )
     }
 
@@ -2050,6 +2129,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openFrame(linear: FloatArray, w: Int, h: Int, inputColorSpace: String = "sRGB") {
+        // 旁路 RAW：开图时对线性源测一次，缓存三档 EV 供预览/导出 grade 叠加；位图不测光。
+        meteringEvs = if (inputColorSpace == "ProPhoto RGB") measureMeteringEvs(linear, w, h)
+        else floatArrayOf(0f, 0f, 0f)
         previewLinear = linear
         previewW = w
         previewH = h
@@ -2064,6 +2146,59 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         renderFrame(currentEngine, frame)
+    }
+
+    /**
+     * 旁路 RAW 的 App 层自动测光：对解码线性源稀疏采样到长边 ~256px，按亮度 Y 求曝光 EV。
+     * 底子对齐引擎 pipeline.cpp 的 measure_meter_evs（floor / p1–p99 截尾 / 对数平均对中灰 0.184），
+     * 再按测光方法给出三档：
+     *   balanced           —— 截尾几何平均直接锚到中灰，取景里最常见的那一档；
+     *   protect_highlights —— 在上者基础上，p99 必须落到 0.90 以下，牺牲暗部保高光不过白；
+     *   protect_shadows    —— 在上者基础上，p1 必须抬到 0.006 以上，牺牲高光保暗部有细节。
+     * 三档都限幅 ±3EV，全黑/非法帧回 0。
+     */
+    private fun measureMeteringEvs(linear: FloatArray, w: Int, h: Int): FloatArray {
+        val none = floatArrayOf(0f, 0f, 0f)
+        if (w <= 0 || h <= 0 || linear.size < w * h * 3) return none
+        val midgray = 0.184
+        val floor = midgray / 4096.0
+        val nEdge = maxOf(w, h)
+        val step = if (nEdge > 256) Math.ceil(nEdge / 256.0).toInt() else 1
+        val ys = ArrayList<Double>()
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val i = (y * w + x) * 3
+                val l = 0.2126 * linear[i] + 0.7152 * linear[i + 1] + 0.0722 * linear[i + 2]
+                ys.add(maxOf(l.toDouble(), floor))
+                x += step
+            }
+            y += step
+        }
+        if (ys.isEmpty()) return none
+        ys.sort()
+        val n = ys.size
+        val p1 = ys[10 * (n - 1) / 1000]
+        val p99 = ys[990 * (n - 1) / 1000]
+        var lnSum = 0.0
+        var count = 0
+        for (v in ys) if (v >= p1 && v <= p99) { lnSum += Math.log(v); count++ }
+        if (count == 0) return none
+        val geoMean = Math.exp(lnSum / count)
+        fun evFor(target: Double, anchor: Double): Double {
+            if (anchor <= 0.0) return 0.0
+            val value = Math.log(target / anchor) / Math.log(2.0)
+            return if (value.isFinite()) value.coerceIn(-3.0, 3.0) else 0.0
+        }
+        val balanced = evFor(midgray, geoMean)
+        val highlightLimit = evFor(0.90, p99)
+        val shadowLift = evFor(0.006, p1)
+        return floatArrayOf(
+            balanced.toFloat(),
+            minOf(balanced, highlightLimit).toFloat(),
+            maxOf(balanced, shadowLift).toFloat(),
+        )
     }
 
     private fun renderFrame(targetEngine: EngineClient, frame: PendingFrame) {
@@ -2586,10 +2721,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         currentUri = uri
         smartMessage=""
         clearPhotoState()
-        params = EditorParams()
+        params = freshParams()
         busy = true
         val importStyle=smartStyle
-        val autoDevelop=smartAutoEnabled
+        val autoDevelop=smartAutoEnabled && !com.spektralab.android.ui.components.UiPrefs.isLutMode
         photoLoadJob = viewModelScope.launch {
             try {
                 engineTasks.onEngine {
@@ -2620,11 +2755,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         if (saved != null) {
                             params = saved
+                            // 切到 LUT 模式后，老侧车里的胶片库存/人工效果一律中性化兜底，只保留几何、片边、日期与调色。
+                            if (com.spektralab.android.ui.components.UiPrefs.isLutMode) params.neutralizeFilmForLut()
                             cropAspect = if (saved.cropW >= 1f && saved.cropH >= 1f) "原始" else "自定义"
                             append("已恢复上次编辑")
                         } else {
-                            params = EditorParams()
+                            params = freshParams()
                             resetGeometry()
+                            // LUT 模式：新照片在「导入后自动套用」开启时带上当前选中的 LUT 与强度；
+                            // 侧车已存的老照片不覆盖，自动套用关闭时也不强制挂。
+                            if (com.spektralab.android.ui.components.UiPrefs.isLutMode && lutAutoEnabled) {
+                                params.lutId = selectedLutIdState
+                                params.lutAmount = lutAmountState
+                            }
                             // 片边默认关（和纯净原版一致）：新照片打开时不再擅自打开片边，日期由 App 画在画面内。
                             // 画幅编号也不再按整卷预排：留在 0 就是这一张自己随机到的那一号
                             // （EditorParams 新建时已经掷好，落在侧车里），用户之后开片边用的就是它。

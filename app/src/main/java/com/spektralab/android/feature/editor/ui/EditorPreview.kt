@@ -64,6 +64,7 @@ import com.spektralab.android.feature.editor.EditorViewModel
 import com.spektralab.android.feature.editor.crop.CropOverlay
 import com.spektralab.android.ui.components.BeforeAfterPreview
 import com.spektralab.android.ui.components.DarkroomChrome
+import com.spektralab.android.ui.components.UiPrefs
 import com.spektralab.android.ui.components.captureReadouts
 import com.spektralab.android.ui.components.rememberSourcePhotoInfo
 import com.spektralab.android.ui.theme.TheiaShapes
@@ -99,6 +100,8 @@ internal fun PhotoMetadataStrip(vm: EditorViewModel) {
 
 @Composable
 internal fun EditorStockSelection(vm: EditorViewModel, onBrowseFilms: () -> Unit, onBrowsePapers: () -> Unit) {
+    // LUT 且旁路（胶片模拟关闭）：工作台不显示胶片 / 相纸栏；开启胶片模拟后恢复，与胶片模式一致。
+    if (UiPrefs.isLutMode && vm.params.filmOff) return
     val film = vm.films.firstOrNull { it.id == vm.params.filmId }
     val papers = vm.papers.filter { StockCatalog.canPrint(vm.params.filmId, it.id) }
     val paper = papers.firstOrNull { it.id == vm.params.paperId }

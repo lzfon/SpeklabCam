@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.OutlinedButton
@@ -23,8 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import com.spektralab.android.feature.editor.EditorViewModel
+import com.spektralab.android.feature.editor.ui.editorOptionLabel
 import com.spektralab.android.ui.components.ActionButton
+import com.spektralab.android.ui.components.OptionsDropdown
 import com.spektralab.android.ui.components.SliderRow
+import com.spektralab.android.ui.components.ToggleRow
 
 // ============================================================================
 //  一级菜单「调色」的三级参数体
@@ -46,6 +50,18 @@ internal fun WhiteBalanceContent(vm: EditorViewModel) {
         hint = "左滑偏绿 · 右滑偏品红") { vm.params.tint = it; vm.scheduleGrade() }
     ActionButton("画面上拾取白平衡", enabled = vm.canPickNeutral) {
         vm.beginNeutralPick(com.spektralab.android.core.color.NeutralWhiteBalance.Target.PRINT)
+    }
+}
+
+/** 二级「测光」：旁路 RAW 的自动测光校正与三档测光方法。排在「影调」左边。 */
+@Composable
+internal fun MeteringGradeContent(vm: EditorViewModel) {
+    ToggleRow("自动测光校正", vm.params.autoMetering) {
+        vm.params.autoMetering = it; vm.scheduleGrade()
+    }
+    OptionsDropdown("测光方法", listOf("balanced", "protect_highlights", "protect_shadows"),
+        vm.params.autoExposureMethod, Modifier.fillMaxWidth(), optionLabel = ::editorOptionLabel) {
+        vm.params.autoExposureMethod = it; vm.scheduleGrade()
     }
 }
 

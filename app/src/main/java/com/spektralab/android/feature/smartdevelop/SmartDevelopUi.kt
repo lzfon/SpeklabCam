@@ -8,13 +8,15 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FilterVintage
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Theaters
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Alignment
@@ -25,8 +27,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.spektralab.android.core.develop.SmartDevelopStyle
 import com.spektralab.android.feature.editor.EditorViewModel
+import com.spektralab.android.ui.components.SliderRow
+import com.spektralab.android.ui.components.UiPrefs
 import com.spektralab.android.ui.theme.TheiaShapes
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -34,6 +40,7 @@ import androidx.compose.material3.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SmartDevelopSheet(vm: EditorViewModel, onDismiss: () -> Unit, onOpenRecipes: (() -> Unit)? = null) {
+    if (UiPrefs.isLutMode) { LutFilterSheet(vm, onDismiss); return }
     val colors=MaterialTheme.colorScheme
     val processing=vm.busy || vm.isExporting || vm.isBatchExporting
     val recipes=vm.editPresets.items
@@ -51,7 +58,7 @@ internal fun SmartDevelopSheet(vm: EditorViewModel, onDismiss: () -> Unit, onOpe
                     Text("智能配方",style=MaterialTheme.typography.titleLarge)
                     Text("内置风格或自己的配方，每张照片单独判断",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                 }
-                IconButton(onClick=onDismiss){Icon(Icons.Rounded.Close,"关闭智能显影")}
+                TextButton(onClick={UiPrefs.updateEditMode(UiPrefs.MODE_LUT)}){Text("切换")}
             }
             // 配方选项区固定高度、内部滑动：我的配方再多也只滚这一块，外面的内容不动。
             Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())
@@ -169,5 +176,102 @@ internal fun SmartDevelopSheet(vm: EditorViewModel, onDismiss: () -> Unit, onOpe
             }
             else Text("选择用于接下来导入的照片",style=MaterialTheme.typography.labelMedium,color=colors.primary)
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LutFilterSheet(vm: EditorViewModel, onDismiss: () -> Unit) {
+    val colors=MaterialTheme.colorScheme
+    val processing=vm.busy || vm.isExporting || vm.isBatchExporting
+    val catalog=vm.luts
+    val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        catalog.importCube(uri)
+    }
+    ModalBottomSheet(onDismissRequest=onDismiss,shape=TheiaShapes.sheet,
+        sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        containerColor=colors.surfaceContainerLow) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(start=20.dp,end=20.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.size(40.dp).background(colors.primaryContainer,TheiaShapes.control),contentAlignment=Alignment.Center){
+                    Icon(Icons.Rounded.Palette,null,Modifier.size(23.dp),tint=colors.primary)
+                }
+                Column(Modifier.weight(1f).padding(start=12.dp)) {
+                    Text("LUT 滤镜",style=MaterialTheme.typography.titleLarge)
+                    Text("导入的 .cube，套用在调色模块之后",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                }
+                TextButton(onClick={UiPrefs.updateEditMode(UiPrefs.MODE_SPEKLAB)}){Text("切换")}
+            }
+            Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())
+                .selectableGroup(),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                if (catalog.items.isEmpty()) {
+                    Text("还没有导入 LUT，从下面选择 .cube 文件",style=MaterialTheme.typography.bodySmall,
+                        color=colors.onSurfaceVariant)
+                }
+                catalog.items.forEach { entry ->
+                    LutRow(
+                        selected=vm.selectedLutId==entry.id,title=entry.name,desc=entry.description,enabled=!processing,
+                        deletable=true,onDelete={catalog.delete(entry.id)}) { vm.selectedLutId=entry.id }
+                }
+                Row(Modifier.fillMaxWidth().clip(TheiaShapes.control)
+                    .clickable(role=Role.Button,enabled=!processing,onClick={importer.launch(arrayOf("*/*"))})
+                    .padding(horizontal=12.dp,vertical=10.dp).heightIn(min=44.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Rounded.UploadFile,null,Modifier.size(20.dp),tint=colors.onSurfaceVariant)
+                    Column(Modifier.weight(1f)){
+                        Text("导入 LUT (.cube)",style=MaterialTheme.typography.bodyMedium)
+                        Text("从手机存储读入第三方 3D LUT 文件",style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
+                    }
+                    Text("›",style=MaterialTheme.typography.titleMedium,color=colors.onSurfaceVariant)
+                }
+            }
+            SliderRow("强度",vm.lutAmount,0f..100f,"%.0f%%",resetValue=100f,enabled=!processing,
+                hint="左滑更弱 · 右滑满强度"){vm.lutAmount=it}
+            Row(Modifier.fillMaxWidth().heightIn(min=56.dp)
+                .toggleable(vm.lutAutoEnabled,enabled=!processing,role=Role.Switch,onValueChange={vm.lutAutoEnabled=it})
+                .semantics(mergeDescendants=true){contentDescription="导入后自动套用"},verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end=12.dp)) {
+                    Text("导入后自动套用",style=MaterialTheme.typography.bodyMedium)
+                    Text("已有编辑照常恢复，不会被覆盖",style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
+                }
+                Switch(vm.lutAutoEnabled,onCheckedChange=null,enabled=!processing)
+            }
+            catalog.transferMessage?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant) }
+            if(vm.hasPhoto) {
+                val current=catalog.items.firstOrNull{it.id==vm.params.lutId}
+                Text("当前照片 · ${current?.name ?: if(vm.params.lutId.isBlank())"未选择 LUT" else "已删除的 LUT"}",
+                    style=MaterialTheme.typography.labelLarge,color=colors.primary)
+            }
+            Text("LUT 在影调、色彩、暗角与裁剪之后套用；先选 LUT，再继续用调色模块微调。",
+                style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+            if(vm.hasPhoto)Button(onClick={vm.applySelectedLut();onDismiss()},enabled=!processing,
+                modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),shape=TheiaShapes.control) {
+                Icon(Icons.Rounded.Palette,null,Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("应用到当前照片")
+            } else Text("选择用于接下来导入的照片",style=MaterialTheme.typography.labelMedium,color=colors.primary)
+        }
+    }
+}
+
+@Composable
+private fun LutRow(selected: Boolean, title: String, desc: String, enabled: Boolean,
+    deletable: Boolean=false, onDelete: ()->Unit={}, onClick: ()->Unit) {
+    val colors=MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().clip(TheiaShapes.control)
+        .background(if(selected)colors.surfaceContainerHigh else colors.surfaceContainerLow)
+        .selectable(selected=selected,enabled=enabled,role=Role.RadioButton,onClick=onClick)
+        .semantics(mergeDescendants=true){contentDescription="LUT：$title"}
+        .padding(horizontal=12.dp,vertical=12.dp).heightIn(min=48.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Icon(Icons.Rounded.FilterVintage,null,Modifier.size(24.dp),tint=if(selected)colors.primary else colors.onSurfaceVariant)
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Text(title,style=MaterialTheme.typography.titleSmall,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Medium)
+            Text(desc,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=2,
+                overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        if(deletable) IconButton(onClick=onDelete,enabled=enabled){Icon(Icons.Rounded.Delete,"删除 LUT",tint=colors.onSurfaceVariant)}
+        else RadioButton(selected=selected,onClick=null,enabled=enabled)
     }
 }
