@@ -20,6 +20,7 @@ internal data class ExportFrameRequest(
     val namingDate: String = java.time.LocalDate.now().toString(),
     val appIdentity: String = "",
     val artifact: ExportArtifact = ExportArtifact.FINISHED,
+    val meterEv: Float = 0f,
 ) {
     init {
         require(UUID.fromString(jobId).toString() == jobId)
@@ -28,18 +29,20 @@ internal data class ExportFrameRequest(
         require(options.resolution >= 0)
         require(submittedAt >= 0 && (namingDate.isEmpty() || java.time.LocalDate.parse(namingDate).toString() == namingDate))
         require(appIdentity.isEmpty() || appIdentity.matches(Regex("[a-f0-9]{64}")))
+        require(meterEv.isFinite())
         require(artifact != ExportArtifact.DIGITAL_INTERMEDIATE ||
             options.format == "TIFF" && options.colorSpace == "sRGB" && options.customSize == null && !options.tiffDeflate)
     }
 
     fun toJson(): String = JSONObject().apply {
-        put("schema", 6); put("job_id", jobId); put("source_sha256", sourceHash)
+        put("schema", 7); put("job_id", jobId); put("source_sha256", sourceHash)
         put("artifact", artifact.name)
         put("submitted_at", submittedAt); put("naming_date", namingDate)
         put("app_identity", appIdentity)
         put("source_name", sourceName); put("raw", raw); put("edit", JSONObject(edit.json))
         put("decoder", decoderIdentity); put("renderer", rendererIdentity)
         put("random_version", 1); put("film_seed", realisation.film); put("print_seed", realisation.print)
+        put("meter_ev", meterEv.toDouble())
         put("options", JSONObject().apply {
             put("format", options.format); put("resolution", options.resolution)
             put("color_space", options.colorSpace); put("jpeg_quality", options.jpegQuality)
@@ -56,7 +59,7 @@ internal data class ExportFrameRequest(
             val json = JSONObject(value)
             val schema = json.getInt("schema")
             require(json.get("schema") is Number && json.getDouble("schema") == schema.toDouble())
-            require(schema in 1..6) { "Unsupported export request" }
+            require(schema in 1..7)
             require(schema == 1 || json.getInt("random_version") == 1) { "Unsupported random realisation" }
             val options = json.getJSONObject("options")
             for (key in listOf("custom_size", "naming"))
@@ -77,7 +80,8 @@ internal data class ExportFrameRequest(
                 else ExportRealisation.fresh(edit.toParams()),
                 if(schema>=5)json.getLong("submitted_at").also { require(json.get("submitted_at") is Number && json.getDouble("submitted_at")==it.toDouble()) }else 0L,
                 if(schema>=5)json.getString("naming_date")else "",if(schema>=5)json.getString("app_identity")else "",
-                if(schema>=6)ExportArtifact.valueOf(json.getString("artifact"))else ExportArtifact.FINISHED)
+                if(schema>=6)ExportArtifact.valueOf(json.getString("artifact"))else ExportArtifact.FINISHED,
+                json.optDouble("meter_ev", 0.0).toFloat())
         }
     }
 }

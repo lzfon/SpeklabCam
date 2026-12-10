@@ -43,6 +43,7 @@ import com.spektralab.android.data.local.RecipeStore
 import com.spektralab.android.data.auto.AutoModeStore
 import com.spektralab.android.data.metadata.DateImprintMetadata
 import com.spektralab.android.feature.export.ExportTasksController
+import com.spektralab.android.engine.AutoMetering
 import com.spektralab.android.engine.CameraWhiteBalance
 import com.spektralab.android.engine.ColorPipeline
 import com.spektralab.android.engine.EngineTaskQueue
@@ -555,11 +556,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         else -> "均衡测光"
     }
 
-    fun meteringEvFor(method: String): Float = when (method) {
-        "protect_highlights" -> meteringEvs[1]
-        "protect_shadows" -> meteringEvs[2]
-        else -> meteringEvs[0]
-    }
+    fun meteringEvFor(method: String): Float = AutoMetering.evFor(method, meteringEvs)
 
     private var previewLinear: FloatArray? = null
     private var previewW = 0
@@ -2157,49 +2154,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      *   protect_shadows    —— 在上者基础上，p1 必须抬到 0.006 以上，牺牲高光保暗部有细节。
      * 三档都限幅 ±3EV，全黑/非法帧回 0。
      */
-    private fun measureMeteringEvs(linear: FloatArray, w: Int, h: Int): FloatArray {
-        val none = floatArrayOf(0f, 0f, 0f)
-        if (w <= 0 || h <= 0 || linear.size < w * h * 3) return none
-        val midgray = 0.184
-        val floor = midgray / 4096.0
-        val nEdge = maxOf(w, h)
-        val step = if (nEdge > 256) Math.ceil(nEdge / 256.0).toInt() else 1
-        val ys = ArrayList<Double>()
-        var y = 0
-        while (y < h) {
-            var x = 0
-            while (x < w) {
-                val i = (y * w + x) * 3
-                val l = 0.2126 * linear[i] + 0.7152 * linear[i + 1] + 0.0722 * linear[i + 2]
-                ys.add(maxOf(l.toDouble(), floor))
-                x += step
-            }
-            y += step
-        }
-        if (ys.isEmpty()) return none
-        ys.sort()
-        val n = ys.size
-        val p1 = ys[10 * (n - 1) / 1000]
-        val p99 = ys[990 * (n - 1) / 1000]
-        var lnSum = 0.0
-        var count = 0
-        for (v in ys) if (v >= p1 && v <= p99) { lnSum += Math.log(v); count++ }
-        if (count == 0) return none
-        val geoMean = Math.exp(lnSum / count)
-        fun evFor(target: Double, anchor: Double): Double {
-            if (anchor <= 0.0) return 0.0
-            val value = Math.log(target / anchor) / Math.log(2.0)
-            return if (value.isFinite()) value.coerceIn(-3.0, 3.0) else 0.0
-        }
-        val balanced = evFor(midgray, geoMean)
-        val highlightLimit = evFor(0.90, p99)
-        val shadowLift = evFor(0.006, p1)
-        return floatArrayOf(
-            balanced.toFloat(),
-            minOf(balanced, highlightLimit).toFloat(),
-            maxOf(balanced, shadowLift).toFloat(),
-        )
-    }
+    private fun measureMeteringEvs(linear: FloatArray, w: Int, h: Int): FloatArray =
+        AutoMetering.measureEvs(linear, w, h)
 
     private fun renderFrame(targetEngine: EngineClient, frame: PendingFrame) {
         if (frame.photo != photoGeneration || frame.revision != renderGeneration) return

@@ -1346,3 +1346,15 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **改动文件**：`feature/editor/ui/EditToolsSheet.kt`；`app/build.gradle.kts`：versionCode 1066→**1067**，versionName 1.4.48→**1.4.49**。
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,044 B，SHA-256 `7BB2A087C98DB1C28A56A91B83FFF08E1012CE36B970D43EC1DB2E8D95AC19A0`；设备核对 `com.spektralabcam.android` / `1067` / `1.4.49`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.49-arm64-release-signed.apk`。
 - **待真机复测**：不进复制面板直接批量导出，确认各片只出自己的 LUT / 测光；若目标片仍丢 LUT 或 JPG 过曝，则问题在侧车落盘时机或成片 Grade 曝光重建（`EditorGrade.from` 未带 `exposureEv / meterEv`），另行定位。
+
+## 1.4.50 / 1068（2026-12-11）批量导出按片重测光，成片 Grade 补回手动补偿与测光 EV
+
+- **背景**：两组受控 A/B 复测（JPG+RAW、两 RAW）证实：批量导出时**当前片用内存实时参数，其余每张读自己侧车快照**，不存在跨片复制；LUT 等持久字段随侧车正确保留。唯独旁路 RAW 的自动测光校正只缓存在开图会话内存（`meteringEvs`），不落侧车，批量目标片既不重走开图、导出链路也不再测光，于是目标片丢掉测光增益；同时成片 `EditorGrade.from` 曝光只取 `gradeExposure`，手动补偿 `exposureEv` 与测光 `meterEv` 在成片里同样被丢。
+- **改动**：
+  1. 测光算法从 ViewModel 抽到共享对象 `engine/AutoMetering.kt`（三档 EV：均衡 / 保护高光 / 保护阴影，±3EV 限幅，口径与预览一致），预览与导出共用。
+  2. 导出协调器 `ExportCoordinator.run` 在冻结请求前，对满足「RAW + `autoMetering` + `filmOff`」的片子半分辨率解码线性源**按片重测**一次测光 EV；解码 / 测光失败回 0 不阻断导出，取消异常原样上抛。
+  3. `ExportFrameRequest` 新增 `meterEv` 字段（schema 6→7，旧任务反序列化回 0），随请求冻结到成片；本地兼容路径与隔离 host 编码路径都读这个值。
+  4. `EditorGrade.from` 曝光指数改为 `gradeExposure + exposureEv + meterEv`，与预览 `grade()` 同口径；手动曝光补偿在成片里不再丢失。
+- **改动文件**：`engine/AutoMetering.kt`（新增）、`feature/editor/EditorViewModel.kt`、`core/model/ExportFrameRequest.kt`、`data/export/ExportCoordinator.kt`、`engine/EditorGrade.kt`、`data/export/FinishedPhoto.kt`；`app/build.gradle.kts`：versionCode 1067→**1068**，versionName 1.4.49→**1.4.50**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,051 B，SHA-256 `1DEDED1BD9DCA768DBB48DAF96C9EB184C1E9A8231796BD9EE0BF3FF185D4427`；设备核对 `com.spektralabcam.android` / `1068` / `1.4.50`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.50-arm64-release-signed.apk`。
+- **待真机复测**：两 RAW（一张挂 LUT + 测光、一张都关）分别在两个窗口批量导出，目标片应带上自己的测光校正；单张导出手动曝光补偿应生效。JPG 目标片过曝属另一处独立问题（侧车胶片残留未中性化 / host 会话残留两候选），本版未动，继续挂账取证。
