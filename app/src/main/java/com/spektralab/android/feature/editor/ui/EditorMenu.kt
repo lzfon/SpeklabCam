@@ -23,6 +23,7 @@ import com.spektralab.android.feature.editor.ui.panels.FilmSimulationContent
 import com.spektralab.android.feature.editor.ui.panels.LatitudeContent
 import com.spektralab.android.feature.editor.ui.panels.LensFilterContent
 import com.spektralab.android.feature.editor.ui.panels.MeteringContent
+import com.spektralab.android.feature.editor.ui.panels.MeteringGradeContent
 import com.spektralab.android.feature.editor.ui.panels.OverscanContent
 import com.spektralab.android.feature.editor.ui.panels.PerspectiveCropContent
 import com.spektralab.android.feature.editor.ui.panels.PreCurveContent
@@ -96,8 +97,10 @@ internal object EditorMenu {
             available = { !(UiPrefs.isLutMode && it.params.filmOff) }, content = { EmulsionContent(it) }),
     )
 
-    /** 一级「调色」：影调（含曲线）、色彩、暗角、透视裁剪。 */
+    /** 一级「调色」：测光（旁路 RAW 自动测光校正）、影调（含曲线）、色彩、暗角、透视裁剪。 */
     private val grade = listOf(
+        MenuSection(EditorTab.Grade, "metering", "测光", "自动测光校正", R.drawable.ic_spk_menu_meter,
+            available = { it.currentIsRaw }, content = { MeteringGradeContent(it) }),
         MenuSection(EditorTab.Grade, "tone", "影调", "影调", R.drawable.ic_spk_menu_tone,
             content = { ToneContent(it) }),
         MenuSection(EditorTab.Grade, "color", "色彩", "色彩", R.drawable.ic_spk_menu_color,

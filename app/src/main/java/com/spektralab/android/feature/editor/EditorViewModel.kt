@@ -534,6 +534,32 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         private set
     private var latitudeDelta: JSONObject? = null
 
+    // 旁路 RAW 的 App 层自动测光（LUT 模式 / 数字旁路）。开图时按场景亮度算三档曝光 EV 并缓存，
+    // 预览与导出共用同一增益；balanced = 截尾几何平均对齐中灰，protect_highlights 再往下封顶，
+    // protect_shadows 再往上抬底，三档都限幅 ±3EV。
+    private var meteringEvs = floatArrayOf(0f, 0f, 0f)
+
+    /** 面板读数行；非 ProPhoto 源（位图 / JPEG）不测光，返回 null。 */
+    val meteringGradeReadout: String?
+        get() {
+            if (previewInputColorSpace != "ProPhoto RGB") return null
+            if (!params.autoMetering) return "自动测光校正已关闭"
+            val ev = meteringEvFor(params.autoExposureMethod)
+            return "自动测光 · ${meteringModeLabel(params.autoExposureMethod)} %+.2f EV".format(ev)
+        }
+
+    private fun meteringModeLabel(method: String): String = when (method) {
+        "protect_highlights" -> "保护高光"
+        "protect_shadows" -> "保护阴影"
+        else -> "均衡测光"
+    }
+
+    fun meteringEvFor(method: String): Float = when (method) {
+        "protect_highlights" -> meteringEvs[1]
+        "protect_shadows" -> meteringEvs[2]
+        else -> meteringEvs[0]
+    }
+
     private var previewLinear: FloatArray? = null
     private var previewW = 0
     private var previewH = 0
@@ -1128,11 +1154,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // Layer 2 调色参数（应用侧）：白平衡 + 曝光 + 对比度/亮度 + 高光/阴影 + 黑点/白点 + 饱和度 + 色彩平衡。
     private fun grade(p: EditorParams = params): Grade {
         fun zone(temp: Float, tint: Float) = floatArrayOf(0.18f * temp, -0.12f * tint, -0.18f * temp)
+        // 旁路 RAW 的自动测光增益：只在「开关开 + 数字旁路 + ProPhoto 线性源」三条同时成立时计入，
+        // 胶片链路由引擎自己测光，这里必须回 0，否则两套测光叠加、片子会整片过曝。
+        val meterEv = if (p.autoMetering && p.filmOff && previewInputColorSpace == "ProPhoto RGB")
+            meteringEvFor(p.autoExposureMethod) else 0f
         return Grade(
             1f + p.temperature * 0.18f,                      // Windows layer2Uniforms
             1f - p.tint * 0.12f,
             1f - p.temperature * 0.18f,
-            Math.pow(2.0, (p.gradeExposure + p.exposureEv).toDouble()).toFloat(),  // exposureGain（调色曝光 + 手动曝光补偿叠加）
+            Math.pow(2.0, (p.gradeExposure + p.exposureEv + meterEv).toDouble()).toFloat(),  // 调色曝光 + 手动补偿 + 自动测光
             p.contrast / 100f,
             p.brightness / 100f,
             1f + p.saturation / 100f,
@@ -2098,6 +2128,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openFrame(linear: FloatArray, w: Int, h: Int, inputColorSpace: String = "sRGB") {
+        // 旁路 RAW：开图时对线性源测一次，缓存三档 EV 供预览/导出 grade 叠加；位图不测光。
+        meteringEvs = if (inputColorSpace == "ProPhoto RGB") measureMeteringEvs(linear, w, h)
+        else floatArrayOf(0f, 0f, 0f)
         previewLinear = linear
         previewW = w
         previewH = h
@@ -2112,6 +2145,59 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         renderFrame(currentEngine, frame)
+    }
+
+    /**
+     * 旁路 RAW 的 App 层自动测光：对解码线性源稀疏采样到长边 ~256px，按亮度 Y 求曝光 EV。
+     * 底子对齐引擎 pipeline.cpp 的 measure_meter_evs（floor / p1–p99 截尾 / 对数平均对中灰 0.184），
+     * 再按测光方法给出三档：
+     *   balanced           —— 截尾几何平均直接锚到中灰，取景里最常见的那一档；
+     *   protect_highlights —— 在上者基础上，p99 必须落到 0.90 以下，牺牲暗部保高光不过白；
+     *   protect_shadows    —— 在上者基础上，p1 必须抬到 0.006 以上，牺牲高光保暗部有细节。
+     * 三档都限幅 ±3EV，全黑/非法帧回 0。
+     */
+    private fun measureMeteringEvs(linear: FloatArray, w: Int, h: Int): FloatArray {
+        val none = floatArrayOf(0f, 0f, 0f)
+        if (w <= 0 || h <= 0 || linear.size < w * h * 3) return none
+        val midgray = 0.184
+        val floor = midgray / 4096.0
+        val nEdge = maxOf(w, h)
+        val step = if (nEdge > 256) Math.ceil(nEdge / 256.0).toInt() else 1
+        val ys = ArrayList<Double>()
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val i = (y * w + x) * 3
+                val l = 0.2126 * linear[i] + 0.7152 * linear[i + 1] + 0.0722 * linear[i + 2]
+                ys.add(maxOf(l.toDouble(), floor))
+                x += step
+            }
+            y += step
+        }
+        if (ys.isEmpty()) return none
+        ys.sort()
+        val n = ys.size
+        val p1 = ys[10 * (n - 1) / 1000]
+        val p99 = ys[990 * (n - 1) / 1000]
+        var lnSum = 0.0
+        var count = 0
+        for (v in ys) if (v >= p1 && v <= p99) { lnSum += Math.log(v); count++ }
+        if (count == 0) return none
+        val geoMean = Math.exp(lnSum / count)
+        fun evFor(target: Double, anchor: Double): Double {
+            if (anchor <= 0.0) return 0.0
+            val value = Math.log(target / anchor) / Math.log(2.0)
+            return if (value.isFinite()) value.coerceIn(-3.0, 3.0) else 0.0
+        }
+        val balanced = evFor(midgray, geoMean)
+        val highlightLimit = evFor(0.90, p99)
+        val shadowLift = evFor(0.006, p1)
+        return floatArrayOf(
+            balanced.toFloat(),
+            minOf(balanced, highlightLimit).toFloat(),
+            maxOf(balanced, shadowLift).toFloat(),
+        )
     }
 
     private fun renderFrame(targetEngine: EngineClient, frame: PendingFrame) {

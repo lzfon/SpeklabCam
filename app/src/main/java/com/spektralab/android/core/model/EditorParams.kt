@@ -47,6 +47,10 @@ class EditorParams {
     // exposureEv 是叠加其上的手动补偿。合法值：balanced/center/protect_highlights/protect_shadows。
     var autoExposureMethod by mutableStateOf("balanced")
     var autoExposure by mutableStateOf(true)
+    // 旁路 RAW 的 App 层自动测光校正（LUT 模式 / 数字旁路）。开图时按场景亮度算一次曝光 EV，
+    // 叠进 grade 的曝光增益；测光方法复用上面 autoExposureMethod 的 balanced / protect_highlights /
+    // protect_shadows 三档。与引擎那条 autoExposure 是两条独立链路，互不覆盖。
+    var autoMetering by mutableStateOf(true)
     // 胶片画幅（SHOOT）：帧长边毫米数，引擎用它缩放颗粒/光晕的微米量。默认 135 的 36mm。
     var filmFormatMm by mutableFloatStateOf(36f)
     // 相机白平衡（解码侧，仅 RAW，不进引擎 delta）。Kelvin 色温 + 色调（Adobe DNG 定义）。
@@ -233,6 +237,7 @@ class EditorParams {
         .put("exposure_compensation_ev", exposureEv.toDouble())
         .put("auto_exposure_method", autoExposureMethod)
         .put("auto_exposure", autoExposure)
+        .put("auto_metering", autoMetering)
         .put("film_format_mm", filmFormatMm.toDouble())
         .put("camera_wb_kelvin", cameraWbKelvin.toDouble())
         .put("camera_wb_tint", cameraWbTint.toDouble())
@@ -374,7 +379,7 @@ class EditorParams {
         smartDevelopStyle=p.smartDevelopStyle;smartDevelopSummary=p.smartDevelopSummary;smartDevelopVersion=p.smartDevelopVersion
         smartDevelopRecipe = p.smartDevelopRecipe
         lutId = p.lutId; lutAmount = p.lutAmount
-        autoExposureMethod = p.autoExposureMethod; autoExposure = p.autoExposure; filmFormatMm = p.filmFormatMm
+        autoExposureMethod = p.autoExposureMethod; autoExposure = p.autoExposure; filmFormatMm = p.filmFormatMm; autoMetering = p.autoMetering
         cameraWbKelvin = p.cameraWbKelvin; cameraWbTint = p.cameraWbTint; cameraWbCustom = p.cameraWbCustom
         cameraWbTemperatureAsShot = p.cameraWbTemperatureAsShot; cameraWbTintAsShot = p.cameraWbTintAsShot
         sceneLatitudeActive = p.sceneLatitudeActive; sceneLatitudeNorm = p.sceneLatitudeNorm
@@ -497,6 +502,7 @@ class EditorParams {
             p.exposureEv = json.optDouble("exposure_compensation_ev", 0.0).toFloat()
             p.autoExposureMethod = json.optString("auto_exposure_method", "balanced").let { if (it == "center") "balanced" else it }
             p.autoExposure = json.optBoolean("auto_exposure", true)
+            p.autoMetering = json.optBoolean("auto_metering", true)
             p.filmFormatMm = json.optDouble("film_format_mm", 36.0).toFloat()
             p.filmOff = json.optBoolean("film_off",false)
             p.perspectiveVertical = json.optDouble("perspective_vertical",0.0).toFloat()
