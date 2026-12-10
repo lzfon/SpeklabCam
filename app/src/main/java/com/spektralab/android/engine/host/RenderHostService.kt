@@ -75,6 +75,8 @@ class RenderHostService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 宿主是独立 :render 进程，TheiaRoot 的 Compose 初始化不会跑到这里；LUT 表解析必须在本进程再挂一次。
+        LutResolver.attach(applicationContext)
         if (cpuLock == null) cpuLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Theia:Export").apply { setReferenceCounted(false) }
         cpuLock?.acquire(60 * 60 * 1000L)

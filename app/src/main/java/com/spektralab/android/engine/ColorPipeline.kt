@@ -249,7 +249,7 @@ class Grade(
         saturation == 1f && cbShadow.all { it == 0f } && cbMid.all { it == 0f } && cbHigh.all { it == 0f }
 
     /** Neutral Layer 2 can pass the existing 16-bit samples through exactly. */
-    internal val isIdentity: Boolean get() = identity && vignetteGains == null && curves.isIdentity && colors.isNeutral && mixer.isNeutral && wheels.isNeutral
+    internal val isIdentity: Boolean get() = identity && vignetteGains == null && curves.isIdentity && colors.isNeutral && mixer.isNeutral && wheels.isNeutral && (lut == null || lutAmount <= 0f)
     internal val usesNativeGrade: Boolean get() = !curves.isIdentity || !colors.isNeutral || !mixer.isNeutral || !wheels.isNeutral
     private val colorUniforms by lazy { colors.uniforms() + mixer.uniforms() + wheels.uniforms() }
     private val curveTable by lazy { curves.table() }

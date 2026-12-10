@@ -1294,3 +1294,15 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,650,263 B，SHA-256 `16729838D9C7F78E16841E27E11ABF67982728B204F23E6B393F918718C222C2`；`aapt` 核对 `com.spektralabcam.android` / `1063` / `1.4.45` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\speklabcam-1.4.45-lut-merged.apk`。
 - **待真机复测**：① 智能配方模式走一遍原流程，确认 1.4.44 的点对焦定位与冲印通知进度未回退；② 设置里切到 LUT 模式，导入 `.cube` 看预览无亮点、显示条带与导出都套得上 LUT；③ LUT 模式下「调色 → 测光」只有开关+方法下拉、开胶片模拟时测光药丸消失；④ 工具箱只剩「裁剪/重置/复制调色」，复制调色页无名称/描述/存为配方三块，勾选项只有六组。
 - 遗留：lut 分支 `feat/lut-coreswap` 保留做对照，未删；main 与 archive 仍未合并；4 个 presets json 仍未跟踪。
+
+## 1.4.46 / 1064（2026-12-10）修复导出成片未带 LUT 效果
+
+- **根因**：LUT 在 `Grade` 末尾统一收尾叠加（`gradeAt` 末端 `applyLut`、`nativeRows`/`nativeArgbRows` 末端 `applyLutToSamples/Pixels`），预览路径不走身份闸门所以能看到 LUT；但导出链路判断「是否需要过调色」时，`ColorPipeline.Grade.isIdentity` 只核对白平衡/曝光/对比度/亮度/高光/阴影/黑白点/饱和度/色彩平衡/曲线/色彩调节/混色器/色轮/暗角，**没有计入已挂载的 `lut` 与 `lutAmount`**。LUT 模式下胶片/相纸被中性化、各级滑块归零，于是 `isIdentity=true`，四条导出行写入器走直通快路、完全绕过挂 LUT 的收尾方法：`Rgba16Strips.kt`（JPEG/PNG 流式条带，`Rgba16Bitmap.convert` 复用）、`FinishedRgba16Source.kt`（全画幅裁剪）、`OutputConvertedSource.kt`（色彩空间转换层）、`TiffWriter.kt`（`grade?.takeUnless { it.isIdentity }` 把 grade 置空）。结果是预览有 LUT、导出成片没有。
+- **改动**：
+  - `ColorPipeline.kt`：`isIdentity` 在既有全中性条件之外追加 `&& (lut == null || lutAmount <= 0f)`。无 LUT 时谓词仍为 identity，行为不变；挂了非零 LUT 时四条导出行都走带 LUT 收尾的 `gradeAt/nativeRows/nativeArgbRows`。`grade()` 私有身份早退分支不带 LUT，但被外层 `gradeAt` 包了 `applyLut`，无需改。
+  - `engine/host/RenderHostService.kt`：`onStartCommand` 开头补 `LutResolver.attach(applicationContext)`。宿主是独立 `:render` 进程，`TheiaRoot` 的 Compose 初始化跑不进去，`LutResolver.app` 为 null；当前三条 VM 导出（单张/批量/自动）`publish` 均为 null、在主进程 IO 编码未暴露，但宿主 ENCODE 阶段（`publish != null` 分支）会解析不到表，先补上这层加固。
+- **序列化核对**：`EditSnapshot` 直接封 `EditorParams.toJson()`，`lut_id`/`lut_amount` 在参数序列化与反序列化里都有，快照不丢 LUT 选择；`EditorGrade.from` 与预览 `grade()` 都经 `LutResolver.resolve(p.lutId)` 取表；自定义 `.cube` 落 `filesDir/luts/<id>.cube`、索引 `luts.json`，同 UID 跨进程可读。
+- **改动文件**：`engine/ColorPipeline.kt`、`engine/host/RenderHostService.kt`；`app/build.gradle.kts`：versionCode 1063→**1064**，versionName 1.4.45→**1.4.46**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,650,236 B，SHA-256 `50755E6D96C35E20082A7BCFDD4AECEE724B2D5F98C0546ACB0CD6729E3C3E91`；`aapt` 核对 `com.spektralabcam.android` / `1064` / `1.4.46` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.46-arm64-release-signed.apk`。
+- **待真机复测**：LUT 模式挂一张 `.cube`，导出一张成片，与预览/原片三方对照，成片应带 LUT 调色；JPEG/PNG/TIFF 三种格式与单张/批量/自动三条路径都在谓词修正覆盖范围内。
+- 遗留：尼康点对焦坐标错位未闭环；冲印通知进度改造待目视验收；main 与 archive 未合并；4 个 presets json 仍未跟踪；进程回收恢复待后台长跑。
