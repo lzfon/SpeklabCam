@@ -1320,3 +1320,17 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,651,059 B，SHA-256 `6D66B1B9BF52E87D49EDB1FB65D5AFD492E0B663E55D4D13A1C0DDC72F28488A`；`aapt` 核对 `com.spektralabcam.android` / `1065` / `1.4.47` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.47-arm64-release-signed.apk`。
 - **待真机复测**：① LUT 模式复制调色菜单首项为「LUT 滤镜」（在光线之上），勾上后目标照片带上同一 LUT 与强度；② 末项显示「日期样式」，不带片边选项；③ 两种模式进菜单时除「构图与旋转」外均为勾选；④ 胶片模式配方菜单不出现 LUT 滤镜/日期样式两组。
 - 遗留：1.4.46 导出 LUT 成片效果待三方对照；尼康点对焦坐标错位未闭环；通知进度待目视验收；4 个 presets json 仍未跟踪。
+
+## 1.4.48 / 1066（2026-12-10）拉直旋转改走会话绑定单应矩阵，按 Lightroom 口径填满裁剪
+
+- **需求**：旋转/拉直后按原图比例自动裁掉空角（口径 A：填满、接受边缘少量被裁）；滑杆拖动实时重算；结果写回编辑参数并随 sidecar 持久化。
+- **根因**：原生 `node_geometry` 把斜旋转落进与裁剪框同尺寸的固定画布，仿射映射外的源区域按零填充（Vulkan zero-fill），旋转后四角留空边；引擎 `.so` 不可重编，固定画布内没有填满缩放档位。
+- **改动**：复用既有透视校正的会话绑定通道（`NativeSceneSession` 打开时把 3×3 逆单应矩阵随源像素一起交给 `spk_open`，预览与导出同一条链路）：
+  - `core/geometry/Perspective.kt`：`make` 增加 `rotationDeg` 参数，正向链扩为 `K·Rθ·Rx·Ry·K⁻¹`；填满沿用既有四角入源二分搜索 `fill`，保证输出四角都能在源图内取到样、不再出空角。`preview` 同步把旋转传给裁剪工作区位图，所见即所得。
+  - `engine/NativeSceneSession.kt`：`Binding` 增 `rotation` 字段，`required` 计入非零旋转；解析 `android_rotation`（限 -45..45）；`engineJson` 剥离 `android_*` 与 `geometry_rotation_deg`，避免绑定矩阵与引擎几何节点各转一次。`open` 把透视+拉直合并后的逆矩阵传给原生打开。
+  - `core/model/EditorParams.kt`：`baseJson` 在非零旋转时附 `android_rotation`；`geometry_rotation_deg` 仍写引擎 JSON，仅绑定会话路径剥离。
+  - `feature/editor/EditorViewModel.kt`：进裁剪工作区时把 `rotationDeg` 一并交 `Perspective.preview`。
+- **改动文件**：`core/geometry/Perspective.kt`、`engine/NativeSceneSession.kt`、`core/model/EditorParams.kt`、`feature/editor/EditorViewModel.kt`；`app/build.gradle.kts`：versionCode 1065→**1066**，versionName 1.4.47→**1.4.48**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,050 B，SHA-256 `F43F91FD231523ECDD302DB66F8DB1EBBDB198D2A9B16C173727FA7122FF4E73`；`aapt` 核对 `com.spektralabcam.android` / `1066` / `1.4.48` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.48-arm64-release-signed.apk`。
+- **待真机复测**：① 打开一张有水平/竖直线条的照片，拖「旋转/拉直」滑杆，画面随拖动实时填满、四角无黑边，回 0° 复原；② 拉直后导出成片与预览一致、无空角；③ 既有透视校正、90° 转向、翻转与自由裁剪不回退；④ 旋转方向与期望一致（若镜像反向再翻 sin 符号）。
+- 遗留：填满后的中心裁剪是否需要显式回写 `cropX/Y/W/H`（当前旋转角经 `rotationDeg` 持久化，框仍是用户提交的构图）待目视后定；尼康点对焦坐标错位未闭环；1.4.46 导出 LUT 三方对照挂账；4 个 presets json 仍未跟踪。

@@ -733,6 +733,8 @@ class EditorParams {
                     put("android_perspective_vertical",perspectiveVertical.toDouble())
                     put("android_perspective_horizontal",perspectiveHorizontal.toDouble())
                 }
+                // 拉直旋转走会话绑定的单应矩阵（带填满缩放），引擎几何节点不再重复转一次。
+                if (rotationDeg != 0f) put("android_rotation", rotationDeg.toDouble())
                 if (StockCatalog.isMonochrome(filmId) && StockCatalog.isMonochrome(paperId)) {
                     put("c_filter_neutral", 0.0); put("m_filter_neutral", 0.0); put("y_filter_neutral", 68.0)
                 }

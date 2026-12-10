@@ -5,13 +5,15 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Desktop K·Rx·Ry·K^-1 homography, centre fixed; fill guarantees all four output corners exist. */
+/** Desktop K·Rθ·Rx·Ry·K^-1 homography, centre fixed; fill guarantees all four output corners exist. */
 internal object Perspective {
     /** Canvas uses edge coordinates just like the source homography. Display-only crop workspace. */
-    fun preview(source: android.graphics.Bitmap, vertical: Float, horizontal: Float): android.graphics.Bitmap {
-        if (vertical == 0f && horizontal == 0f) return source
+    fun preview(source: android.graphics.Bitmap, vertical: Float, horizontal: Float,
+                rotationDeg: Float = 0f): android.graphics.Bitmap {
+        if (vertical == 0f && horizontal == 0f && rotationDeg == 0f) return source
         val inverse = android.graphics.Matrix().apply {
-            setValues(make(source.width, source.height, vertical, horizontal).inverse.map(Double:: toFloat).toFloatArray())
+            setValues(make(source.width, source.height, vertical, horizontal, rotationDeg)
+                .inverse.map(Double:: toFloat).toFloatArray())
         }
         val forward = android.graphics.Matrix()
         check(inverse.invert(forward))
@@ -23,17 +25,21 @@ internal object Perspective {
     data class Map(val inverse: DoubleArray, val fill: Double) {
         fun source(x: Double, y: Double): Pair<Double, Double> = project(inverse, x, y)
     }
-    fun make(width: Int, height: Int, vertical: Float, horizontal: Float): Map {
+    fun make(width: Int, height: Int, vertical: Float, horizontal: Float,
+             rotationDeg: Float = 0f): Map {
         require(width > 0 && height > 0 && vertical.isFinite() && horizontal.isFinite() &&
-            vertical in -30f..30f && horizontal in -30f..30f)
-        if (vertical == 0f && horizontal == 0f) return Map(identity(), 1.0)
+            rotationDeg.isFinite() &&
+            vertical in -30f..30f && horizontal in -30f..30f && rotationDeg in -45f..45f)
+        if (vertical == 0f && horizontal == 0f && rotationDeg == 0f) return Map(identity(), 1.0)
         val w = width.toDouble(); val h = height.toDouble(); val f = maxOf(w, h); val cx = w/2; val cy = h/2
         val a = Math.toRadians(vertical.toDouble()); val b = Math.toRadians(horizontal.toDouble())
+        val t = Math.toRadians(rotationDeg.toDouble())
         val k = doubleArrayOf(f, 0.0, cx, 0.0, f, cy, 0.0, 0.0, 1.0)
         val ki = doubleArrayOf(1/f, 0.0, -cx/f, 0.0, 1/f, -cy/f, 0.0, 0.0, 1.0)
         val rx = doubleArrayOf(1.0, 0.0, 0.0, 0.0, cos(a), -sin(a), 0.0, sin(a), cos(a))
         val ry = doubleArrayOf(cos(b), 0.0, sin(b), 0.0, 1.0, 0.0, -sin(b), 0.0, cos(b))
-        val turned = multiply(multiply(multiply(k, rx), ry), ki)
+        val rt = doubleArrayOf(cos(t), -sin(t), 0.0, sin(t), cos(t), 0.0, 0.0, 0.0, 1.0)
+        val turned = multiply(multiply(multiply(multiply(k, rt), rx), ry), ki)
         val centre = project(turned, cx, cy)
         val back = doubleArrayOf(1.0, 0.0, cx-centre.first, 0.0, 1.0, cy-centre.second, 0.0, 0.0, 1.0)
         val inverse = invert(multiply(back, turned))

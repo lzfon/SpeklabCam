@@ -7,23 +7,27 @@ import org.json.JSONObject
 
 /** Host-owned source geometry and explicit digital bypass; ordinary film requests keep the old JNI path. */
 internal object NativeSceneSession {
-    data class Binding(val filmOff: Boolean, val vertical: Float, val horizontal: Float) {
-        val required: Boolean get() = filmOff || vertical != 0f || horizontal != 0f
+    data class Binding(val filmOff: Boolean, val vertical: Float, val horizontal: Float,
+                       val rotation: Float = 0f) {
+        val required: Boolean get() = filmOff || vertical != 0f || horizontal != 0f || rotation != 0f
     }
 
-    private val keys = setOf("android_film_off", "android_perspective_vertical", "android_perspective_horizontal")
+    private val keys = setOf("android_film_off", "android_perspective_vertical", "android_perspective_horizontal",
+        "android_rotation", "geometry_rotation_deg")
 
     fun binding(json: String?): Binding {
         val values = json?.let(::JSONObject) ?: JSONObject()
         require(!values.has("android_film_off") || values.get("android_film_off") is Boolean)
-        fun angle(key: String): Float {
+        fun angle(key: String, range: ClosedFloatingPointRange<Float>): Float {
             if (!values.has(key)) return 0f
             val raw = values.get(key)
-            require(raw is Number && raw.toDouble().isFinite() && raw.toDouble() in -30.0..30.0)
+            require(raw is Number && raw.toDouble().isFinite() && raw.toFloat() in range)
             return raw.toFloat()
         }
         return Binding(values.optBoolean("android_film_off", false),
-            angle("android_perspective_vertical"), angle("android_perspective_horizontal"))
+            angle("android_perspective_vertical", -30f..30f),
+            angle("android_perspective_horizontal", -30f..30f),
+            angle("android_rotation", -45f..45f))
     }
 
     fun engineJson(json: String?): String? = json?.let { text ->
@@ -32,7 +36,7 @@ internal object NativeSceneSession {
 
     fun open(engine: Long, data: FloatArray?, width: Int, height: Int, raw: Long, bitmap: Bitmap?,
              json: String, binding: Binding, cancellation: AtomicBoolean): Long {
-        val inverse = Perspective.make(width, height, binding.vertical, binding.horizontal).inverse
+        val inverse = Perspective.make(width, height, binding.vertical, binding.horizontal, binding.rotation).inverse
         return nativeOpen(engine, data, width, height, raw, bitmap, inverse,
             checkNotNull(engineJson(json)), binding.filmOff, cancellation)
     }

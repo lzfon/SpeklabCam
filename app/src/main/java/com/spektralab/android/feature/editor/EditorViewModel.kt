@@ -1115,7 +1115,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (busy || isExporting || isBatchExporting || isCropping || sourceBitmap == null) return
         // 裁剪底图先按当前透视校正一遍，所见即所得。
         cropWorkspaceBitmap = com.spektralab.android.core.geometry.Perspective.preview(checkNotNull(sourceBitmap),
-            params.perspectiveVertical, params.perspectiveHorizontal)
+            params.perspectiveVertical, params.perspectiveHorizontal, params.rotationDeg)
         cropEditStart = floatArrayOf(params.cropX, params.cropY, params.cropW, params.cropH)
         isCropping = true
     }
