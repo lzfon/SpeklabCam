@@ -64,8 +64,6 @@ internal fun MeteringGradeContent(vm: EditorViewModel) {
         vm.params.autoExposureMethod = it; vm.scheduleGrade()
     }
     vm.meteringGradeReadout?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    Text("三档用开图那一刻的同一次测量，切换即时生效；胶片段由引擎自己测光，这里只管数字旁路 / LUT 模式。",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** 二级「影调」：曲线入口排在最前（曝光之前），再是影调滑轨。 */

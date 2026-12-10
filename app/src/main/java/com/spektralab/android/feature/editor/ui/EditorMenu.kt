@@ -100,7 +100,7 @@ internal object EditorMenu {
     /** 一级「调色」：测光（旁路 RAW 自动测光校正）、影调（含曲线）、色彩、暗角、透视裁剪。 */
     private val grade = listOf(
         MenuSection(EditorTab.Grade, "metering", "测光", "自动测光校正", R.drawable.ic_spk_menu_meter,
-            available = { it.currentIsRaw }, content = { MeteringGradeContent(it) }),
+            available = { it.currentIsRaw && it.params.filmOff }, content = { MeteringGradeContent(it) }),
         MenuSection(EditorTab.Grade, "tone", "影调", "影调", R.drawable.ic_spk_menu_tone,
             content = { ToneContent(it) }),
         MenuSection(EditorTab.Grade, "color", "色彩", "色彩", R.drawable.ic_spk_menu_color,
