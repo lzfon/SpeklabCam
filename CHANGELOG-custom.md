@@ -1369,3 +1369,13 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **改动文件**：data/export/ExportCoordinator.kt、data/export/FinishedPhoto.kt；pp/build.gradle.kts：versionCode 1068→**1069**，versionName 1.4.50→**1.4.51**。
 - **编译**：gradle :app:assembleRelease --offline BUILD SUCCESSFUL（未排除 generateMaterialCatalog）。产物 53,651,048 B，SHA-256 FFB35D3E9ABD2CAC054DA6C4BC4A150E235F3C2D77BC0C8B55538A70E1717246；设备核对 com.spektralabcam.android / 1069 / 1.4.51。归档 C:\dev\rel\自动冲印\speklabcam-1.4.51-arm64-release-signed.apk。
 - **待真机复测取证**：清空日志后在旁路模式各跑一遍两 RAW、JPG+RAW 批量导出，回读 SpkExport 审计行，核对目标片 meterEv 是否非 0、胶片残留字段是否已清零；若 RAW 仍暗而日志 meterEv=0，再查重测光解码是否被吞；若 JPG 仍过曝而日志残留字段已清，转向 host 会话状态残留。
+
+## 1.4.52 / 1070（2026-12-11）批量导出目标片在 LUT 模式下补胶片中性化兜底（取证定位）
+
+- **取证**：临时把 release 置为 `isDebuggable=true`（读完私有库即还原），run-as 拉取 `filesDir/export-jobs/*.json` 导出台账与 `photo-library/saved-photos.db` 侧车。台账逐片冻结了 raw/filmOff/autoMetering/method/meterEv 与完整 edit。
+- **根因**：06:56 那批目标片（飞机 RAW `IMG20261129141811.dng`、建筑 JPG `IMG20261210094344.jpg`）请求里 `film_off` 缺省（false）、挂的是上一轮胶片模式残留配方（`kodak_vision3_250d` + `kodak_2383`，颗粒/光晕/眩光/DIR/片边全开，无 LUT），`meter_ev=0`。批量导出目标片走 `EditStore.load` 直读侧车，**没有复刻 openPhoto 在 LUT 模式下的 `neutralizeFilmForLut()` 兜底**；协调器又只在已 `filmOff=true` 时才中性化、测光门控也要求 `filmOff`。于是残留胶片配方的目标片被带进 native 胶片链路（胶片库存 + 相纸 + 颗粒光晕片边），旁路测光被跳过：RAW 偏暗偏色、JPG 过曝裁切。后续 07:09 批次侧车已被开图会话中性化落盘，同片就恢复正常，佐证是侧车残留路径而非成片 Grade 链路问题。
+- **改动**：`feature/editor/EditorViewModel.kt` `batchExport()`：批量取快照时，若当前为 LUT 模式（`UiPrefs.isLutMode`），对 `EditStore.load` 读回的目标片参数就地 `neutralizeFilmForLut()`（与开图会话 2715 行同口径，几何/片边/日期/调色/曝光/LUT 选择保留）；缺记录兜底 `ensureSmartParams` 一路同样中性化后再 `EditSnapshot.capture`。胶片模式不动侧车配方。
+- **改动文件**：`feature/editor/EditorViewModel.kt`；`app/build.gradle.kts`：versionCode 1069→**1070**，versionName 1.4.51→**1.4.52**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。本包为**可调试审计包**（`isDebuggable=true`，体积 60,733,734 B，SHA-256 `D0F40726988322EDB216522BF961D02641938B23A3B0C6D79CB50E9FAEA9B110`），已装机 PLJ110（1070 / 1.4.52，flags 含 DEBUGGABLE）。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.52-arm64-release-signed.apk`。
+- **挂账**：① 最终发布前必须把 `isDebuggable` 还原为 false 并重测体积 / 哈希；② 组二竖幅建筑 RAW 测光本就关闭（`auto_metering=false`，meterEv=0），其暗剪影是否符合胶片模式口径，仍需同片胶片模式对照才能判定；③ TableExportSession（联系表）目标片侧车未走本次 LUT 中性化，待评估；④ 4 个 presets json 仍未跟踪，提交只走显式路径。
+- **待真机复测**：LUT 模式下把「胶片模式时存过配方的老片」与当前片一起批量导出，确认目标片进旁路、不再带胶片库存/颗粒/光晕/片边，RAW 目标片带上测光校正、JPG 目标片不过曝；回读 `SpkExport` 审计行核对 filmOff=true、残留字段清零。

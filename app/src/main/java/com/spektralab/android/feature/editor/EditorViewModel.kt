@@ -3466,8 +3466,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         saveCurrentSidecar()
         val activeUri = currentUri
         val activeParams = EditSnapshot.capture(params).toParams()
+        // LUT 模式下，从侧车读回的目标片可能残留上一轮胶片模式的库存/颗粒/光晕/片边等配方。
+        // 与开图会话 openPhoto 的中性化兜底保持一致：批量导出前就地中性化，避免残留胶片字段
+        // 把目标片带进 native 胶片链路（旁路测光也会因此被跳过）。几何/片边/日期/调色/曝光保留。
+        val batchLutMode = com.spektralab.android.ui.components.UiPrefs.isLutMode
         val batchEdits = batchPhotos.associateWith { uri ->
-            (if (uri == activeUri) activeParams else EditStore.load(app, uri))?.let(EditSnapshot::capture)
+            (if (uri == activeUri) activeParams else EditStore.load(app, uri))?.let { stored ->
+                if (batchLutMode) stored.neutralizeFilmForLut()
+                EditSnapshot.capture(stored)
+            }
         }
         viewModelScope.launch {
             engineTasks.onEngine("batch-export") {
@@ -3478,7 +3485,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     // Resolve missing smart edits before any output; later sidecar writes cannot change this batch.
                     val edits = batchPhotos.associateWith { uri ->
                         batchEdits[uri] ?: EditSnapshot.capture(
-                            ensureSmartParams(uri, batchSmartStyle, batchAutoDevelop) ?: EditorParams()
+                            (ensureSmartParams(uri, batchSmartStyle, batchAutoDevelop) ?: EditorParams())
+                                .also { if (batchLutMode) it.neutralizeFilmForLut() }
                         )
                     }
                     for ((i, uri) in batchPhotos.withIndex()) {
