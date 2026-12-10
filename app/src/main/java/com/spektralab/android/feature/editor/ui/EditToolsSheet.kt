@@ -72,7 +72,8 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
     }
     LaunchedEffect(page) { catalog.clearTransferMessage() }
     val selectedGroups = groups.mapNotNull { key -> EditGroup.entries.firstOrNull { it.key == key } }.toSet()
-    val visibleGroups = EditGroup.entries.filter { !isLut || it in EditGroup.LUT_COPY_GROUPS }
+    val visibleGroups = if (isLut) EditGroup.entries.filter { it in EditGroup.LUT_COPY_GROUPS }
+        else EditGroup.entries.filter { it != EditGroup.LUT && it != EditGroup.DATE }
     val enabled = vm.canTransferEdits && !catalog.pending
     val title = when (page) {
         "presets" -> R.string.edit_presets_title
@@ -324,12 +325,14 @@ private fun groupName(group: EditGroup): String = stringResource(when (group) {
     EditGroup.DECODE -> R.string.edit_group_decode
     EditGroup.FILM -> R.string.edit_group_film
     EditGroup.PRINT -> R.string.edit_group_print
+    EditGroup.LUT -> R.string.edit_group_lut
     EditGroup.LIGHT -> R.string.edit_group_light
     EditGroup.CURVES -> R.string.edit_group_curves
     EditGroup.COLOR -> R.string.edit_group_color
     EditGroup.VIGNETTE -> R.string.edit_group_vignette
     EditGroup.GEOMETRY -> R.string.edit_group_geometry
     EditGroup.FRAME -> R.string.edit_group_frame
+    EditGroup.DATE -> R.string.edit_group_date
 })
 
 @Composable
@@ -345,12 +348,14 @@ private fun GroupChoice(group: EditGroup, chosen: Boolean, enabled: Boolean, onT
             EditGroup.DECODE -> Icons.Rounded.WbSunny
             EditGroup.FILM -> Icons.Rounded.Grain
             EditGroup.PRINT -> Icons.Rounded.Print
+            EditGroup.LUT -> Icons.Rounded.Filter
             EditGroup.LIGHT -> Icons.Rounded.Exposure
             EditGroup.CURVES -> Icons.Rounded.Timeline
             EditGroup.COLOR -> Icons.Rounded.Palette
             EditGroup.VIGNETTE -> Icons.Rounded.Vignette
             EditGroup.GEOMETRY -> Icons.Rounded.Crop
             EditGroup.FRAME -> Icons.Rounded.CropFree
+            EditGroup.DATE -> Icons.Rounded.CalendarMonth
         }, null, Modifier.size(20.dp), tint = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         Text(label, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium)
         Checkbox(chosen, onCheckedChange = null, enabled = enabled)

@@ -1306,3 +1306,17 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,650,236 B，SHA-256 `50755E6D96C35E20082A7BCFDD4AECEE724B2D5F98C0546ACB0CD6729E3C3E91`；`aapt` 核对 `com.spektralabcam.android` / `1064` / `1.4.46` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.46-arm64-release-signed.apk`。
 - **待真机复测**：LUT 模式挂一张 `.cube`，导出一张成片，与预览/原片三方对照，成片应带 LUT 调色；JPEG/PNG/TIFF 三种格式与单张/批量/自动三条路径都在谓词修正覆盖范围内。
 - 遗留：尼康点对焦坐标错位未闭环；冲印通知进度改造待目视验收；main 与 archive 未合并；4 个 presets json 仍未跟踪；进程回收恢复待后台长跑。
+
+## 1.4.47 / 1065（2026-12-10）复制调色分组补 LUT 滤镜、日期样式独立成组、默认全选
+
+- **需求**（LUT 模式「复制调色」菜单）：① 之前复制不带套用的 LUT 滤镜；② LUT 模式不能套片边，末项「片边与日期样式」应只保留日期；③ 两种模式菜单除「构图与旋转」外默认全选。
+- **改动**：
+  - `core/model/EditTemplate.kt`：`EditGroup` 新增 `LUT("lut", setOf("lut_id", "lut_amount"))`（排在光线之前）与 `DATE("date", …date_imprint_*)`；LUT 模式用 `DATE` 取代胶片链路的 `FRAME`，只复制日期后背、不带 overscan 片边字段。`lut_amount` 入 0..100 取值校验。
+  - 默认集合：胶片配方 `DEFAULT` 除 `GEOMETRY` 外全选（`FRAME` 随配方走，剔除新增的 `LUT/DATE`）；数字调色 `LUT_COPY_DEFAULT = LUT_COPY_GROUPS - GEOMETRY`，即 LUT 滤镜/光线/曲线/颜色/暗角/日期样式默认全选，构图与旋转默认不选。
+  - `EditToolsSheet.kt`：可见分组按模式过滤（胶片模式隐藏 `LUT/DATE`，数字调色模式只显示 `LUT_COPY_GROUPS`）；新增两组的文案与图标映射（LUT→Filter，DATE→CalendarMonth）；分组提示语改为「构图与旋转默认不选」。
+  - `strings.xml`：新增 `edit_group_lut`「LUT 滤镜」、`edit_group_date`「日期样式」。
+- **复制链路**：`capture`/`applyTo` 按组字段通用搬移，`lut_id`/`lut_amount` 走既有快照序列化通道，无需另写迁移；同机自定义 `.cube` 随参数带到目标照片。
+- **改动文件**：`core/model/EditTemplate.kt`、`feature/editor/ui/EditToolsSheet.kt`、`res/values/strings.xml`；`app/build.gradle.kts`：versionCode 1064→**1065**，versionName 1.4.46→**1.4.47**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,651,059 B，SHA-256 `6D66B1B9BF52E87D49EDB1FB65D5AFD492E0B663E55D4D13A1C0DDC72F28488A`；`aapt` 核对 `com.spektralabcam.android` / `1065` / `1.4.47` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.47-arm64-release-signed.apk`。
+- **待真机复测**：① LUT 模式复制调色菜单首项为「LUT 滤镜」（在光线之上），勾上后目标照片带上同一 LUT 与强度；② 末项显示「日期样式」，不带片边选项；③ 两种模式进菜单时除「构图与旋转」外均为勾选；④ 胶片模式配方菜单不出现 LUT 滤镜/日期样式两组。
+- 遗留：1.4.46 导出 LUT 成片效果待三方对照；尼康点对焦坐标错位未闭环；通知进度待目视验收；4 个 presets json 仍未跟踪。
