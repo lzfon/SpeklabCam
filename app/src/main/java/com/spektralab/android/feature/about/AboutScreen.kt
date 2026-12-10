@@ -238,7 +238,7 @@ fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     "遥控快门、半按、Bulb、AF-ON、镜头微调、取景、点对焦、卡内文件取回与删除；\n" +
                     "· S 档联机：索尼走 USB（PTP）或无线（PTP/IP）双通道，取景、遥控快门与回传（JPEG 为保证项）；\n" +
                     "· 图库：三列宫格与列表双视图、按住拖动连选、按日期折叠、排列三档；\n" +
-                    "· 独立身份：包名 com.spektralabcam.android，可与原版 Theia 在同一台手机并存安装，互不覆盖数据。",
+                    "· 独立身份：包名 com.spektralabcam.lut，LUT 试验分支，可与主线包在同一台手机并存安装，互不覆盖数据。",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Spacer(Modifier.height(20.dp))

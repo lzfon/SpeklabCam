@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">SpekLab相机</string>
+    <string name="app_name">SpekLab相机 LUT</string>
     <string name="curve_title">曲线</string>
     <string name="curve_rgb">RGB</string>
     <string name="curve_luma">明度</string>

@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.AndroidViewModel
@@ -281,6 +282,53 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (workbenchChanged) persistWorkbench()
     }
     internal val editPresets by lazy { EditPresetController(app, viewModelScope) }
+    internal val luts by lazy { LutController(app, viewModelScope) }
+
+    private val lutPreferences = app.getSharedPreferences("lut_prefs", android.content.Context.MODE_PRIVATE)
+    private var selectedLutIdState by mutableStateOf(lutPreferences.getString("lut_id", "").orEmpty())
+    private var lutAmountState by mutableFloatStateOf(lutPreferences.getFloat("lut_amount", 100f).coerceIn(0f, 100f))
+    // LUT 模式「导入后自动套用」：对齐胶片模式的自动显影开关，默认开。已有编辑（侧车）不覆盖。
+    private var lutAutoState by mutableStateOf(lutPreferences.getBoolean("lut_automatic", true))
+    internal var lutAutoEnabled: Boolean
+        get() = lutAutoState
+        set(value) {
+            lutAutoState = value
+            lutPreferences.edit().putBoolean("lut_automatic", value).apply()
+        }
+    /** 面板单选的 LUT id（"" = 不挂）；点「应用」才写进当前照片参数。 */
+    internal var selectedLutId: String
+        get() = selectedLutIdState
+        set(value) {
+            selectedLutIdState = value
+            lutPreferences.edit().putString("lut_id", value).apply()
+        }
+    /** LUT 强度 0..100。 */
+    internal var lutAmount: Float
+        get() = lutAmountState
+        set(value) {
+            lutAmountState = value.coerceIn(0f, 100f)
+            lutPreferences.edit().putFloat("lut_amount", lutAmountState).apply()
+            if (hasPhoto) { params.lutAmount = lutAmountState; scheduleGrade() }
+        }
+
+    /** 把面板选中的 LUT 与强度写进当前照片；无照片时只记下选择，供接下来导入的照片套用。 */
+    internal fun applySelectedLut() {
+        params.lutId = selectedLutIdState
+        params.lutAmount = lutAmountState
+        if (hasPhoto) scheduleGrade()
+    }
+
+    /** 新建一张照片的默认参数：LUT 模式走常规引擎会话，胶片人工效果中性化归零。 */
+    private fun freshParams() = EditorParams().apply {
+        if (com.spektralab.android.ui.components.UiPrefs.isLutMode) neutralizeFilmForLut()
+    }
+
+    /** 从胶片模式切进 LUT 模式时，把当前已打开照片的胶片链参数就地中性化兜底（几何/片边/日期/调色保留）。 */
+    internal fun neutralizeCurrentForLut() {
+        if (!hasPhoto) return
+        params.neutralizeFilmForLut()
+        scheduleRender()
+    }
     internal var isApplyingEdits by mutableStateOf(false)
         private set
     internal var editTransferError by mutableStateOf<String?>(null)
@@ -684,7 +732,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         finishColorEdit(cancel = true)
         finishMixerEdit(cancel = true)
         finishWheelEdit(cancel = true)
-        params = EditorParams()
+        params = freshParams()
         // 重置会把 params 整个换成默认值，日期/拍摄参数要按当前这张照片重新填一遍，
         // 否则日期后背会退回系统当天（和导入时那个 bug 同一类）。
         dateImprintMetadata.applyTo(params)
@@ -1097,6 +1145,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             zone(p.cbHighTemp / 100f, p.cbHighTint / 100f),
             p.vignetteAmount / 100f, p.vignetteSize / 100f, p.vignetteFeather / 100f, p.toneCurves, p.colorAdjustments,
             p.channelMixer, p.colorWheels,
+            com.spektralab.android.engine.LutResolver.resolve(p.lutId), (p.lutAmount / 100f).coerceIn(0f, 1f),
         )
     }
 
@@ -2581,10 +2630,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         currentUri = uri
         smartMessage=""
         clearPhotoState()
-        params = EditorParams()
+        params = freshParams()
         busy = true
         val importStyle=smartStyle
-        val autoDevelop=smartAutoEnabled
+        val autoDevelop=smartAutoEnabled && !com.spektralab.android.ui.components.UiPrefs.isLutMode
         photoLoadJob = viewModelScope.launch {
             try {
                 engineTasks.onEngine {
@@ -2615,11 +2664,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         if (saved != null) {
                             params = saved
+                            // 切到 LUT 模式后，老侧车里的胶片库存/人工效果一律中性化兜底，只保留几何、片边、日期与调色。
+                            if (com.spektralab.android.ui.components.UiPrefs.isLutMode) params.neutralizeFilmForLut()
                             cropAspect = if (saved.cropW >= 1f && saved.cropH >= 1f) "原始" else "自定义"
                             append("已恢复上次编辑")
                         } else {
-                            params = EditorParams()
+                            params = freshParams()
                             resetGeometry()
+                            // LUT 模式：新照片在「导入后自动套用」开启时带上当前选中的 LUT 与强度；
+                            // 侧车已存的老照片不覆盖，自动套用关闭时也不强制挂。
+                            if (com.spektralab.android.ui.components.UiPrefs.isLutMode && lutAutoEnabled) {
+                                params.lutId = selectedLutIdState
+                                params.lutAmount = lutAmountState
+                            }
                             // 片边默认关（和纯净原版一致）：新照片打开时不再擅自打开片边，日期由 App 画在画面内。
                             // 画幅编号也不再按整卷预排：留在 0 就是这一张自己随机到的那一号
                             // （EditorParams 新建时已经掷好，落在侧车里），用户之后开片边用的就是它。

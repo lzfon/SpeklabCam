@@ -3,6 +3,7 @@ package com.spektralab.android.engine
 import com.spektralab.android.core.color.ToneCurves
 import com.spektralab.android.core.color.ColorAdjustments
 import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import kotlin.math.pow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -75,6 +76,7 @@ object ColorPipeline {
                         pixel[0] = native[i * 3]; pixel[1] = native[i * 3 + 1]; pixel[2] = native[i * 3 + 2]
                     } else grade.gradeAt(rgba16[index], rgba16[index + 1], rgba16[index + 2], pixel,
                         i % width, y + i / width, width, height)
+                    if (native != null) grade.applyLut(pixel)
                     transform.transform(pixel)
                     val r = (pixel[0] * 255f + .5f).toInt().coerceIn(0, 255)
                     val g = (pixel[1] * 255f + .5f).toInt().coerceIn(0, 255)
@@ -217,6 +219,8 @@ class Grade(
     private val colors: ColorAdjustments = ColorAdjustments.NEUTRAL,
     private val mixer: com.spektralab.android.core.color.ChannelMixer = com.spektralab.android.core.color.ChannelMixer.IDENTITY,
     private val wheels: com.spektralab.android.core.color.ColorWheels = com.spektralab.android.core.color.ColorWheels.NEUTRAL,
+    private val lut: com.spektralab.android.core.color.Lut3D? = null,
+    private val lutAmount: Float = 1f,
 ) {
     private val midGrey = 0.4614f  // SRGB_MID_GREY（desktop adjustments.ts）
     private val encodedExposureGain = Math.pow(exposureGain.toDouble(), 1.0 / 2.2).toFloat()
@@ -382,18 +386,45 @@ class Grade(
         applyCurves(out)
     }
 
+    /** 对已调色的像素结果叠加 LUT（若挂了）。native 路径在管线取出 pixel 后调用一次。 */
+    internal fun applyLut(out: FloatArray) {
+        lut?.apply(out, lutAmount)
+    }
+
+    private val lutScratch = FloatArray(3)
+
+    /** 对 native 直出的 ARGB 缓冲逐像素叠加 LUT；无 LUT 时原样返回。 */
+    internal fun applyLutToPixels(pixels: IntArray, offset: Int, count: Int) {
+        if (lut == null) return
+        val end = offset + count
+        for (k in offset until end) {
+            val argb = pixels[k]
+            lutScratch[0] = ((argb ushr 16) and 255) / 255f
+            lutScratch[1] = ((argb ushr 8) and 255) / 255f
+            lutScratch[2] = (argb and 255) / 255f
+            lut.apply(lutScratch, lutAmount)
+            pixels[k] = (argb and -0x1000000) or
+                ((lutScratch[0] * 255f + .5f).toInt().coerceIn(0, 255) shl 16) or
+                ((lutScratch[1] * 255f + .5f).toInt().coerceIn(0, 255) shl 8) or
+                ((lutScratch[2] * 255f + .5f).toInt().coerceIn(0, 255))
+        }
+    }
+
     /** Output-relative coordinates make preview, JPEG/PNG and strip-written TIFF agree. */
     fun gradeAt(r16: Short, g16: Short, b16: Short, out: FloatArray, x: Int, y: Int, width: Int, height: Int) {
         grade(r16, g16, b16, out)
-        val gains = vignetteGains ?: return
-        val nx = (2f * x + 1f) / width - 1f
-        val ny = (2f * y + 1f) / height - 1f
-        val inner = .08f + vignetteSize.coerceIn(0f, 1f) * .85f
-        val innerSquared = inner * inner
-        val span = (.08f + vignetteFeather.coerceIn(0f, 1f) * 1.7f)
-        val t = ((nx * nx + ny * ny - innerSquared) / span).coerceIn(0f, 1f)
-        val gain = gains[(t * 1024f + .5f).toInt()]
-        out[0] *= gain; out[1] *= gain; out[2] *= gain
+        val gains = vignetteGains
+        if (gains != null) {
+            val nx = (2f * x + 1f) / width - 1f
+            val ny = (2f * y + 1f) / height - 1f
+            val inner = .08f + vignetteSize.coerceIn(0f, 1f) * .85f
+            val innerSquared = inner * inner
+            val span = (.08f + vignetteFeather.coerceIn(0f, 1f) * 1.7f)
+            val t = ((nx * nx + ny * ny - innerSquared) / span).coerceIn(0f, 1f)
+            val gain = gains[(t * 1024f + .5f).toInt()]
+            out[0] *= gain; out[1] *= gain; out[2] *= gain
+        }
+        applyLut(out)
     }
 
     private fun powAtLeast0(v: Float, e: Float): Float =

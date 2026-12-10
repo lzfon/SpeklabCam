@@ -20,6 +20,10 @@ object UiPrefs {
     private const val KEY_LIBRARY_SORT = "library_sort"
     /** 相机联机图库页单独一份排列方式：不跟首页串味，但三档口径完全一致。 */
     private const val KEY_CAMERA_GALLERY_SORT = "camera_gallery_sort"
+    /** 工作模式：speklab = 现有胶片配方智能显影；lut = LUT 滤镜模式（配方菜单换成 LUT 库）。 */
+    private const val KEY_EDIT_MODE = "edit_mode"
+    const val MODE_SPEKLAB = "speklab"
+    const val MODE_LUT = "lut"
     const val GALLERY_LIST = "list"
     const val GALLERY_GRID_3 = "grid3"
     const val SORT_IMPORT = "import"
@@ -80,6 +84,13 @@ object UiPrefs {
     var cameraGallerySortId by mutableStateOf("date_desc")
         private set
 
+    /** 当前工作模式：[MODE_SPEKLAB]（默认）或 [MODE_LUT]。 */
+    var editMode by mutableStateOf(MODE_SPEKLAB)
+        private set
+
+    /** 是否处在 LUT 滤镜模式。 */
+    val isLutMode: Boolean get() = editMode == MODE_LUT
+
     fun attach(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -102,6 +113,12 @@ object UiPrefs {
             .takeIf { it == "date_asc" || it == "date_desc" } ?: SORT_IMPORT
         cameraGallerySortId = p.getString(KEY_CAMERA_GALLERY_SORT, "date_desc").orEmpty()
             .takeIf { it == SORT_IMPORT || it == "date_asc" } ?: "date_desc"
+        editMode = if (p.getString(KEY_EDIT_MODE, MODE_SPEKLAB) == MODE_LUT) MODE_LUT else MODE_SPEKLAB
+    }
+
+    fun updateEditMode(value: String) {
+        editMode = if (value == MODE_LUT) MODE_LUT else MODE_SPEKLAB
+        prefs?.edit()?.putString(KEY_EDIT_MODE, editMode)?.apply()
     }
 
     /** 相机联机图库页换排列方式；只认这三档，别的值一律当默认的日期新→旧。 */

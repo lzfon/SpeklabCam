@@ -37,6 +37,10 @@ class EditorParams {
     var smartDevelopRecipe by mutableStateOf("")
     var smartDevelopVersion by mutableStateOf(0)
 
+    // LUT 滤镜：lutId 为 "" 表示未挂；lutAmount 0..100。仅 LUT 模式面板可选，参数随照片持久化。
+    var lutId by mutableStateOf("")
+    var lutAmount by mutableFloatStateOf(100f)
+
     // 相机曝光（SHOOT，重建负片）
     var exposureEv by mutableFloatStateOf(0f)
     // 自动测光方法（SHOOT）。引擎默认 auto_exposure=true，会按此方法自动测光；
@@ -162,6 +166,28 @@ class EditorParams {
     fun rerollOverscanCameraSeed() { overscanCameraSeedAuto = nextRandom(SEED_MAX) }
     fun rerollOverscanFrameSeed() { overscanFrameSeedAuto = nextRandom(SEED_MAX) }
     fun rerollOverscanFrameNumber() { overscanFrameNumberAuto = nextRandom(FRAME_NUMBER_MAX) }
+
+    /**
+     * LUT 模式的初始中性态：胶片模拟默认关闭（旁路会话），胶片 / 相纸先落平光兜底库存，
+     * 颗粒 / 光晕 / DIR / 眩光 / 预闪 / EDR / 抗光晕 / 镜头滤镜 / 滤色偏移 / 场景宽容度与前曲线全部关闭归零。
+     */
+    fun neutralizeFilmForLut() {
+        filmId = LUT_FALLBACK_FILM
+        paperId = LUT_FALLBACK_PAPER
+        filmOff = true
+        grainActive = false; grainAmount = 0f; grainLayered = false
+        halationActive = false; halationAmount = 0f; halationScatterAmount = 0f; halationBoostEv = 0f
+        dirCouplersActive = false; dirCouplersAmount = 0f
+        glareActive = false; glareAmount = 0f
+        preflashExposure = 0f
+        extendedDynamicRange = false
+        antihalationRemoved = false
+        cameraFilter = ""
+        mFilterShift = 0f; yFilterShift = 0f; printExposure = 1f
+        sceneLatitudeActive = false
+        sceneCurves = SceneCurves.IDENTITY
+        unreadableSceneCurves = null
+    }
     var overscanFog by mutableFloatStateOf(1f)          // 0..4 边缘雾化
     var overscanLeaks by mutableFloatStateOf(0f)        // 0..4 漏光
     var overscanFNumber by mutableFloatStateOf(0f)      // 0=未知（按 f/5.6），门边光晕
@@ -202,6 +228,8 @@ class EditorParams {
         .put("smart_develop_summary", smartDevelopSummary)
         .put("smart_develop_recipe", smartDevelopRecipe)
         .put("smart_develop_version", smartDevelopVersion)
+        .put("lut_id", lutId)
+        .put("lut_amount", lutAmount.toDouble())
         .put("exposure_compensation_ev", exposureEv.toDouble())
         .put("auto_exposure_method", autoExposureMethod)
         .put("auto_exposure", autoExposure)
@@ -345,6 +373,7 @@ class EditorParams {
         finishedCrop = p.finishedCrop
         smartDevelopStyle=p.smartDevelopStyle;smartDevelopSummary=p.smartDevelopSummary;smartDevelopVersion=p.smartDevelopVersion
         smartDevelopRecipe = p.smartDevelopRecipe
+        lutId = p.lutId; lutAmount = p.lutAmount
         autoExposureMethod = p.autoExposureMethod; autoExposure = p.autoExposure; filmFormatMm = p.filmFormatMm
         cameraWbKelvin = p.cameraWbKelvin; cameraWbTint = p.cameraWbTint; cameraWbCustom = p.cameraWbCustom
         cameraWbTemperatureAsShot = p.cameraWbTemperatureAsShot; cameraWbTintAsShot = p.cameraWbTintAsShot
@@ -404,6 +433,13 @@ class EditorParams {
         const val SEQUENTIAL_SEED = 1
 
         /**
+         * LUT / 数字调色模式的兜底库存：仍走常规引擎会话以保留测光、宽容度、片边、日期链路，
+         * 但挑色彩最平的一对。
+         */
+        const val LUT_FALLBACK_FILM = "fujifilm_pro_400h"
+        const val LUT_FALLBACK_PAPER = "fujifilm_crystal_archive_typeii"
+
+        /**
          * 0 档随机挑一号，范围 1..max（含端点）。
          * 给了 [identitySeed]（照片自己的稳定身份，见 EditStore）就按它派生：
          * 老侧车里没有 `*_auto` 这三项，纯随机的话每重开一次照片就换一套磨损、换一个编号，
@@ -416,7 +452,8 @@ class EditorParams {
         private val knownFields: Set<String> by lazy {
             EditorParams().toJson().keys().asSequence().toSet() +
                 setOf("tone_curves", "color_adjustments", "channel_mixer", "color_wheels",
-                    "film_off", "perspective_vertical", "perspective_horizontal", "finished_crop", "scene_curves")
+                    "film_off", "perspective_vertical", "perspective_horizontal", "finished_crop", "scene_curves",
+                    "lut_id", "lut_amount")
         }
         /** Same per-film RMS calibration as Windows desktop/shared/params.ts. */
         fun ownGrain(stock: String): Float = when (stock) {
@@ -455,6 +492,8 @@ class EditorParams {
             p.smartDevelopSummary=json.optString("smart_develop_summary", "")
             p.smartDevelopRecipe=json.optString("smart_develop_recipe", "")
             p.smartDevelopVersion=json.optInt("smart_develop_version", 0)
+            p.lutId = json.optString("lut_id", "")
+            p.lutAmount = json.optDouble("lut_amount", 100.0).toFloat().coerceIn(0f, 100f)
             p.exposureEv = json.optDouble("exposure_compensation_ev", 0.0).toFloat()
             p.autoExposureMethod = json.optString("auto_exposure_method", "balanced").let { if (it == "center") "balanced" else it }
             p.autoExposure = json.optBoolean("auto_exposure", true)
