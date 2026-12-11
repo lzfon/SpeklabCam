@@ -8,6 +8,8 @@ import android.os.StatFs
 import com.spektralab.android.core.model.*
 import com.spektralab.android.data.library.SourceProbe
 import com.spektralab.android.data.local.EditStore
+import com.spektralab.android.engine.AutoMetering
+import com.spektralab.android.engine.RawDecodeCancellation
 import com.spektralab.android.engine.RawDecoder
 import com.spektralab.android.engine.host.RenderHostClient
 import java.io.Closeable
@@ -22,6 +24,8 @@ internal data class TableExportInput(
     val requestedEdge: Int,
     /** An original can have saved edits that must still remain unchanged during export. */
     val storedParams: EditSnapshot? = params,
+    /** 本帧冻结的旁路测光 EV；不读开图会话活成员，避免上一张 RAW 的测光漏到联系表缩略图。 */
+    val meterEv: Float = 0f,
 )
 
 /** One immutable export transaction. Preview pixels are never used as export inputs. */
@@ -167,10 +171,24 @@ internal class TableExportSession private constructor(
                 }
                 check(params?.unreadableSceneCurves == null && params?.unreadableColorWheels == null && params?.unreadableChannelMixer == null &&
                     params?.unreadableColorAdjustments == null && params?.unreadableToneCurves == null) { "TABLE_EXPORT_UNSUPPORTED" }
+                // 与主导出同口径：仅 RAW + 自动测光开 + 数字旁路时，按本帧半分辨率线性源重测 EV，否则 0。
+                // 不读开图会话缓存的测光，避免跨片泄漏到联系表缩略图。
+                val meterEv = if (raw && params != null && params.autoMetering && params.filmOff) {
+                    try {
+                        val cancel = RawDecodeCancellation { check(); false }
+                        val rawDecoded = RawDecoder.decode(context, original, halfSize = true, cancellation = cancel)
+                        AutoMetering.evFor(params.autoExposureMethod,
+                            AutoMetering.measureEvs(rawDecoded.linearProPhoto, rawDecoded.width, rawDecoded.height))
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        0f
+                    }
+                } else 0f
                 val edge = plan.sourceEdge(recorded.uri)
                 check(edge <= MAX_INPUT_EDGE) { "TABLE_EXPORT_CAPACITY" }
                 TableExportInput(recorded.uri, source, params?.let(EditSnapshot::capture), evidence, edge,
-                    storedParams?.let(EditSnapshot::capture))
+                    storedParams?.let(EditSnapshot::capture), meterEv)
             }
             val estimated = inputs.sumOf { it.requestedEdge.toLong() * it.requestedEdge * 4 }
             check(estimated <= MAX_STAGE_BYTES && StatFs(context.cacheDir.path).availableBytes > estimated + 128L * 1024 * 1024) { "TABLE_EXPORT_DISK" }

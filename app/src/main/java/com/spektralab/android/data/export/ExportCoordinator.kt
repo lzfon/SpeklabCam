@@ -98,16 +98,6 @@ internal class ExportCoordinator private constructor(context: Context) {
                     0f
                 }
             } else 0f
-            Log.i("SpkExport", "audit name=$name raw=$rawFlag filmOff=${paramsEdit.filmOff} " +
-                "autoMetering=${paramsEdit.autoMetering} method=${paramsEdit.autoExposureMethod} " +
-                "autoExposure=${paramsEdit.autoExposure} exposureEv=${paramsEdit.exposureEv} " +
-                "gradeExposure=${paramsEdit.gradeExposure} printExposure=${paramsEdit.printExposure} " +
-                "preflash=${paramsEdit.preflashExposure} latitude=${paramsEdit.sceneLatitudeActive} " +
-                "halation=${paramsEdit.halationActive} boost=${paramsEdit.halationBoostEv} " +
-                "edr=${paramsEdit.extendedDynamicRange} filter=${paramsEdit.cameraFilter} " +
-                "mShift=${paramsEdit.mFilterShift} yShift=${paramsEdit.yFilterShift} " +
-                "film=${paramsEdit.filmId} paper=${paramsEdit.paperId} lut=${paramsEdit.lutId} " +
-                "lutAmt=${paramsEdit.lutAmount} meterEv=$meterEv")
             val request = frozen ?: ExportFrameRequest(UUID.randomUUID().toString(), source.sha256, name.take(512),
                 rawFlag, frozenEdit, options, RawDecoder.decoderIdentity, EngineClient.buildInfo(),
                 appIdentity=runtimeIdentity,artifact=artifact, meterEv=meterEv)
