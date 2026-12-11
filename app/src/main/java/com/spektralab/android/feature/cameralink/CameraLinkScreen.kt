@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -89,10 +90,13 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.offset
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import com.spektralab.android.data.tether.CameraLinkEntry
 import com.spektralab.android.data.tether.NikonTether
+import com.spektralab.android.data.tether.TetherDiscovery
 import com.spektralab.android.data.tether.nikon.CameraStorageFile
 import com.spektralab.android.data.tether.nikon.NikonPtpClient
 import androidx.compose.foundation.Image
@@ -435,9 +439,13 @@ private fun ControlPane(
                     )
                 }
                 focusMark?.let { mark ->
+                    // 方框是 44dp，偏移必须是同单位换算出来的半边长（22dp→px），不能直接写 22f：
+                    // 22f 是「22 像素」，在高密度屏上只有半个框的一小半，方框就整体往右下长出去，
+                    // 看上去像「对焦框偏大、机身其实对在左上角」——机身对的是触点，错的是这个指示框。
+                    val halfPx = with(LocalDensity.current) { 22.dp.roundToPx() }
                     Box(
                         Modifier
-                            .offset { IntOffset((mark.x - 22f).roundToInt(), (mark.y - 22f).roundToInt()) }
+                            .offset { IntOffset(mark.x.roundToInt() - halfPx, mark.y.roundToInt() - halfPx) }
                             .size(44.dp)
                             .border(1.5.dp, Color(0xFF7DFF9E), RoundedCornerShape(4.dp)),
                     )
@@ -1148,6 +1156,10 @@ private fun SettingsPane(
     onHold: (Boolean) -> Unit,
     log: List<String>,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var scanning by remember { mutableStateOf(false) }
+    var scanNote by remember { mutableStateOf<String?>(null) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1212,6 +1224,42 @@ private fun SettingsPane(
                                     modifier = Modifier.fillMaxWidth().padding(start = 30.dp, bottom = 6.dp),
                                     textStyle = MaterialTheme.typography.bodyMedium,
                                 )
+                                // 自动发现：mDNS 找尼康、SSDP 找佳能/索尼，扫到就填进上面这一格。
+                                // 扫不到不算失败 —— 老路（手填 IP）照旧可用，所以这里只给一行提示，不弹窗。
+                                Text(
+                                    text = if (scanning) "正在扫描局域网…" else "扫描局域网相机",
+                                    fontSize = 12.sp,
+                                    color = if (connected || scanning) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .padding(start = 30.dp, bottom = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !connected && !scanning) {
+                                            scanning = true
+                                            scanNote = null
+                                            scope.launch {
+                                                val found = runCatching { TetherDiscovery.scan(context) }
+                                                    .getOrDefault(emptyList())
+                                                scanning = false
+                                                if (found.isEmpty()) {
+                                                    scanNote = "没扫到相机：确认机身已开「Wi-Fi 连接/智能设备」，手机连的是相机热点或同一台路由"
+                                                } else {
+                                                    onIp(found.first().host)
+                                                    scanNote = found.joinToString("、") { "${it.label} ${it.host}" } +
+                                                        "（已填入第一台）"
+                                                }
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp),
+                                )
+                                scanNote?.let {
+                                    Text(
+                                        it,
+                                        Modifier.padding(start = 30.dp, bottom = 6.dp),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
