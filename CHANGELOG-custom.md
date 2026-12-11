@@ -1379,3 +1379,15 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。本包为**可调试审计包**（`isDebuggable=true`，体积 60,733,734 B，SHA-256 `D0F40726988322EDB216522BF961D02641938B23A3B0C6D79CB50E9FAEA9B110`），已装机 PLJ110（1070 / 1.4.52，flags 含 DEBUGGABLE）。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.52-arm64-release-signed.apk`。
 - **挂账**：① 最终发布前必须把 `isDebuggable` 还原为 false 并重测体积 / 哈希；② 组二竖幅建筑 RAW 测光本就关闭（`auto_metering=false`，meterEv=0），其暗剪影是否符合胶片模式口径，仍需同片胶片模式对照才能判定；③ TableExportSession（联系表）目标片侧车未走本次 LUT 中性化，待评估；④ 4 个 presets json 仍未跟踪，提交只走显式路径。
 - **待真机复测**：LUT 模式下把「胶片模式时存过配方的老片」与当前片一起批量导出，确认目标片进旁路、不再带胶片库存/颗粒/光晕/片边，RAW 目标片带上测光校正、JPG 目标片不过曝；回读 `SpkExport` 审计行核对 filmOff=true、残留字段清零。
+
+## 1.4.58 / 1077（2026-12-11）导出开始 / 完成 / 失败横幅提醒（后台化第一批）
+
+- **背景**：后台化分批实施，第一批只做通知横幅。原有常驻进度通知（`theia-export`，LOW）保持不变；用户不下拉通知栏也要能确认任务已经开始运行，结束或失败时有横幅提示。真正的后台服务化（熄屏 / 锁屏 / 切应用 / 来电不中断）与桌面角标留到后续批次。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：新增独立横幅渠道 `theia-alert`（IMPORTANCE_HIGH 但静音、不震动、暂不挂角标），三个槽位开始 109 / 完成 110 / 失败 111；提供 `alertStart / alertDone / alertFail` 接口。完成、失败自动收起开始条；`cancel()` 只清常驻进度条与开始条，完成 / 失败横幅保留在通知栏供回看。
+  2. `feature/editor/EditorViewModel.kt`：单张导出、失败重试、自动冲印、批量导出、联系表五条链路在开始 / 成功 / 失败节点接横幅；取消（`ExportCancelled` / `CancellationException`）不弹失败横幅。自动冲印取到第一张才弹开始条，本轮出片 `>0` 才弹完成条，单张失败跳过、不弹失败横幅。
+  3. `res/values/strings.xml`：新增「导出提醒」渠道名与「开始冲印 / 冲印完成 / 冲印未完成」三个标题。
+- **改动文件**：`engine/host/ExportNotification.kt`、`feature/editor/EditorViewModel.kt`、`res/values/strings.xml`、`app/build.gradle.kts`：versionCode 1076→**1077**，versionName 1.4.57→**1.4.58**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,669,152 B，SHA-256 `AC115DA638B5C5D7DAE0B3E2C5ED224AB9DF3B4434EBD1F63DB6BEE067217B74`；设备核对 `com.spektralabcam.android` / `1077` / `1.4.58`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.58-arm64-release-signed.apk`。
+- **待真机复测**：分别跑单张导出 / 批量导出 / 自动冲印 / 联系表，确认开始时顶部弹静音横幅、完成弹「冲印完成」、失败弹「冲印未完成」；取消导出不弹失败横幅；横幅点击能回主界面。新渠道 `theia-alert` 在首次跑导出时懒建。
+- **挂账**：后台流水服务化（第二批，核心高风险）、联机保活对齐（第三批）、桌面角标剩余张数口径（出一张减一、清零消除）未做；4 个 presets json 仍未跟踪，提交只走显式路径。

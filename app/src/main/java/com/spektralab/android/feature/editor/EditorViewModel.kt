@@ -2307,6 +2307,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             engineTasks.run("export") {
                 var needsRestore = false
                 try {
+                    ExportNotification.alertStart(app, null)
                     val output = com.spektralab.android.data.export.PhotoExportPipeline(app).write(
                         uri, queryDisplayName(uri) ?: "photo", EditSnapshot.capture(exportParams), options,
                         ::checkExportCancellation,
@@ -2336,19 +2337,23 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         " · 位置=${if (!geoInFile.isNullOrBlank()) "有" else "无"}(开关=${exportKeepLocation})")
                     renderProgress = 100f
                     renderStage = "导出完成"
+                    ExportNotification.alertDone(app, "已导出 1 张")
                     delay(250)
                 } catch (_: ExportCancelled) {
                     append("导出已取消")
                 } catch (_: OutOfMemoryError) {
                     fail("导出内存不足，请关闭其他应用或选择较小导出尺寸")
+                    ExportNotification.alertFail(app, "内存不足，导出未完成")
                 } catch (ex: SpkException) {
                     if (ex.message?.contains("cancel", ignoreCase = true) == true) append("导出已取消")
                     else {
                         android.util.Log.e("SpkExport", "render/export failed; ${runCatching { e.memoryReport() }.getOrDefault("memory unavailable")}", ex)
                         fail("SpkException: ${ex.message}")
+                        ExportNotification.alertFail(app, ex.message ?: "冲印未完成")
                     }
                 } catch (ex: Exception) {
                     fail("${ex::class.simpleName}: ${ex.message}")
+                    ExportNotification.alertFail(app, ex.message ?: "冲印未完成")
                 } finally {
                     activeExportTask = null
                     val pl = previewLinear
@@ -2393,6 +2398,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 var needsRestore = false
                 val store = com.spektralab.android.data.export.ExportJobStore(app)
                 try {
+                    ExportNotification.alertStart(app, null)
                     com.spektralab.android.data.export.ExportCoordinator.get(app).recover()
                     val entry = withContext(Dispatchers.IO) { store.claimRetry(id) }
                     val frozen = checkNotNull(entry.request)
@@ -2420,10 +2426,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     append("任务重新导出: ${output.width}×${output.height} → ${output.path}")
                     renderProgress = 100f
                     renderStage = "导出完成"
+                    ExportNotification.alertDone(app, "任务已重新导出")
                     delay(250)
                 } catch (error: Throwable) {
                     if (error is kotlinx.coroutines.CancellationException) append("重新导出已取消")
-                    else exportTasks.failed(if (exportCancelRequested) "重新导出已取消" else error.message ?: "重新导出失败")
+                    else {
+                        val reason = if (exportCancelRequested) "重新导出已取消" else error.message ?: "重新导出失败"
+                        exportTasks.failed(reason)
+                        if (!exportCancelRequested) ExportNotification.alertFail(app, reason)
+                    }
                 } finally {
                     activeExportTask = null
                     val pl = previewLinear
@@ -2477,6 +2488,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 var needsRestore = false
                 var outcome: Result<String>? = null
                 try {
+                    ExportNotification.alertStart(app, "正在导出观片台")
                     withContext(Dispatchers.IO) {
                         session = com.spektralab.android.data.export.TableExportSession.prepare(app, request, ::checkExportCancellation) { index, total ->
                             renderStage = app.getString(com.spektralab.android.R.string.table_output_checking, index + 1, total)
@@ -2535,10 +2547,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         isExportCommitCompleted = true; exportCancelRequested = false
                     } }
                     outcome = Result.success(path)
+                    ExportNotification.alertDone(app, "观片台已导出")
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Throwable) {
                     if (failure !is Exception && failure !is OutOfMemoryError) throw failure
                     outcome = Result.failure(failure)
+                    ExportNotification.alertFail(app, failure.message ?: "观片台导出未完成")
                 } finally {
                     withContext(NonCancellable + Dispatchers.IO) { session?.close() }
                     if (needsRestore && !cleared) withContext(NonCancellable + engineDispatcher) {
@@ -3071,13 +3085,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.Main.immediate) { fail("无法启动自动冲印服务: ${failure.message}") }
                     return@onEngine
                 }
-                try {
-                    while (currentCoroutineContext().isActive) {
+                    var alertedStart = false
+                    try {
+                        while (currentCoroutineContext().isActive) {
                         val uri = synchronized(autoPending) {
                             if (autoPending.isEmpty()) null
                             else autoPending.removeAt(0)?.also { autoPendingSet.remove(it.toString()) }
                         } ?: break
                         if (!autoModeEnabled) { autoPending.clear(); break }
+                        if (!alertedStart) { alertedStart = true; ExportNotification.alertStart(app, "自动冲印进行中") }
                         // 等前台预览 / 手动导出空闲，避免抢引擎造成卡顿。
                         var waited = 0
                         while (waited < 600 && (busy || isExporting || isBatchExporting || isApplyingEdits)) {
@@ -3102,7 +3118,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.Main.immediate) {
                         autoRunning = false
                         ExportNotification.cancel(app)
-                        if (autoModeEnabled) autoMessage = "本轮已出 ${autoCompleted} 张"
+                        if (autoModeEnabled) {
+                            autoMessage = "本轮已出 ${autoCompleted} 张"
+                            if (autoCompleted > 0) ExportNotification.alertDone(app, "本轮已出 ${autoCompleted} 张")
+                        }
                     }
                 }
             }
@@ -3492,6 +3511,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 var done = 0
                 var needsRestore = false
                 try {
+                    ExportNotification.alertStart(app, "批量导出 ${batchPhotos.size} 张")
                     // Resolve missing smart edits before any output; later sidecar writes cannot change this batch.
                     val edits = batchPhotos.associateWith { uri ->
                         batchEdits[uri] ?: EditSnapshot.capture(
@@ -3533,18 +3553,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     withContext(Dispatchers.Main.immediate) {
                         toast("批量导出完成 ($done 张)")
+                        if (done > 0) ExportNotification.alertDone(app, "批量完成 $done 张")
                     }
                 } catch (_: ExportCancelled) {
                     withContext(Dispatchers.Main.immediate) { append("批量导出已取消") }
                 } catch (_: OutOfMemoryError) {
-                    withContext(Dispatchers.Main.immediate) { fail("导出内存不足，请关闭其他应用或选择较小导出尺寸") }
+                    withContext(Dispatchers.Main.immediate) {
+                        fail("导出内存不足，请关闭其他应用或选择较小导出尺寸")
+                        ExportNotification.alertFail(app, "内存不足，批量导出未完成")
+                    }
                 } catch (ex: SpkException) {
                     withContext(Dispatchers.Main.immediate) {
                         if (ex.message?.contains("cancel", ignoreCase = true) == true) append("批量导出已取消")
-                        else fail("SpkException: ${ex.message}")
+                        else {
+                            fail("SpkException: ${ex.message}")
+                            ExportNotification.alertFail(app, ex.message ?: "批量导出未完成")
+                        }
                     }
                 } catch (ex: Exception) {
-                    withContext(Dispatchers.Main.immediate) { fail("${ex::class.simpleName}: ${ex.message}") }
+                    withContext(Dispatchers.Main.immediate) {
+                        fail("${ex::class.simpleName}: ${ex.message}")
+                        ExportNotification.alertFail(app, ex.message ?: "批量导出未完成")
+                    }
                 } finally {
                     activeExportTask = null
                     // 恢复当前照片预览。
