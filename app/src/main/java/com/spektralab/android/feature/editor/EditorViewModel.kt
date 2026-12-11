@@ -2945,7 +2945,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val options = captureExportOptions()
         autoSnapshot = AutoModeStore.Snapshot(
             enabled = true,
-            autoDevelop = smartAutoEnabled,
+            // 与开图口径一致：LUT/旁路模式下不跑胶片智能配光，新片走冻结参数并挂当前选中的 LUT。
+            autoDevelop = smartAutoEnabled && !com.spektralab.android.ui.components.UiPrefs.isLutMode,
             recipeId = smartRecipeId,
             styleId = smartStyle.id,
             frozenParamsJson = frozenParams.toJson().toString(),
@@ -3151,7 +3152,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         try {
             val analysis = withContext(Dispatchers.Default) { SmartDevelop.analyze(bitmap) }
             val suggested = when {
-                snapshot.autoDevelop -> {
+                snapshot.autoDevelop && !com.spektralab.android.ui.components.UiPrefs.isLutMode -> {
                     val recipe = snapshot.recipeId.takeIf { it.isNotEmpty() }?.let { id ->
                         withContext(Dispatchers.IO) { EditPresetStore.load(app).presets.firstOrNull { it.id == id } }
                     }
