@@ -37,12 +37,20 @@ class EditorParams {
     var smartDevelopRecipe by mutableStateOf("")
     var smartDevelopVersion by mutableStateOf(0)
 
+    // LUT 滤镜：lutId 为 "" 表示未挂；lutAmount 0..100。仅 LUT 模式面板可选，参数随照片持久化。
+    var lutId by mutableStateOf("")
+    var lutAmount by mutableFloatStateOf(100f)
+
     // 相机曝光（SHOOT，重建负片）
     var exposureEv by mutableFloatStateOf(0f)
     // 自动测光方法（SHOOT）。引擎默认 auto_exposure=true，会按此方法自动测光；
     // exposureEv 是叠加其上的手动补偿。合法值：balanced/center/protect_highlights/protect_shadows。
     var autoExposureMethod by mutableStateOf("balanced")
     var autoExposure by mutableStateOf(true)
+    // 旁路 RAW 的 App 层自动测光校正（LUT 模式 / 数字旁路）。开图时按场景亮度算一次曝光 EV，
+    // 叠进 grade 的曝光增益；测光方法复用上面 autoExposureMethod 的 balanced / protect_highlights /
+    // protect_shadows 三档。与引擎那条 autoExposure 是两条独立链路，互不覆盖。
+    var autoMetering by mutableStateOf(true)
     // 胶片画幅（SHOOT）：帧长边毫米数，引擎用它缩放颗粒/光晕的微米量。默认 135 的 36mm。
     var filmFormatMm by mutableFloatStateOf(36f)
     // 相机白平衡（解码侧，仅 RAW，不进引擎 delta）。Kelvin 色温 + 色调（Adobe DNG 定义）。
@@ -162,6 +170,28 @@ class EditorParams {
     fun rerollOverscanCameraSeed() { overscanCameraSeedAuto = nextRandom(SEED_MAX) }
     fun rerollOverscanFrameSeed() { overscanFrameSeedAuto = nextRandom(SEED_MAX) }
     fun rerollOverscanFrameNumber() { overscanFrameNumberAuto = nextRandom(FRAME_NUMBER_MAX) }
+
+    /**
+     * LUT 模式的初始中性态：胶片模拟默认关闭（旁路会话），胶片 / 相纸先落平光兜底库存，
+     * 颗粒 / 光晕 / DIR / 眩光 / 预闪 / EDR / 抗光晕 / 镜头滤镜 / 滤色偏移 / 场景宽容度与前曲线全部关闭归零。
+     */
+    fun neutralizeFilmForLut() {
+        filmId = LUT_FALLBACK_FILM
+        paperId = LUT_FALLBACK_PAPER
+        filmOff = true
+        grainActive = false; grainAmount = 0f; grainLayered = false
+        halationActive = false; halationAmount = 0f; halationScatterAmount = 0f; halationBoostEv = 0f
+        dirCouplersActive = false; dirCouplersAmount = 0f
+        glareActive = false; glareAmount = 0f
+        preflashExposure = 0f
+        extendedDynamicRange = false
+        antihalationRemoved = false
+        cameraFilter = ""
+        mFilterShift = 0f; yFilterShift = 0f; printExposure = 1f
+        sceneLatitudeActive = false
+        sceneCurves = SceneCurves.IDENTITY
+        unreadableSceneCurves = null
+    }
     var overscanFog by mutableFloatStateOf(1f)          // 0..4 边缘雾化
     var overscanLeaks by mutableFloatStateOf(0f)        // 0..4 漏光
     var overscanFNumber by mutableFloatStateOf(0f)      // 0=未知（按 f/5.6），门边光晕
@@ -202,9 +232,12 @@ class EditorParams {
         .put("smart_develop_summary", smartDevelopSummary)
         .put("smart_develop_recipe", smartDevelopRecipe)
         .put("smart_develop_version", smartDevelopVersion)
+        .put("lut_id", lutId)
+        .put("lut_amount", lutAmount.toDouble())
         .put("exposure_compensation_ev", exposureEv.toDouble())
         .put("auto_exposure_method", autoExposureMethod)
         .put("auto_exposure", autoExposure)
+        .put("auto_metering", autoMetering)
         .put("film_format_mm", filmFormatMm.toDouble())
         .put("camera_wb_kelvin", cameraWbKelvin.toDouble())
         .put("camera_wb_tint", cameraWbTint.toDouble())
@@ -345,7 +378,8 @@ class EditorParams {
         finishedCrop = p.finishedCrop
         smartDevelopStyle=p.smartDevelopStyle;smartDevelopSummary=p.smartDevelopSummary;smartDevelopVersion=p.smartDevelopVersion
         smartDevelopRecipe = p.smartDevelopRecipe
-        autoExposureMethod = p.autoExposureMethod; autoExposure = p.autoExposure; filmFormatMm = p.filmFormatMm
+        lutId = p.lutId; lutAmount = p.lutAmount
+        autoExposureMethod = p.autoExposureMethod; autoExposure = p.autoExposure; filmFormatMm = p.filmFormatMm; autoMetering = p.autoMetering
         cameraWbKelvin = p.cameraWbKelvin; cameraWbTint = p.cameraWbTint; cameraWbCustom = p.cameraWbCustom
         cameraWbTemperatureAsShot = p.cameraWbTemperatureAsShot; cameraWbTintAsShot = p.cameraWbTintAsShot
         sceneLatitudeActive = p.sceneLatitudeActive; sceneLatitudeNorm = p.sceneLatitudeNorm
@@ -404,6 +438,13 @@ class EditorParams {
         const val SEQUENTIAL_SEED = 1
 
         /**
+         * LUT / 数字调色模式的兜底库存：仍走常规引擎会话以保留测光、宽容度、片边、日期链路，
+         * 但挑色彩最平的一对。
+         */
+        const val LUT_FALLBACK_FILM = "fujifilm_pro_400h"
+        const val LUT_FALLBACK_PAPER = "fujifilm_crystal_archive_typeii"
+
+        /**
          * 0 档随机挑一号，范围 1..max（含端点）。
          * 给了 [identitySeed]（照片自己的稳定身份，见 EditStore）就按它派生：
          * 老侧车里没有 `*_auto` 这三项，纯随机的话每重开一次照片就换一套磨损、换一个编号，
@@ -416,7 +457,8 @@ class EditorParams {
         private val knownFields: Set<String> by lazy {
             EditorParams().toJson().keys().asSequence().toSet() +
                 setOf("tone_curves", "color_adjustments", "channel_mixer", "color_wheels",
-                    "film_off", "perspective_vertical", "perspective_horizontal", "finished_crop", "scene_curves")
+                    "film_off", "perspective_vertical", "perspective_horizontal", "finished_crop", "scene_curves",
+                    "lut_id", "lut_amount")
         }
         /** Same per-film RMS calibration as Windows desktop/shared/params.ts. */
         fun ownGrain(stock: String): Float = when (stock) {
@@ -455,9 +497,12 @@ class EditorParams {
             p.smartDevelopSummary=json.optString("smart_develop_summary", "")
             p.smartDevelopRecipe=json.optString("smart_develop_recipe", "")
             p.smartDevelopVersion=json.optInt("smart_develop_version", 0)
+            p.lutId = json.optString("lut_id", "")
+            p.lutAmount = json.optDouble("lut_amount", 100.0).toFloat().coerceIn(0f, 100f)
             p.exposureEv = json.optDouble("exposure_compensation_ev", 0.0).toFloat()
             p.autoExposureMethod = json.optString("auto_exposure_method", "balanced").let { if (it == "center") "balanced" else it }
             p.autoExposure = json.optBoolean("auto_exposure", true)
+            p.autoMetering = json.optBoolean("auto_metering", true)
             p.filmFormatMm = json.optDouble("film_format_mm", 36.0).toFloat()
             p.filmOff = json.optBoolean("film_off",false)
             p.perspectiveVertical = json.optDouble("perspective_vertical",0.0).toFloat()
@@ -688,6 +733,8 @@ class EditorParams {
                     put("android_perspective_vertical",perspectiveVertical.toDouble())
                     put("android_perspective_horizontal",perspectiveHorizontal.toDouble())
                 }
+                // 拉直旋转走会话绑定的单应矩阵（带填满缩放），引擎几何节点不再重复转一次。
+                if (rotationDeg != 0f) put("android_rotation", rotationDeg.toDouble())
                 if (StockCatalog.isMonochrome(filmId) && StockCatalog.isMonochrome(paperId)) {
                     put("c_filter_neutral", 0.0); put("m_filter_neutral", 0.0); put("y_filter_neutral", 68.0)
                 }

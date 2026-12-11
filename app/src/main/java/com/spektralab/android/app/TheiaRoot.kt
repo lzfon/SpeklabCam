@@ -103,6 +103,7 @@ internal fun TheiaRoot(vm: EditorViewModel) {
     // ---- 系统相机：拍完把新照片带回暗房，直接按当前配方冲印 ----
     val context = LocalContext.current
     com.spektralab.android.ui.components.UiPrefs.attach(context)
+    com.spektralab.android.engine.LutResolver.attach(context)
     val cameraScope = rememberCoroutineScope()
     val settingsController = remember { SettingsController(context.applicationContext, cameraScope) }
     var cameraMinId by rememberSaveable { mutableStateOf(0L) }

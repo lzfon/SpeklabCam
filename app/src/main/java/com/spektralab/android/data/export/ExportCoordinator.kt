@@ -3,10 +3,13 @@ package com.spektralab.android.data.export
 import android.content.Context
 import android.net.Uri
 import com.spektralab.android.core.model.*
+import com.spektralab.android.engine.AutoMetering
 import com.spektralab.android.engine.EngineClient
+import com.spektralab.android.engine.RawDecodeCancellation
 import com.spektralab.android.engine.RawDecoder
 import com.spektralab.android.engine.host.DescriptorRgba16Source
 import com.spektralab.android.engine.host.RenderHostClient
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -73,15 +76,37 @@ internal class ExportCoordinator private constructor(context: Context) {
             withContext(Dispatchers.IO) { staged = measureExport("source_snapshot") { ExportSourceSnapshot.create(app, uri, options.keepLocation, check) } }
             val source = requireNotNull(staged)
             val runtimeIdentity=withContext(Dispatchers.IO){ExportRuntimeIdentity.current(app)}
+            val paramsEdit = edit.toParams()
+            // 旁路片（LUT / 数字旁路）的侧车可能残留胶片链字段（库存、颗粒、光晕、预闪、放大曝光、
+            // 滤色偏移、场景宽容度、EDR、滤镜）。与开图会话 openPhoto 的中性化兜底保持一致：旁路下
+            // 这些胶片字段不再进引擎，几何 / 片边 / 日期 / 调色 / 曝光保留。
+            if (paramsEdit.filmOff) paramsEdit.neutralizeFilmForLut()
+            val frozenEdit = EditSnapshot.capture(paramsEdit)
+            val rawFlag = RawDecoder.isRaw(app, uri, name)
+            // 预览的自动测光 EV 只缓存在开图会话内存里；批量导出的目标片不会重走开图，
+            // 这里按片半分辨率解码线性源重测一次，随请求冻结进成片 grade。失败回 0，不阻断导出。
+            val meterEv = if (rawFlag && paramsEdit.autoMetering && paramsEdit.filmOff) {
+                try {
+                    val cancel = RawDecodeCancellation { check(); false }
+                    val raw = RawDecoder.decode(app, uri, halfSize = true, cancellation = cancel)
+                    AutoMetering.evFor(paramsEdit.autoExposureMethod,
+                        AutoMetering.measureEvs(raw.linearProPhoto, raw.width, raw.height))
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (failure: Throwable) {
+                    Log.w("SpkExport", "export metering skipped: ${failure.message}")
+                    0f
+                }
+            } else 0f
             val request = frozen ?: ExportFrameRequest(UUID.randomUUID().toString(), source.sha256, name.take(512),
-                RawDecoder.isRaw(app, uri, name), edit, options, RawDecoder.decoderIdentity, EngineClient.buildInfo(),
-                appIdentity=runtimeIdentity,artifact=artifact)
+                rawFlag, frozenEdit, options, RawDecoder.decoderIdentity, EngineClient.buildInfo(),
+                appIdentity=runtimeIdentity,artifact=artifact, meterEv=meterEv)
             require(request.sourceHash==source.sha256){"源照片已经改变，此任务未重新导出"}
             require(request.decoderIdentity==RawDecoder.decoderIdentity && request.rendererIdentity==EngineClient.buildInfo()) {
                 "解码器或显影引擎已更新，请打开原图重新导出"
             }
             require(request.appIdentity==runtimeIdentity){"应用或材料资源已更新，请打开原图重新导出"}
-            require(request.edit==edit && request.options==options)
+            require(request.edit==frozenEdit && request.options==options)
             require(request.artifact==artifact)
             val task = Task(request, { source.verifyOriginal(app, uri, options.keepLocation, check) }, recordReceipt)
             withContext(Dispatchers.IO) { if (recordReceipt) store.write(request, ExportJobStore.State.QUEUED,

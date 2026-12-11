@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.spektralab.android.R
+import com.spektralab.android.ui.components.UiPrefs
 import com.spektralab.android.ui.theme.TheiaShapes
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -143,11 +144,11 @@ internal fun AdjustmentWorkspace(
                                             Spacer(Modifier.width(10.dp)); Text("重置")
                                         } },
                                         onClick = { toolMenuOpen = false; onReset() }, enabled = canReset)
-                                    DropdownMenuItem(
+                                    if (!UiPrefs.isLutMode) DropdownMenuItem(
                                         text = { Text("编辑配方") },
                                         onClick = { toolMenuOpen = false; onEditRecipe() }, enabled = canTransfer)
                                     DropdownMenuItem(
-                                        text = { Text("复制配方") },
+                                        text = { Text(if (UiPrefs.isLutMode) "复制调色" else "复制配方") },
                                         onClick = { toolMenuOpen = false; onCopyRecipe() }, enabled = canTransfer)
                                 }
                             }

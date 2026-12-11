@@ -75,20 +75,21 @@ class RenderHostService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 宿主是独立 :render 进程，TheiaRoot 的 Compose 初始化不会跑到这里；LUT 表解析必须在本进程再挂一次。
+        LutResolver.attach(applicationContext)
         if (cpuLock == null) cpuLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Theia:Export").apply { setReferenceCounted(false) }
         cpuLock?.acquire(60 * 60 * 1000L)
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.export_host_channel), NotificationManager.IMPORTANCE_LOW))
-        val notification = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_export)
-            .setContentTitle(getString(R.string.export_host_title)).setContentText(getString(R.string.export_host_working))
+        ExportNotification.ensureChannel(this)
+        val notification = Notification.Builder(this, ExportNotification.CHANNEL).setSmallIcon(R.drawable.ic_stat_export)
+            .setContentTitle(getString(R.string.export_host_title))
             .setContentIntent(PendingIntent.getActivity(this, 0,
-                Intent().setClassName(packageName, "$packageName.MainActivity").addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                Intent().setClassName(packageName, "com.spektralab.android.MainActivity").addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setOnlyAlertOnce(true).setProgress(0, 0, true).build()
-        if (Build.VERSION.SDK_INT >= 35) startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
-        else if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else startForeground(NOTIFICATION, notification)
+        if (Build.VERSION.SDK_INT >= 35) startForeground(ExportNotification.NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+        else if (Build.VERSION.SDK_INT >= 29) startForeground(ExportNotification.NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else startForeground(ExportNotification.NOTIFICATION, notification)
         return START_NOT_STICKY
     }
 
@@ -396,5 +397,4 @@ class RenderHostService : Service() {
 
     private fun releaseCpu() { cpuLock?.let { if (it.isHeld) it.release() }; cpuLock = null }
 
-    private companion object { const val CHANNEL = "theia-export"; const val NOTIFICATION = 106 }
 }

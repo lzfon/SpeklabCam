@@ -23,12 +23,14 @@ import com.spektralab.android.feature.editor.ui.panels.FilmSimulationContent
 import com.spektralab.android.feature.editor.ui.panels.LatitudeContent
 import com.spektralab.android.feature.editor.ui.panels.LensFilterContent
 import com.spektralab.android.feature.editor.ui.panels.MeteringContent
+import com.spektralab.android.feature.editor.ui.panels.MeteringGradeContent
 import com.spektralab.android.feature.editor.ui.panels.OverscanContent
 import com.spektralab.android.feature.editor.ui.panels.PerspectiveCropContent
 import com.spektralab.android.feature.editor.ui.panels.PreCurveContent
 import com.spektralab.android.feature.editor.ui.panels.ToneContent
 import com.spektralab.android.feature.editor.ui.panels.VignetteContent
 import com.spektralab.android.feature.editor.ui.panels.WhiteBalanceContent
+import com.spektralab.android.ui.components.UiPrefs
 
 /**
  * 编辑页的三级菜单模型，结构对齐手机版 Lightroom：
@@ -78,25 +80,27 @@ internal object EditorMenu {
         MenuSection(EditorTab.Adjust, "latitude", "宽容度", "场景宽容度", R.drawable.ic_spk_menu_latitude,
             available = filmOn, content = { LatitudeContent(it) }),
         MenuSection(EditorTab.Adjust, "camwb", "前白平衡", "前白平衡", R.drawable.ic_spk_menu_camwb,
-            available = { it.currentIsRaw }, content = { CameraWhiteBalanceContent(it) }),
+            available = { it.currentIsRaw && !(UiPrefs.isLutMode && it.params.filmOff) }, content = { CameraWhiteBalanceContent(it) }),
         MenuSection(EditorTab.Adjust, "filter", "镜头滤镜", "镜头滤镜", R.drawable.ic_spk_menu_filter,
             available = filmOn, content = { LensFilterContent(it) }),
         MenuSection(EditorTab.Adjust, "overscan", "片边", "胶片片边", R.drawable.ic_spk_menu_frame,
-            content = { OverscanContent(it) }),
+            available = { !(UiPrefs.isLutMode && it.params.filmOff) }, content = { OverscanContent(it) }),
         MenuSection(EditorTab.Adjust, "date", "日期", "日期后背", R.drawable.ic_spk_menu_date,
             content = { DateImprintContent(it) }),
     )
 
-    /** 一级「暗房」：放大机与乳剂反应。 */
+    /** 一级「暗房」：放大机与乳剂反应。仅在「LUT 且旁路」时整组隐藏，开启胶片模拟后恢复。 */
     private val darkroom = listOf(
         MenuSection(EditorTab.Darkroom, "enlarger", "放大机", "放大机", R.drawable.ic_spk_menu_enlarger,
-            content = { EnlargerContent(it) }),
+            available = { !(UiPrefs.isLutMode && it.params.filmOff) }, content = { EnlargerContent(it) }),
         MenuSection(EditorTab.Darkroom, "emulsion", "乳剂暗房反应", "乳剂与暗房反应", R.drawable.ic_spk_menu_emulsion,
-            content = { EmulsionContent(it) }),
+            available = { !(UiPrefs.isLutMode && it.params.filmOff) }, content = { EmulsionContent(it) }),
     )
 
-    /** 一级「调色」：影调（含曲线）、色彩、暗角、透视裁剪。 */
+    /** 一级「调色」：测光（旁路 RAW 自动测光校正）、影调（含曲线）、色彩、暗角、透视裁剪。 */
     private val grade = listOf(
+        MenuSection(EditorTab.Grade, "metering", "测光", "自动测光校正", R.drawable.ic_spk_menu_meter,
+            available = { it.currentIsRaw && it.params.filmOff }, content = { MeteringGradeContent(it) }),
         MenuSection(EditorTab.Grade, "tone", "影调", "影调", R.drawable.ic_spk_menu_tone,
             content = { ToneContent(it) }),
         MenuSection(EditorTab.Grade, "color", "色彩", "色彩", R.drawable.ic_spk_menu_color,

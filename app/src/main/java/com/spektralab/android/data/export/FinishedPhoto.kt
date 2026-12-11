@@ -13,7 +13,7 @@ internal object FinishedPhoto {
     fun prepare(source: Rgba16Source, request: ExportFrameRequest, check: () -> Unit): Rgba16Source {
         val params = request.edit.toParams()
         val options = request.options
-        val grade = EditorGrade.from(params)
+        val grade = EditorGrade.from(params, request.meterEv)
         val finished = FinishedRgba16Source.wrap(source, grade, params.finishedCrop, check)
         val sized = SizedRgba16Source.wrap(finished, options.customSize, check)
         return OutputConvertedSource.wrap(sized, if (sized.gradeApplied) EditorGrade.identity else grade,
@@ -23,7 +23,7 @@ internal object FinishedPhoto {
     fun write(context: Context, source: Rgba16Source, request: ExportFrameRequest,
               metadata: ExportMetadata, output: OutputStream, check: () -> Unit) {
         val options = request.options
-        val grade = if (source.gradeApplied) EditorGrade.identity else EditorGrade.from(request.edit.toParams())
+        val grade = if (source.gradeApplied) EditorGrade.identity else EditorGrade.from(request.edit.toParams(), request.meterEv)
         val icc = options.colorSpace.takeUnless { it == "sRGB" }?.let(OutputIcc::generate)
         when (options.format) {
             "HEIF" -> HeifOutput.write(context, source, grade, options.jpegQuality, output, check, metadata)

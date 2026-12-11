@@ -77,12 +77,13 @@
     <string name="wheels_reset_all">还原全部色轮</string>
     <string name="wheels_unsupported">此照片包含当前版本无法读取的色轮数据，原数据已保留。还原全部色轮后可重新调整和导出。</string>
     <string name="edit_copy_title">复制编辑设置</string>
+    <string name="edit_copy_grade_title">复制调色</string>
     <string name="edit_copy_short_hint">选择参数组和目标照片，默认保留各自构图。</string>
     <string name="edit_presets_title">编辑配方</string>
     <string name="edit_save_preset">保存编辑配方</string>
     <string name="edit_rename_preset">重命名配方</string>
     <string name="edit_select_targets">选择目标照片</string>
-    <string name="edit_groups_hint">选择要保留的调整，构图和片边默认不选。</string>
+    <string name="edit_groups_hint">选择要保留的调整，构图与旋转默认不选。</string>
     <string name="edit_local_values_hint">不复制原片信息、自动日期结果、智能分析记录和随机种子。勾选构图后才会复制裁剪与旋转。</string>
     <string name="edit_presets_hint">保存常用的胶片搭配和调色设置，随时应用到选中的照片。与导出方案分别保存。</string>
     <string name="edit_presets_empty">把喜欢的调整留下来</string>
@@ -110,12 +111,14 @@
     <string name="edit_group_decode">RAW 解码白平衡</string>
     <string name="edit_group_film">拍摄与胶片效果</string>
     <string name="edit_group_print">印放</string>
+    <string name="edit_group_lut">LUT 滤镜</string>
     <string name="edit_group_light">光线</string>
     <string name="edit_group_curves">曲线</string>
     <string name="edit_group_color">颜色</string>
     <string name="edit_group_vignette">暗角</string>
     <string name="edit_group_geometry">构图与旋转</string>
     <string name="edit_group_frame">片边与日期样式</string>
+    <string name="edit_group_date">日期样式</string>
     <string name="edit_target_label">目标照片 %1$d</string>
     <string name="edit_current_photo">当前照片</string>
     <string name="edit_unchanged">设置相同，无需重复应用</string>
@@ -380,7 +383,6 @@
     <string name="halation_classic_hint">保留旧版光晕计算，已有照片不会自动改变。切换背反射后可调整高光余量。</string>
     <string name="export_host_channel">照片导出</string>
     <string name="export_host_title">SpekLab相机 正在冲印</string>
-    <string name="export_host_working">保持原始画质处理照片，可返回应用查看进度</string>
     <string name="export_corrupt_frame">全尺寸渲染结果异常，已停止保存。原片和编辑设置已保留。</string>
     <string name="date_imprint_photo_hint">开启时自动填入照片的拍摄日期与参数，已有文字保留。未记录的信息可手动补充。</string>
     <string name="date_imprint_use_photo">使用照片日期与参数</string>

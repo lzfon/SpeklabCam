@@ -3,6 +3,7 @@ package com.spektralab.android.engine
 import com.spektralab.android.core.color.ToneCurves
 import com.spektralab.android.core.color.ColorAdjustments
 import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import kotlin.math.pow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -217,6 +218,8 @@ class Grade(
     private val colors: ColorAdjustments = ColorAdjustments.NEUTRAL,
     private val mixer: com.spektralab.android.core.color.ChannelMixer = com.spektralab.android.core.color.ChannelMixer.IDENTITY,
     private val wheels: com.spektralab.android.core.color.ColorWheels = com.spektralab.android.core.color.ColorWheels.NEUTRAL,
+    private val lut: com.spektralab.android.core.color.Lut3D? = null,
+    private val lutAmount: Float = 1f,
 ) {
     private val midGrey = 0.4614f  // SRGB_MID_GREY（desktop adjustments.ts）
     private val encodedExposureGain = Math.pow(exposureGain.toDouble(), 1.0 / 2.2).toFloat()
@@ -246,7 +249,7 @@ class Grade(
         saturation == 1f && cbShadow.all { it == 0f } && cbMid.all { it == 0f } && cbHigh.all { it == 0f }
 
     /** Neutral Layer 2 can pass the existing 16-bit samples through exactly. */
-    internal val isIdentity: Boolean get() = identity && vignetteGains == null && curves.isIdentity && colors.isNeutral && mixer.isNeutral && wheels.isNeutral
+    internal val isIdentity: Boolean get() = identity && vignetteGains == null && curves.isIdentity && colors.isNeutral && mixer.isNeutral && wheels.isNeutral && (lut == null || lutAmount <= 0f)
     internal val usesNativeGrade: Boolean get() = !curves.isIdentity || !colors.isNeutral || !mixer.isNeutral || !wheels.isNeutral
     private val colorUniforms by lazy { colors.uniforms() + mixer.uniforms() + wheels.uniforms() }
     private val curveTable by lazy { curves.table() }
@@ -263,12 +266,15 @@ class Grade(
         check(usesNativeGrade)
         NativeCurveGrade.apply(input, offset, width, height, y, rows, nativeUniforms, curveTable, colorUniforms,
             vignetteGains, nativeBrightness, output)
+        // LUT 收尾：native 行缓冲在这里挂一次，保证所有走 native 的显示/导出路径都不会漏掉 LUT。
+        applyLutToSamples(output, 0, width * rows)
     }
 
     internal fun nativeArgbRows(input: ShortArray, offset: Int, width: Int, height: Int, y: Int,
                                 rows: Int, output: IntArray, histogram: IntArray) {
         NativeCurveGrade.applyArgb(input, offset, width, height, y, rows, nativeUniforms, curveTable,
             colorUniforms, vignetteGains, nativeBrightness, output, histogram, !usesNativeGrade)
+        applyLutToPixels(output, 0, width * rows)
     }
 
     private fun curve(x: Float, row: Int): Float {
@@ -382,18 +388,63 @@ class Grade(
         applyCurves(out)
     }
 
+    /** 对已调色的像素结果叠加 LUT（若挂了）。native 路径在管线取出 pixel 后调用一次。 */
+    internal fun applyLut(out: FloatArray) {
+        lut?.apply(out, lutAmount)
+    }
+
+    /**
+     * 对 native 直出的 ARGB 缓冲逐像素叠加 LUT；无 LUT 时原样返回。
+     * 显示条带渲染是双线程流水，暂存数组按调用各建一次，避免跨线程共用写坏结果。
+     */
+    internal fun applyLutToPixels(pixels: IntArray, offset: Int, count: Int) {
+        val table = lut ?: return
+        if (count <= 0) return
+        val rgb = FloatArray(3)
+        val end = offset + count
+        for (k in offset until end) {
+            val argb = pixels[k]
+            rgb[0] = ((argb ushr 16) and 255) / 255f
+            rgb[1] = ((argb ushr 8) and 255) / 255f
+            rgb[2] = (argb and 255) / 255f
+            table.apply(rgb, lutAmount)
+            pixels[k] = (argb and -0x1000000) or
+                ((rgb[0] * 255f + .5f).toInt().coerceIn(0, 255) shl 16) or
+                ((rgb[1] * 255f + .5f).toInt().coerceIn(0, 255) shl 8) or
+                ((rgb[2] * 255f + .5f).toInt().coerceIn(0, 255))
+        }
+    }
+
+    /** 对 native 直出的浮点行缓冲（RGB 三元组紧密排列）叠加 LUT；无 LUT 时原样返回。 */
+    private fun applyLutToSamples(samples: FloatArray, offset: Int, count: Int) {
+        val table = lut ?: return
+        if (count <= 0) return
+        val rgb = FloatArray(3)
+        var k = offset * 3
+        val end = (offset + count) * 3
+        while (k < end) {
+            rgb[0] = samples[k]; rgb[1] = samples[k + 1]; rgb[2] = samples[k + 2]
+            table.apply(rgb, lutAmount)
+            samples[k] = rgb[0]; samples[k + 1] = rgb[1]; samples[k + 2] = rgb[2]
+            k += 3
+        }
+    }
+
     /** Output-relative coordinates make preview, JPEG/PNG and strip-written TIFF agree. */
     fun gradeAt(r16: Short, g16: Short, b16: Short, out: FloatArray, x: Int, y: Int, width: Int, height: Int) {
         grade(r16, g16, b16, out)
-        val gains = vignetteGains ?: return
-        val nx = (2f * x + 1f) / width - 1f
-        val ny = (2f * y + 1f) / height - 1f
-        val inner = .08f + vignetteSize.coerceIn(0f, 1f) * .85f
-        val innerSquared = inner * inner
-        val span = (.08f + vignetteFeather.coerceIn(0f, 1f) * 1.7f)
-        val t = ((nx * nx + ny * ny - innerSquared) / span).coerceIn(0f, 1f)
-        val gain = gains[(t * 1024f + .5f).toInt()]
-        out[0] *= gain; out[1] *= gain; out[2] *= gain
+        val gains = vignetteGains
+        if (gains != null) {
+            val nx = (2f * x + 1f) / width - 1f
+            val ny = (2f * y + 1f) / height - 1f
+            val inner = .08f + vignetteSize.coerceIn(0f, 1f) * .85f
+            val innerSquared = inner * inner
+            val span = (.08f + vignetteFeather.coerceIn(0f, 1f) * 1.7f)
+            val t = ((nx * nx + ny * ny - innerSquared) / span).coerceIn(0f, 1f)
+            val gain = gains[(t * 1024f + .5f).toInt()]
+            out[0] *= gain; out[1] *= gain; out[2] *= gain
+        }
+        applyLut(out)
     }
 
     private fun powAtLeast0(v: Float, e: Float): Float =

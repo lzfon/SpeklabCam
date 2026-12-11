@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.AndroidViewModel
@@ -42,10 +43,12 @@ import com.spektralab.android.data.local.RecipeStore
 import com.spektralab.android.data.auto.AutoModeStore
 import com.spektralab.android.data.metadata.DateImprintMetadata
 import com.spektralab.android.feature.export.ExportTasksController
+import com.spektralab.android.engine.AutoMetering
 import com.spektralab.android.engine.CameraWhiteBalance
 import com.spektralab.android.engine.ColorPipeline
 import com.spektralab.android.engine.EngineTaskQueue
 import com.spektralab.android.engine.EngineClient
+import com.spektralab.android.engine.EditorGrade
 import com.spektralab.android.engine.Grade
 import com.spektralab.android.engine.Histogram
 import com.spektralab.android.engine.LensProfile
@@ -56,6 +59,7 @@ import com.spektralab.android.engine.NativeRenderResult
 import com.spektralab.android.engine.RawDecodeCancellation
 import com.spektralab.android.engine.RawDecodeResult
 import com.spektralab.android.engine.RawDecoder
+import com.spektralab.android.engine.host.ExportNotification
 import com.spektralab.android.engine.SpkException
 import com.spektralab.android.engine.SpkResult
 import com.spektralab.android.engine.Stock
@@ -281,6 +285,53 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (workbenchChanged) persistWorkbench()
     }
     internal val editPresets by lazy { EditPresetController(app, viewModelScope) }
+    internal val luts by lazy { LutController(app, viewModelScope) }
+
+    private val lutPreferences = app.getSharedPreferences("lut_prefs", android.content.Context.MODE_PRIVATE)
+    private var selectedLutIdState by mutableStateOf(lutPreferences.getString("lut_id", "").orEmpty())
+    private var lutAmountState by mutableFloatStateOf(lutPreferences.getFloat("lut_amount", 100f).coerceIn(0f, 100f))
+    // LUT 模式「导入后自动套用」：对齐胶片模式的自动显影开关，默认开。已有编辑（侧车）不覆盖。
+    private var lutAutoState by mutableStateOf(lutPreferences.getBoolean("lut_automatic", true))
+    internal var lutAutoEnabled: Boolean
+        get() = lutAutoState
+        set(value) {
+            lutAutoState = value
+            lutPreferences.edit().putBoolean("lut_automatic", value).apply()
+        }
+    /** 面板单选的 LUT id（"" = 不挂）；点「应用」才写进当前照片参数。 */
+    internal var selectedLutId: String
+        get() = selectedLutIdState
+        set(value) {
+            selectedLutIdState = value
+            lutPreferences.edit().putString("lut_id", value).apply()
+        }
+    /** LUT 强度 0..100。 */
+    internal var lutAmount: Float
+        get() = lutAmountState
+        set(value) {
+            lutAmountState = value.coerceIn(0f, 100f)
+            lutPreferences.edit().putFloat("lut_amount", lutAmountState).apply()
+            if (hasPhoto) { params.lutAmount = lutAmountState; scheduleGrade() }
+        }
+
+    /** 把面板选中的 LUT 与强度写进当前照片；无照片时只记下选择，供接下来导入的照片套用。 */
+    internal fun applySelectedLut() {
+        params.lutId = selectedLutIdState
+        params.lutAmount = lutAmountState
+        if (hasPhoto) scheduleGrade()
+    }
+
+    /** 新建一张照片的默认参数：LUT 模式走常规引擎会话，胶片人工效果中性化归零。 */
+    private fun freshParams() = EditorParams().apply {
+        if (com.spektralab.android.ui.components.UiPrefs.isLutMode) neutralizeFilmForLut()
+    }
+
+    /** 从胶片模式切进 LUT 模式时，把当前已打开照片的胶片链参数就地中性化兜底（几何/片边/日期/调色保留）。 */
+    internal fun neutralizeCurrentForLut() {
+        if (!hasPhoto) return
+        params.neutralizeFilmForLut()
+        scheduleRender()
+    }
     internal var isApplyingEdits by mutableStateOf(false)
         private set
     internal var editTransferError by mutableStateOf<String?>(null)
@@ -486,6 +537,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         private set
     private var latitudeDelta: JSONObject? = null
 
+    // 旁路 RAW 的 App 层自动测光（LUT 模式 / 数字旁路）。开图时按场景亮度算三档曝光 EV 并缓存，
+    // 预览与导出共用同一增益；balanced = 截尾几何平均对齐中灰，protect_highlights 再往下封顶，
+    // protect_shadows 再往上抬底，三档都限幅 ±3EV。
+    private var meteringEvs = floatArrayOf(0f, 0f, 0f)
+
+    /** 面板读数行；非 ProPhoto 源（位图 / JPEG）不测光，返回 null。 */
+    val meteringGradeReadout: String?
+        get() {
+            if (previewInputColorSpace != "ProPhoto RGB") return null
+            if (!params.autoMetering) return "自动测光校正已关闭"
+            val ev = meteringEvFor(params.autoExposureMethod)
+            return "自动测光 · ${meteringModeLabel(params.autoExposureMethod)} %+.2f EV".format(ev)
+        }
+
+    private fun meteringModeLabel(method: String): String = when (method) {
+        "protect_highlights" -> "保护高光"
+        "protect_shadows" -> "保护阴影"
+        else -> "均衡测光"
+    }
+
+    fun meteringEvFor(method: String): Float = AutoMetering.evFor(method, meteringEvs)
+
     private var previewLinear: FloatArray? = null
     private var previewW = 0
     private var previewH = 0
@@ -684,7 +757,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         finishColorEdit(cancel = true)
         finishMixerEdit(cancel = true)
         finishWheelEdit(cancel = true)
-        params = EditorParams()
+        params = freshParams()
         // 重置会把 params 整个换成默认值，日期/拍摄参数要按当前这张照片重新填一遍，
         // 否则日期后背会退回系统当天（和导入时那个 bug 同一类）。
         dateImprintMetadata.applyTo(params)
@@ -1040,7 +1113,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (busy || isExporting || isBatchExporting || isCropping || sourceBitmap == null) return
         // 裁剪底图先按当前透视校正一遍，所见即所得。
         cropWorkspaceBitmap = com.spektralab.android.core.geometry.Perspective.preview(checkNotNull(sourceBitmap),
-            params.perspectiveVertical, params.perspectiveHorizontal)
+            params.perspectiveVertical, params.perspectiveHorizontal, params.rotationDeg)
         cropEditStart = floatArrayOf(params.cropX, params.cropY, params.cropW, params.cropH)
         isCropping = true
     }
@@ -1080,11 +1153,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // Layer 2 调色参数（应用侧）：白平衡 + 曝光 + 对比度/亮度 + 高光/阴影 + 黑点/白点 + 饱和度 + 色彩平衡。
     private fun grade(p: EditorParams = params): Grade {
         fun zone(temp: Float, tint: Float) = floatArrayOf(0.18f * temp, -0.12f * tint, -0.18f * temp)
+        // 旁路 RAW 的自动测光增益：只在「开关开 + 数字旁路 + ProPhoto 线性源」三条同时成立时计入，
+        // 胶片链路由引擎自己测光，这里必须回 0，否则两套测光叠加、片子会整片过曝。
+        val meterEv = if (p.autoMetering && p.filmOff && previewInputColorSpace == "ProPhoto RGB")
+            meteringEvFor(p.autoExposureMethod) else 0f
         return Grade(
             1f + p.temperature * 0.18f,                      // Windows layer2Uniforms
             1f - p.tint * 0.12f,
             1f - p.temperature * 0.18f,
-            Math.pow(2.0, (p.gradeExposure + p.exposureEv).toDouble()).toFloat(),  // exposureGain（调色曝光 + 手动曝光补偿叠加）
+            Math.pow(2.0, (p.gradeExposure + p.exposureEv + meterEv).toDouble()).toFloat(),  // 调色曝光 + 手动补偿 + 自动测光
             p.contrast / 100f,
             p.brightness / 100f,
             1f + p.saturation / 100f,
@@ -1097,6 +1174,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             zone(p.cbHighTemp / 100f, p.cbHighTint / 100f),
             p.vignetteAmount / 100f, p.vignetteSize / 100f, p.vignetteFeather / 100f, p.toneCurves, p.colorAdjustments,
             p.channelMixer, p.colorWheels,
+            com.spektralab.android.engine.LutResolver.resolve(p.lutId), (p.lutAmount / 100f).coerceIn(0f, 1f),
         )
     }
 
@@ -2049,6 +2127,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openFrame(linear: FloatArray, w: Int, h: Int, inputColorSpace: String = "sRGB") {
+        // 旁路 RAW：开图时对线性源测一次，缓存三档 EV 供预览/导出 grade 叠加；位图不测光。
+        meteringEvs = if (inputColorSpace == "ProPhoto RGB") measureMeteringEvs(linear, w, h)
+        else floatArrayOf(0f, 0f, 0f)
         previewLinear = linear
         previewW = w
         previewH = h
@@ -2064,6 +2145,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         renderFrame(currentEngine, frame)
     }
+
+    /**
+     * 旁路 RAW 的 App 层自动测光：对解码线性源稀疏采样到长边 ~256px，按亮度 Y 求曝光 EV。
+     * 底子对齐引擎 pipeline.cpp 的 measure_meter_evs（floor / p1–p99 截尾 / 对数平均对中灰 0.184），
+     * 再按测光方法给出三档：
+     *   balanced           —— 截尾几何平均直接锚到中灰，取景里最常见的那一档；
+     *   protect_highlights —— 在上者基础上，p99 必须落到 0.90 以下，牺牲暗部保高光不过白；
+     *   protect_shadows    —— 在上者基础上，p1 必须抬到 0.006 以上，牺牲高光保暗部有细节。
+     * 三档都限幅 ±3EV，全黑/非法帧回 0。
+     */
+    private fun measureMeteringEvs(linear: FloatArray, w: Int, h: Int): FloatArray =
+        AutoMetering.measureEvs(linear, w, h)
 
     private fun renderFrame(targetEngine: EngineClient, frame: PendingFrame) {
         if (frame.photo != photoGeneration || frame.revision != renderGeneration) return
@@ -2228,10 +2321,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             renderStage = exportStageLabel(stage)
                             renderProgress = if (stage == "encoding") 96f
                                 else max(renderProgress ?: 8f, 8f + percent * .86f).coerceAtMost(94f)
+                            ExportNotification.update(app, null, null, percent)
                         },
                     ) { result, metadata, task ->
                         activeExportTask = task
-                        saveNativeResult(result, System.currentTimeMillis().toString(), exportParams, options, metadata)
+                        saveNativeResult(result, System.currentTimeMillis().toString(), exportParams, options, metadata, meterEv = task.request.meterEv)
                     }
                     // 导出后回读文件本身：位置到底写没写进去，立刻有结论。
                     val geoInFile = runCatching {
@@ -2273,6 +2367,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     renderProgress = null
                     renderStage = ""
+                    ExportNotification.cancel(app)
                     exportCancelRequested = false
                     isExportCommitCompleted = false
                     isExporting = false
@@ -2315,11 +2410,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         progress = { stage, percent ->
                             renderStage = exportStageLabel(stage)
                             renderProgress = max(renderProgress ?: 8f, 8f + percent * .86f).coerceAtMost(94f)
+                            ExportNotification.update(app, null, null, percent)
                         },
                         frozen = frozen,
                     ) { pixels, metadata, task ->
                         activeExportTask = task
-                        saveNativeResult(pixels, frozen.submittedAt.toString(), frozen.edit.toParams(), frozen.options, metadata, uri)
+                        saveNativeResult(pixels, frozen.submittedAt.toString(), frozen.edit.toParams(), frozen.options, metadata, uri, frozen.meterEv)
                     }
                     append("任务重新导出: ${output.width}×${output.height} → ${output.path}")
                     renderProgress = 100f
@@ -2345,6 +2441,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     renderProgress = null
                     renderStage = ""
+                    ExportNotification.cancel(app)
                     exportCancelRequested = false
                     isExportCommitCompleted = false
                     isExporting = false
@@ -2399,6 +2496,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                 }
                             } else {
                                 val p = input.params.toParams()
+                                // 联系表同样用本帧冻结的测光 EV，不走读会话活成员的 grade(p)。
+                                val tableGrade = EditorGrade.from(p, input.meterEv)
                                 val geometry = JSONObject(p.openJson(input.evidence.width.coerceAtLeast(1), input.evidence.height.coerceAtLeast(1)))
                                 val crop = minOf(geometry.optDouble("geometry_crop_w", 1.0), geometry.optDouble("geometry_crop_h", 1.0)).coerceAtLeast(.01)
                                 val resolution = kotlin.math.ceil(input.requestedEdge / crop).toInt().coerceAtLeast(1)
@@ -2412,7 +2511,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                     val cached = lease
                                     if (cached != null) withContext(Dispatchers.IO) {
                                         com.spektralab.android.data.export.TableExportSession.checkSourceSize(cached.width, cached.height)
-                                        bitmap = com.spektralab.android.data.export.Rgba16Bitmap.convert(cached, grade(p), ::checkExportCancellation)
+                                        bitmap = com.spektralab.android.data.export.Rgba16Bitmap.convert(cached, tableGrade, ::checkExportCancellation)
                                     } else withContext(engineDispatcher) {
                                         RenderAdmission.check(app); needsRestore = true
                                         openExportSource(e, uri, p, resolution, "sRGB", options)
@@ -2422,7 +2521,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                             withContext(Dispatchers.IO) {
                                                 if (cacheRequest != null) renderCache.store(cacheRequest, uri, result, ::checkExportCancellation)
                                                 com.spektralab.android.data.export.TableExportSession.checkSourceSize(result.width, result.height)
-                                                bitmap = com.spektralab.android.data.export.Rgba16Bitmap.convert(result, grade(p), ::checkExportCancellation)
+                                                bitmap = com.spektralab.android.data.export.Rgba16Bitmap.convert(result, tableGrade, ::checkExportCancellation)
                                             }
                                         } } finally { tableNativeRendering = false }
                                     }
@@ -2581,10 +2680,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         currentUri = uri
         smartMessage=""
         clearPhotoState()
-        params = EditorParams()
+        params = freshParams()
         busy = true
         val importStyle=smartStyle
-        val autoDevelop=smartAutoEnabled
+        val autoDevelop=smartAutoEnabled && !com.spektralab.android.ui.components.UiPrefs.isLutMode
         photoLoadJob = viewModelScope.launch {
             try {
                 engineTasks.onEngine {
@@ -2615,11 +2714,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         if (saved != null) {
                             params = saved
+                            // 切到 LUT 模式后，老侧车里的胶片库存/人工效果一律中性化兜底，只保留几何、片边、日期与调色。
+                            if (com.spektralab.android.ui.components.UiPrefs.isLutMode) params.neutralizeFilmForLut()
                             cropAspect = if (saved.cropW >= 1f && saved.cropH >= 1f) "原始" else "自定义"
                             append("已恢复上次编辑")
                         } else {
-                            params = EditorParams()
+                            params = freshParams()
                             resetGeometry()
+                            // LUT 模式：新照片在「导入后自动套用」开启时带上当前选中的 LUT 与强度；
+                            // 侧车已存的老照片不覆盖，自动套用关闭时也不强制挂。
+                            if (com.spektralab.android.ui.components.UiPrefs.isLutMode && lutAutoEnabled) {
+                                params.lutId = selectedLutIdState
+                                params.lutAmount = lutAmountState
+                            }
                             // 片边默认关（和纯净原版一致）：新照片打开时不再擅自打开片边，日期由 App 画在画面内。
                             // 画幅编号也不再按整卷预排：留在 0 就是这一张自己随机到的那一号
                             // （EditorParams 新建时已经掷好，落在侧车里），用户之后开片边用的就是它。
@@ -2838,7 +2945,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val options = captureExportOptions()
         autoSnapshot = AutoModeStore.Snapshot(
             enabled = true,
-            autoDevelop = smartAutoEnabled,
+            // 与开图口径一致：LUT/旁路模式下不跑胶片智能配光，新片走冻结参数并挂当前选中的 LUT。
+            autoDevelop = smartAutoEnabled && !com.spektralab.android.ui.components.UiPrefs.isLutMode,
             recipeId = smartRecipeId,
             styleId = smartStyle.id,
             frozenParamsJson = frozenParams.toJson().toString(),
@@ -2993,6 +3101,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     lease.close()
                     withContext(Dispatchers.Main.immediate) {
                         autoRunning = false
+                        ExportNotification.cancel(app)
                         if (autoModeEnabled) autoMessage = "本轮已出 ${autoCompleted} 张"
                     }
                 }
@@ -3010,10 +3119,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             uri, queryDisplayName(uri) ?: "photo", edit, options,
             ::checkExportCancellation,
             beforeNative = { RenderAdmission.check(app) },
-            progress = { stage, _ -> renderStage = "自动冲印：${exportStageLabel(stage)}" },
+            progress = { stage, percent ->
+                renderStage = "自动冲印：${exportStageLabel(stage)}"
+                ExportNotification.update(app, null, null, percent)
+            },
         ) { result, metadata, task ->
             activeExportTask = task
-            saveNativeResult(result, "auto-${System.nanoTime()}", prepared, options, metadata, uri)
+            saveNativeResult(result, "auto-${System.nanoTime()}", prepared, options, metadata, uri, task.request.meterEv)
         }
         activeExportTask = null
         AutoModeStore.markDone(app, uri.toString())
@@ -3026,7 +3138,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** 按开启时冻结的口径显影：自动显影开=套选中智能配方；关=套冻结胶片/相纸与各级参数。 */
     private suspend fun resolveAutoParams(uri: Uri, snapshot: AutoModeStore.Snapshot): EditorParams? {
         // 已有侧车（手动/历史）优先保留，不被自动口径覆盖。
-        EditStore.load(app, uri)?.let { return it }
+        // LUT/旁路模式：老侧车可能残留胶片链字段，出口中性化兜底，口径与开图/批量导出一致。
+        EditStore.load(app, uri)?.let { stored ->
+            if (com.spektralab.android.ui.components.UiPrefs.isLutMode) stored.neutralizeFilmForLut()
+            return stored
+        }
         val catalog = withContext(Dispatchers.Main.immediate) { films.toList() to papers.toList() }
         if (catalog.first.isEmpty() || catalog.second.isEmpty()) return null
         val rawSource = withContext(Dispatchers.IO) {
@@ -3036,7 +3152,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         try {
             val analysis = withContext(Dispatchers.Default) { SmartDevelop.analyze(bitmap) }
             val suggested = when {
-                snapshot.autoDevelop -> {
+                snapshot.autoDevelop && !com.spektralab.android.ui.components.UiPrefs.isLutMode -> {
                     val recipe = snapshot.recipeId.takeIf { it.isNotEmpty() }?.let { id ->
                         withContext(Dispatchers.IO) { EditPresetStore.load(app).presets.firstOrNull { it.id == id } }
                     }
@@ -3060,6 +3176,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } ?: return null
             if (!currentCoroutineContext().isActive) return null
+            // LUT/旁路模式：智能建议或冻结参数里的胶片链残留一并中性化，保留 LUT/曝光/几何/日期/调色。
+            if (com.spektralab.android.ui.components.UiPrefs.isLutMode) suggested.neutralizeFilmForLut()
             return withContext(Dispatchers.IO) { EditStore.saveIfAbsent(app, uri, suggested) }
         } finally { bitmap.recycle() }
     }
@@ -3354,11 +3472,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         isExportCommitCompleted = false
         renderProgress = 0f
         renderStage = "准备批量导出"
+        ExportNotification.update(app, 1, batchPhotos.size, 0f)
         saveCurrentSidecar()
         val activeUri = currentUri
         val activeParams = EditSnapshot.capture(params).toParams()
+        // LUT 模式下，从侧车读回的目标片可能残留上一轮胶片模式的库存/颗粒/光晕/片边等配方。
+        // 与开图会话 openPhoto 的中性化兜底保持一致：批量导出前就地中性化，避免残留胶片字段
+        // 把目标片带进 native 胶片链路（旁路测光也会因此被跳过）。几何/片边/日期/调色/曝光保留。
+        val batchLutMode = com.spektralab.android.ui.components.UiPrefs.isLutMode
         val batchEdits = batchPhotos.associateWith { uri ->
-            (if (uri == activeUri) activeParams else EditStore.load(app, uri))?.let(EditSnapshot::capture)
+            (if (uri == activeUri) activeParams else EditStore.load(app, uri))?.let { stored ->
+                if (batchLutMode) stored.neutralizeFilmForLut()
+                EditSnapshot.capture(stored)
+            }
         }
         viewModelScope.launch {
             engineTasks.onEngine("batch-export") {
@@ -3369,7 +3495,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     // Resolve missing smart edits before any output; later sidecar writes cannot change this batch.
                     val edits = batchPhotos.associateWith { uri ->
                         batchEdits[uri] ?: EditSnapshot.capture(
-                            ensureSmartParams(uri, batchSmartStyle, batchAutoDevelop) ?: EditorParams()
+                            (ensureSmartParams(uri, batchSmartStyle, batchAutoDevelop) ?: EditorParams())
+                                .also { if (batchLutMode) it.neutralizeFilmForLut() }
                         )
                     }
                     for ((i, uri) in batchPhotos.withIndex()) {
@@ -3387,12 +3514,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             uri, queryDisplayName(uri) ?: "photo", edits.getValue(uri), options,
                             ::checkExportCancellation,
                             beforeNative = { needsRestore = true; e.park(); RenderAdmission.check(app) },
-                            progress = { stage, _ ->
+                            progress = { stage, percent ->
                                 renderStage = "第 ${i + 1}/${batchPhotos.size} 张：${exportStageLabel(stage)}"
+                                ExportNotification.update(app, i + 1, batchPhotos.size, percent)
                             },
                         ) { result, metadata, task ->
                             activeExportTask = task
-                            saveNativeResult(result, "$batchTs-$i", photoParams, options, metadata, uri)
+                            saveNativeResult(result, "$batchTs-$i", photoParams, options, metadata, uri, task.request.meterEv)
                         }
                         activeExportTask = null
                         val dimensions = "${output.width}×${output.height}"
@@ -3436,6 +3564,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         isBatchExporting = false
                         renderProgress = null
                         renderStage = ""
+                        ExportNotification.cancel(app)
                         exportCancelRequested = false
                         isExportCommitCompleted = false
                         resumePreview(interruptedPreview)
@@ -3865,23 +3994,23 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // 按当前格式导出渲染结果（TIFF 走 16-bit，其余走 8-bit JPEG/PNG）。
     private fun saveNativeResult(result: Rgba16Source, suffix: String, editParams: EditorParams, options: ExportOptions,
                                  metadata: ExportMetadata = ExportMetadata.from(sourceExif, options.keepCapture, options.keepLocation),
-                                 sourceUri: Uri? = currentUri): String {
+                                 sourceUri: Uri? = currentUri, meterEv: Float = 0f): String {
         // 原片这次读不到位置（选择器授权已失效/脱敏）时，用「导入/打开时读到并存下的那份」和
         // 「打开照片时读到的 EXIF」补上，保证界面上看到的坐标一定会写进文件。
         val sidecarGeo = if (options.keepLocation) ExportMetadata.from(sourceExif, false, true).attributes else emptyMap()
         val effective = if (options.keepLocation)
             metadata.withFallback(GeoTagStore.load(app, sourceUri)).withFallback(sidecarGeo)
         else metadata
-        return measureExport("encode_publish_${options.format}") { encodeNativeResult(result, suffix, editParams, options, effective, sourceUri) }
+        return measureExport("encode_publish_${options.format}") { encodeNativeResult(result, suffix, editParams, options, effective, sourceUri, meterEv) }
     }
 
     private fun encodeNativeResult(result: Rgba16Source, suffix: String, editParams: EditorParams, options: ExportOptions, metadata: ExportMetadata,
-                                   sourceUri: Uri? = currentUri): String {
+                                   sourceUri: Uri? = currentUri, meterEv: Float = 0f): String {
         // 无片边（或全景片边）时日期由 App 按像素画：这里把同一份印记渲染成一条带，
         // 交给逐行写入器混合，导出成片才和预览一致（否则屏幕上有日期、文件里没有）。
         val imprint = com.spektralab.android.core.model.DateImprintPaint.overlay(result.width, result.height, editParams)
         try {
-            return encodeNativeRows(result, suffix, editParams, options, metadata, imprint, sourceUri)
+            return encodeNativeRows(result, suffix, editParams, options, metadata, imprint, sourceUri, meterEv)
         } finally {
             imprint?.recycle()
         }
@@ -3889,25 +4018,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun encodeNativeRows(result: Rgba16Source, suffix: String, editParams: EditorParams, options: ExportOptions,
                                  metadata: ExportMetadata, imprint: com.spektralab.android.core.model.DateImprintPaint.Overlay?,
-                                 sourceUri: Uri? = currentUri): String {
+                                 sourceUri: Uri? = currentUri, meterEv: Float = 0f): String {
+        // 导出 grade 必须用随请求冻结的本帧 meterEv；不能走 grade(editParams)——那里面的测光 EV
+        // 取自开图会话内存缓存，批量导出逐帧不重走开图，上一张 RAW 的测光会漏到后面的位图片上整片过曝。
+        val exportGrade = EditorGrade.from(editParams, meterEv)
         // 除 sRGB 之外的文件色域，像素已由 FinishedPhoto 转好，这里只负责把对应 ICC 写进文件。
         val icc = options.colorSpace.takeUnless { it == "sRGB" }?.let { com.spektralab.android.core.color.OutputIcc.generate(it) }
         val taken = metadata.takenMillis()
         if (options.format == "HEIF") {
             return exportPublisher(taken).write("${exportBaseName(sourceUri, options, editParams)}.heic", "image/heif") {
-                com.spektralab.android.data.export.HeifOutput.write(app, result, grade(editParams),
+                com.spektralab.android.data.export.HeifOutput.write(app, result, exportGrade,
                     options.jpegQuality, it, ::checkExportCancellation, metadata)
             }
         }
         if (options.format == "PNG") {
             return exportPublisher(taken).write("${exportBaseName(sourceUri, options, editParams)}.png", "image/png") {
-                com.spektralab.android.data.export.PngRowWriter.write(result, grade(editParams), it,
+                com.spektralab.android.data.export.PngRowWriter.write(result, exportGrade, it,
                     ::checkExportCancellation, metadata, imprint, icc)
             }
         }
         if (options.format == "JPEG" && com.spektralab.android.data.export.JpegRowWriter.available) {
             return exportPublisher(taken).write("${exportBaseName(sourceUri, options, editParams)}.jpg", "image/jpeg") {
-                com.spektralab.android.data.export.JpegRowWriter.write(app, result, grade(editParams), options.jpegQuality,
+                com.spektralab.android.data.export.JpegRowWriter.write(app, result, exportGrade, options.jpegQuality,
                     it, ::checkExportCancellation, metadata, imprint, icc)
             }
         }
@@ -3915,15 +4047,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val profile = icc ?: readSrgbIcc()
             return exportPublisher(taken).write("${exportBaseName(sourceUri, options, editParams)}.tiff", "image/tiff") {
                 if (options.tiffDeflate) {
-                    com.spektralab.android.data.export.DeflatedTiffWriter.write(app, result, grade(editParams), profile,
+                    com.spektralab.android.data.export.DeflatedTiffWriter.write(app, result, exportGrade, profile,
                         it, ::checkExportCancellation, metadata, imprint)
                 } else {
-                    TiffWriter.writeNative(result, grade(editParams), profile, it, ::checkExportCancellation,
+                    TiffWriter.writeNative(result, exportGrade, profile, it, ::checkExportCancellation,
                         metadata, imprint)
                 }
             }
         }
-        val bitmap = com.spektralab.android.data.export.Rgba16Bitmap.convert(result, grade(editParams), ::checkExportCancellation)
+        val bitmap = com.spektralab.android.data.export.Rgba16Bitmap.convert(result, exportGrade, ::checkExportCancellation)
         try { return saveBitmap(bitmap, suffix, options, metadata, editParams, sourceUri) } finally { bitmap.recycle() }
     }
 

@@ -481,12 +481,26 @@ private fun HomeFloatingCluster(
     modifier: Modifier = Modifier,
 ) {
     val green = MaterialTheme.colorScheme.primary
-    val recipe = vm.smartRecipe?.name ?: vm.smartStyle.title
-    val recipeState = when {
-        vm.smartImportRunning -> "准备 ${vm.smartImportCompleted}/${vm.smartImportTotal} 张照片"
-        vm.smartAutoEnabled -> "自动分析配光与调色"
-        // 三个分支都控制在 9 字上下（≈95dp），否则 126dp 文字区放不下要被截断。
-        else -> "已关闭，可手动应用"
+    val lutMode = UiPrefs.isLutMode
+    val lutName = vm.luts.items.firstOrNull { it.id == vm.selectedLutId }?.name
+        ?: vm.luts.items.firstOrNull { it.id == vm.params.lutId }?.name
+        ?: ""
+    val (chipTitle, chipName, recipeState) = when {
+        lutMode -> Triple(
+            "LUT 滤镜",
+            lutName.ifBlank { "未选择" },
+            if (lutName.isBlank()) "未选择，可导入 .cube" else "已套用到接下来的照片"
+        )
+        else -> {
+            val r = vm.smartRecipe?.name ?: vm.smartStyle.title
+            val state = when {
+                vm.smartImportRunning -> "准备 ${vm.smartImportCompleted}/${vm.smartImportTotal} 张照片"
+                vm.smartAutoEnabled -> "自动分析配光与调色"
+                // 三个分支都控制在 9 字上下（≈95dp），否则 126dp 文字区放不下要被截断。
+                else -> "已关闭，可手动应用"
+            }
+            Triple("智能配方", r, state)
+        }
     }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -515,13 +529,13 @@ private fun HomeFloatingCluster(
                 shape = RoundedCornerShape(30.dp), color = green.copy(alpha = .72f),
                 contentColor = Color.White, tonalElevation = 0.dp, shadowElevation = 4.dp) {
                 HomeClusterHalf(enabled = enabled, green = green, height = null, onClick = onSmart,
-                    description = "智能配方 $recipe") { pressed ->
+                    description = "$chipTitle $chipName") { pressed ->
                     val fg = if (pressed) green else Color.White
                     Icon(Icons.Rounded.Palette, null, Modifier.size(21.dp), tint = fg)
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.width(RecipeTextWidth), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         // 配方名全称可能超过框体：超出的部分循环滚动显示（不超出就不动）。
-                        Text("智能配方 · $recipe", fontSize = 12.sp, lineHeight = 15.sp,
+                        Text("$chipTitle · $chipName", fontSize = 12.sp, lineHeight = 15.sp,
                             fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
                             overflow = TextOverflow.Clip, color = fg,
                             modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE))

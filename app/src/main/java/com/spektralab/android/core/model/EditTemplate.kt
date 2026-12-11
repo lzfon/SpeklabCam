@@ -16,6 +16,7 @@ enum class EditGroup(val key: String, val fields: Set<String>) {
         "halation_boost_ev", "halation_model_version", "halation_headroom_ev", "antihalation_removed",
         "dir_couplers_active", "dir_couplers_amount", "extended_dynamic_range", "camera_filter")),
     PRINT("print", setOf("print_exposure", "m_filter_shift", "y_filter_shift", "glare_active", "glare_amount", "preflash_exposure")),
+    LUT("lut", setOf("lut_id", "lut_amount")),
     LIGHT("light", setOf("grade_exposure", "contrast", "brightness", "highlights", "shadows", "black_point", "white_point")),
     CURVES("curves", setOf("tone_curves")),
     COLOR("color", setOf("temperature", "tint", "saturation", "color_adjustments", "channel_mixer", "color_wheels",
@@ -24,10 +25,18 @@ enum class EditGroup(val key: String, val fields: Set<String>) {
     GEOMETRY("geometry", setOf("quarter_turns", "flip_h", "flip_v", "rotation_deg", "crop_x", "crop_y", "crop_w", "crop_h")),
     FRAME("frame", setOf("overscan_active", "overscan_format", "overscan_mode", "overscan_gate", "overscan_holes",
         "overscan_carrier", "overscan_fog", "overscan_leaks", "date_imprint_active", "date_imprint_style",
-        "date_imprint_placement", "date_imprint_corner", "date_imprint_size", "date_imprint_ev", "date_imprint_inset_x", "date_imprint_inset_y"));
+        "date_imprint_placement", "date_imprint_corner", "date_imprint_size", "date_imprint_ev", "date_imprint_inset_x", "date_imprint_inset_y")),
+    // LUT / 数字调色模式没有片边（overscan），只复制日期后背样式。
+    DATE("date", setOf("date_imprint_active", "date_imprint_style", "date_imprint_placement", "date_imprint_corner",
+        "date_imprint_size", "date_imprint_ev", "date_imprint_inset_x", "date_imprint_inset_y"));
 
     companion object {
-        val DEFAULT: Set<EditGroup> = entries.toSet() - setOf(GEOMETRY, FRAME)
+        // 胶片配方：除「构图与旋转」外默认全选（片边与日期随配方走）；LUT/DATE 两组只在数字调色模式出现。
+        val DEFAULT: Set<EditGroup> = entries.toSet() - setOf(GEOMETRY, LUT, DATE)
+        // LUT / 数字调色模式：胶片链路四组不可复制，只保留 LUT、调色、构图与日期相关组。
+        val LUT_COPY_GROUPS: Set<EditGroup> = setOf(LUT, LIGHT, CURVES, COLOR, VIGNETTE, GEOMETRY, DATE)
+        // 数字调色模式同样除「构图与旋转」外默认全选。
+        val LUT_COPY_DEFAULT: Set<EditGroup> = LUT_COPY_GROUPS - GEOMETRY
         // Per-photo analysis, resolved camera data, dates and random identities never travel.
         val LOCAL_FIELDS = setOf("smart_develop_style", "smart_develop_summary", "smart_develop_version",
             "overscan_edge_text", "overscan_frame_number", "overscan_camera_seed", "overscan_frame_seed",
@@ -133,6 +142,7 @@ class EditTemplate private constructor(val groups: Set<EditGroup>, private val v
                         "quarter_turns" -> 0.0..3.0
                         "rotation_deg" -> -45.0..45.0
                         "vignette_amount", "vignette_size", "vignette_feather" -> 0.0..100.0
+                        "lut_amount" -> 0.0..100.0
                         "scene_latitude_highlight_knee", "scene_latitude_shadow_knee" -> -32.0..32.0
                         "scene_latitude_highlight_room", "scene_latitude_shadow_room", "scene_latitude_max_lift" -> 0.0..32.0
                         "scene_latitude_rolloff" -> .01..32.0

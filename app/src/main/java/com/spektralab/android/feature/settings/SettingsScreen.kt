@@ -161,6 +161,14 @@ internal fun SettingsBody(controller: SettingsController,
             "列缝 6dp。效果图缩略图长边 512，两列下几乎一比一显示，三列下等比缩小，都不会更糊。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
+        Section("工作模式")
+        Choice("显影模式", listOf(
+            UiPrefs.MODE_SPEKLAB to "胶片配方 · 智能显影",
+            UiPrefs.MODE_LUT to "LUT 滤镜 · 调色 + 3D LUT"),
+            UiPrefs.editMode, true) { UiPrefs.updateEditMode(it) }
+        Text("胶片配方模式沿用现有内置风格与我的配方；LUT 模式下配方菜单换成 LUT 预设，默认关闭胶片模拟，只保留影调、色彩、暗角与裁剪等调色模块。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
         Section("预览")
         Choice("预览质量（长边）", AppSettings.PREVIEW_EDGES.map { it.toString() to "${it} px" },
             value.previewLongEdge.toString(), editable) {

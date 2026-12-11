@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.spektralab.android.EditorTab
 import com.spektralab.android.R
 import com.spektralab.android.ui.components.DarkroomChrome
+import com.spektralab.android.ui.components.UiPrefs
 
 /**
  * 底栏页签：调参 / 暗房 / 调色。
@@ -46,14 +47,16 @@ internal fun EditorNavigationBar(
     enabled: Boolean,
     onSelect: (EditorTab) -> Unit,
     onRetap: (EditorTab) -> Unit = onSelect,
+    filmOff: Boolean = false,
 ) {
     // 与 DarkroomBottomBar 同一套尺寸与配色，三个格子等宽等距。
-    val selectedIndex = barTabs.indexOf(selected).coerceAtLeast(0)
+    val tabs = barTabs.filter { !(UiPrefs.isLutMode && filmOff && it == EditorTab.Darkroom) }
+    val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).navigationBarsPadding()) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f), thickness = .5.dp)
         Row(Modifier.fillMaxWidth().height(64.dp).background(DarkroomChrome.navigation).selectableGroup()) {
             // 点已经停着的那个一级页签 = 整体折叠 / 直接打开上次的参数菜单，交给 onRetap。
-            barTabs.forEachIndexed { i, tab ->
+            tabs.forEachIndexed { i, tab ->
                 BottomSlot(
                     Modifier.weight(1f).fillMaxHeight(), tab.label, tab.icon,
                     selectedIndex == i, enabled,
@@ -95,8 +98,10 @@ internal fun EditorNavigationRail(
     onRetap: (EditorTab) -> Unit = onSelect,
     onExport: () -> Unit = {},
     onCapture: () -> Unit = {},
+    filmOff: Boolean = false,
 ) {
     NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+        val tabs = barTabs.filter { !(UiPrefs.isLutMode && filmOff && it == EditorTab.Darkroom) }
         // 拍摄入口留在侧栏最上面：平板 / 横屏没有控制条那一行。
         NavigationRailItem(
             selected = false,
@@ -112,7 +117,7 @@ internal fun EditorNavigationRail(
                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
             )
         )
-        barTabs.forEach { tab ->
+        tabs.forEach { tab ->
             railItem(tab, selected, onSelect, onRetap)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))

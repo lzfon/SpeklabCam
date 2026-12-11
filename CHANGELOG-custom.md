@@ -14,6 +14,35 @@
   作者本机旧包数据已用 `run-as` + tar 全量迁移进新包（编辑历史、配方、设置均在）。
 - Java/Kotlin 包名 `com.spektralab.android` 与上游版权头保持不变。
 
+## LUT 试验分支（2026-12-10）
+
+- 分支 `feat/lut-coreswap`，包名 `com.spektralabcam.lut`，应用名「SpekLab相机 LUT」，独立签名库
+  （`C:\dev\speklabcam-lut-keystore`），与主线 `com.spektralabcam.android` 可在同一台手机并存安装。
+  本线版本计数器与主线互不相干：`versionCode` 从 1 起，`versionName` 带 `-lut.N` 后缀。
+- LUT 三维表内核换成像素工坊安卓版 `engine/Lut.kt` 的纯 JVM 实现（落在 `core/color/Lut3D.kt`）：
+  `LutParser` 认 `.cube/.3dl/.vlt`、`DOMAIN_MIN/MAX`、`LUT_3D_INPUT_RANGE`，尺寸缺失时按样本数开立方反推，
+  12/16 位整数按最大值归一；`LutInstance` 先按 domain 归一再三线性插值，按强度与原色线性混合。
+  不写 native、不查纹理、通道间无空间邻域采样。
+- LUT 时机收到调色链末端：CPU 逐像素路径在 `gradeAt` 收尾，native 行缓冲在 `nativeRows`/`nativeArgbRows`
+  出口收尾，每条路径只作用一次，避免显示条带与导出走 native 时漏挂或重复挂。
+- 界面沿用 1.4.22–1.4.38 那套 LUT 模式（设置页工作模式开关、智能显影面板换 LUT 库、菜单隐藏项、
+  首页悬浮簇显 LUT 名），**不带**该线的测光校正 / 宽容度 / 降噪 / SpotSuppress。
+- 1.4.44-lut.2：53,634,349 B，SHA-256 `5533F39CAD893164A1024B8437A8B4033E2508719C874928C9F948D6E39E5B20`。
+- 1.4.44-lut.3：恢复旁路 RAW 的自动测光校正（1.4.33 那套 App 层测光，本分支先前按「不带 1.4.22–1.4.38」口径整块排除，
+  导致 RAW 进门发灰）。面板挂在「调色 → 测光」，排在「影调」左边：自动测光校正开关（默认开）+ 测光方法三档 + 读数。
+  三档共用同一次测量：均衡测光 = p1–p99 截尾几何平均锚中灰 0.184；保护高光 = 在其基础上要求 p99 落到 0.90 以下（取更暗）；
+  保护阴影 = 要求 p1 抬到 0.006 以上（取更亮）；三档均限幅 ±3EV。增益只接 `autoMetering && filmOff && ProPhoto 线性源`
+  三条同时成立，胶片段仍由引擎自己测光，两套不叠加。53,650,751 B，SHA-256 `8600EE427A1038FA908F73BFFC2D639E123C324CCA728D9AACF017627EAE856B`。
+- 1.4.44-lut.4：测光面板去掉说明段，只留开关、方法下拉与读数；测光药丸改为「RAW + 数字旁路」双重门控，
+  开胶片模拟时调色菜单不再出现测光（胶片段由引擎测光，面板本是空操作）。53,650,737 B，
+  SHA-256 `937CC464526EDEF15F893F7E9AA9FA28C42E959D39CA3441EEFE52AC47BA75BE`。
+- 1.4.44-lut.5：测光面板删掉读数行（连同上版已删的说明段，面板只剩开关 + 方法下拉，不再报「+3.00 EV」）；
+  智能显影页两处标题去掉「当前模式：」前缀，直接显示「智能配方」/「LUT 滤镜」。工具箱按 1.4.25 口径改造，
+  且只在 LUT 模式生效：删掉「编辑配方」入口，「复制配方」改「复制调色」；复制页标题随模式变「复制调色」，
+  勾选组限定为 调色/曲线/色彩/暗角/构图/片边 六组（默认勾前四组），隐藏配方名称、自定义描述、
+  「复制并保存为我的配方」三项。胶片模拟模式仍保留原「编辑配方」+「复制配方」与存为配方开关，口径不变。
+  53,651,160 B，SHA-256 `645811CDCBA53837746F64374F58D68A625F8617C02586B6305DC863E2E3721A`。
+
 ## 版本口径（2026-11-24 重新定义）
 
 - 对外版本号用语义化 SemVer 2.0：`MAJOR.MINOR.PATCH`；`versionName` **只用干净短号**（`1.0.0`），不带 `+` 后缀——
@@ -1214,3 +1243,139 @@ unCatching 吞掉，同一块里的 write/play 被跳过，等于从没出声。
 - **改动文件**：`feature/home/HomeScreen.kt`（开关标题文案）；`feature/editor/EditorViewModel.kt`、`data/auto/AutoModeStore.kt`（注释别名清理）；`app/build.gradle.kts`：versionCode 1059→**1060**，versionName 1.4.41→**1.4.42**。
 - **核验**：main 树不含 `LutController/LutResolver/LutLibrary/Lut3D/SourceDenoise/SpotSuppress` 等 LUT 功能线 Kotlin 源码；待推送 19 个提交均属上述两段已测试范围；离线编译通过，签名与既有证书一致。
 - 遗留：archive 功能线仍不合并；4 个 presets json 仍未跟踪；进程被系统回收后的完整恢复路径待后台长跑复核。
+
+## 1.4.43 / 1061（2026-12-09）USB 触摸对焦连发 0x2019 掉线修复
+
+- **背景**：真机取证（PLJ110 + Z50，logcat `SpekLabTether`）：单发、300ms 以上间隔点对焦回 `0x2001`；150ms 左右连发时第 3 发在上一发 AF 驱动刚回 2ms 即进机身，回 `0x2019 DeviceBusy`。旧逻辑把忙态当「写法不认」继续扫候选，残余包清不掉就进程拉黑 `touchAfBanned`、触发自愈重开会话，取景关闭后未重新拉起，预览留黑。
+- **修复**（`NikonUsbTether.kt`）：
+  - 点对焦串行闸：`focusMutex` + `focusBusy` + `pendingFocus`，同一时刻只放一发点对焦进机身；上一发未完成时新来的触点只保留最后一个，不叠命令；闸口内按到达顺序补处理排队触点；
+  - 忙态单列：`0x2019 DeviceBusy` 不换候选、不标污染、不拉黑，退避 `FOCUS_BUSY_BACKOFF_MS=400ms` 后用同一命令同一触点重试一次，仍忙即收手；
+  - 硬拒绝才扫尾：只有 `HARD_REJECT_CODES`（0x2002/0x2005/0x2006/0x200f/0x201d/0xa00b）计入「写法不认」，全部候选失败后才置 `touchAfBanned`；传输层坏（bulk/endpoint/attached）或无响应直接收手；
+  - 沉降间隔：一发成功驱动 AF 后留 `FOCUS_SETTLE_MS=300ms` 再放开闸口；
+  - 自愈后重拉取景：`selfHeal()` 两处 `openOnce` 成功分支后，若 `liveWanted` 为真调 `startLiveWorker()` 重新拉起取景（内部有 `liveJob?.isActive` 守卫）。
+- **改动文件**：`data/tether/nikon/NikonUsbTether.kt`；`app/build.gradle.kts`：versionCode 1060→**1061**，versionName 1.4.42→**1.4.43**。
+- **装机核验**：无线 adb `install -r` Success；`versionCode=1061 / versionName=1.4.43`，`firstInstallTime=2026-11-24 11:49:04` 未变；签名 SHA-256 `a11fc44c…3713cc34b` 一致；离线编译 BUILD SUCCESSFUL，拉起后进程存活（pid 11296），logcat 无 FATAL / FileNotFoundException。
+- 第二包产物 53,617,526 B，SHA-256 `69834429504243EB83176D9F277FF701A64594853AE59372D19C9A214E76540B`。
+- **第三包（pendingLock 竞态收口）**：补「排空后、放开 busy 前」触点落单竞态——`pendingLock` 守护 `focusBusy ↔ pendingFocus` 配对判定，`finally` 同锁捞回漏网触点补派；产物 53,617,534 B，SHA-256 `DE1E761A3772EBA69CA8F406B37F40246676DD5BB906393CC275B155B7471527`；归档 `C:\dev\rel\自动冲印\speklabcam-1.4.43-arm64-release-signed.apk`。真机六连发全 `0x2001`，pid 14505 存活无 FATAL / USB close。
+- **打包注意**：`generateMaterialCatalog` 生成 `assets/engine/material-catalog.json`（`StockCatalog.load` 启动必读），出包不能再 `-x generateMaterialCatalog`，否则首启动 `FileNotFoundException` 闪退。
+- **待真机复测**：单发、1s/0.5s/0.3s 间隔、150ms 快连发；观察 `0x2019` 是否退避重试成功、是否还出现拉黑 / 取景关闭 / 自愈起不来；拉风箱主体忙态窗口更宽，退避阈值留待真机再调。
+- 遗留：main 与 archive 未合并；4 个 presets json 仍未跟踪；进程回收恢复待后台长跑。
+
+## 1.4.44 / 1062（2026-12-09）点对焦坐标空间修正 + 冲印通知进度改造
+
+- **点对焦坐标错位修正**（`data/tether/nikon/NikonUsbTether.kt`）：
+  - 定性：`0x9205 ChangeAfArea` 认活动传感器整幅像素空间；旧实现把归一坐标乘到预览帧 640×424 像素，数值偏小，机身把对焦点系统性摆到左上；自动区域/主体追踪模式机身忽略传入点自选主体，表面「没错」。
+  - 取景帧前导头解析 Whole Size：`probeWholeSize()` 在 `0x9203` 帧里 JPEG 起始位置之前找头，偏移 16/20 按大端/小端、宽高互换各试一种，尺寸落在 400..10000、长宽比 1.2..2.1 才采纳；第一帧解析后缓存 `wholeW/wholeH`，断连重连时清零重探。
+  - 候选顺序：`0x9205 传感器像素`（Whole Size 映射，坐标钳进 0..whole）→ `0x9205 千分比` → `0x9205 预览像素`（旧兜底）→ `0x9206 像素` → `0x9206 千分比` → `0x9205 翻转Y`。
+  - 帧头取不到合法尺寸时兜底 DX 静态 `3984×2240`，并在联机日志打一行实际采纳的尺寸 / 头字节，便于真机核对；镜像 X 翻转暂未接（待确认机身镜像状态）。
+- **冲印前台通知改造**（`engine/host/ExportNotification.kt` 新建；`RenderHostService.kt`；`feature/editor/EditorViewModel.kt`；`strings.xml`）：
+  - 去掉原固定正文「保持原始画质处理照片，可返回应用查看进度」（`export_host_working` 串已删）；标题保留「SpekLab相机 正在冲印」。
+  - 批量队列：正文 `第几张/总张数，当前照片%`，进度条按当前照片百分比走；单张导出 / 重发 / 自动冲印逐张模式：正文只显示当前完成百分比；进度未就绪时不定态进度条、不挂占位文案。
+  - 主进程三条路径（单张 `export()`、批量 `batchExport()`、自动 `processAutoPhoto`）进度回调接入通知更新，结束/finally 收回通知；批量进度回调原先忽略的单张 percent 现已取用。
+- **改动文件**：`data/tether/nikon/NikonUsbTether.kt`；`engine/host/ExportNotification.kt`（新）；`engine/host/RenderHostService.kt`；`feature/editor/EditorViewModel.kt`；`res/values/strings.xml`；`app/build.gradle.kts`：versionCode 1061→**1062**，versionName 1.4.43→**1.4.44**。
+- **装机核验**：离线编译 BUILD SUCCESSFUL；无线 adb `install -r` Success；`versionCode=1062 / versionName=1.4.44`，`firstInstallTime=2026-11-24 11:49:04` 未变；拉起后进程存活（pid 21659），logcat 无 FATAL / FileNotFoundException / StockCatalog。
+- 产物 53,617,075 B，SHA-256 `BEECDBBE56FD09395657342F9D4C36582B4CC12A3ECFB4BD0B850B7AA27B7273`；归档 `C:\dev\rel\自动冲印\speklabcam-1.4.44-arm64-release-signed.apk`。
+- **待真机复测**：① 联机取景后看日志「取景帧 Whole Size …」/「兜底 3984×2240」一行，确认帧头是否存在、宽高偏移与字节序；② 点屏幕中心/四角，机身后背对焦点应与触点同位，仍偏左上则回贴日志与对比照继续校准兜底尺寸；③ 批量导出看通知 `x/y，%` 与进度条，单张/自动冲印看只显 `%`。
+- 遗留：0x9206 按 libmtp 标注为 AfDriveCancel（无参），本仓候选表仍带坐标，待复核；23:19 自愈重开 `openDevice` 返 null 的重开失败路径尚未加固；main 与 archive 未合并；4 个 presets json 仍未跟踪。
+
+## 1.4.45 / 1063（2026-12-10）LUT 试验分支 lut.1–lut.5 并入主线
+
+- **口径**：主线 1.4.44（`422e5d7`）内容一字未改；把 `feat/lut-coreswap`（`e8f0dcf`）五笔提交里**与 LUT 有关的实现**整段合进来（`8e18e56`，`--no-ff`）。分支身份不并入：包名仍是 `com.spektralabcam.android`、应用名仍是「SpekLab相机」、签名仍是 `a11fc44c…3713cc34b`、关于页「独立身份」文案保持主线口径、`-lut.N` 版本后缀不带到主线。
+- **并入的内容**：
+  - LUT 三维表内核换成像素工坊纯 JVM 实现（`core/color/Lut3D.kt` 新建：`LutTable`/`LutParser`/`LutInstance`，认 `.cube/.3dl/.vlt`、`DOMAIN_MIN/MAX`、`LUT_3D_INPUT_RANGE`，缺失尺寸按样本数开立方反推）；`data/local/LutLibrary.kt`、`engine/LutResolver.kt`、`feature/editor/LutController.kt` 新建。
+  - LUT 收尾统一挂三处出口：`gradeAt` 末端、`nativeRows`、`nativeArgbRows`，每条路径只作用一次；`applyLutToPixels` 改每次新建局部数组，去掉共享 `lutScratch`（双线程条带会写坏）。
+  - 工作模式：`UiPrefs.MODE_LUT` + 设置页「工作模式」开关；LUT 模式下智能显影面板换成 LUT 库、菜单隐藏项、首页悬浮簇显 LUT 名；`EditorParams` 增 `lutId`/`lutAmount`（含 `toJson`/`copyAllFrom`/`fromJson` 三处序列化）。
+  - 旁路 RAW 自动测光校正：`EditorParams.autoMetering`（默认 true，键 `auto_metering`）、`EditorViewModel.measureMeteringEvs`（256px 采样、Rec.709 Y、p1–p99 截尾几何平均锚中灰 0.184、±3EV 限幅），三档方法 balanced / protect_highlights / protect_shadows 共用同一次测量；增益只在 `autoMetering && filmOff && 输入为 ProPhoto RGB` 三条同时成立时计入，胶片段仍由引擎自己测光。
+  - 面板：`GradePanel.MeteringGradeContent` 挂在「调色 → 测光」，排在「影调」左边，只有「自动测光校正」开关 + 「测光方法」下拉（说明段与读数行均已按 lut.4/lut.5 口径删掉）；`EditorMenu` 测光药丸门控为 `currentIsRaw && params.filmOff`，开胶片模拟时不出。
+  - 工具箱按 1.4.25 口径改造且只在 LUT 模式生效：去「编辑配方」、「复制配方」改「复制调色」；复制页标题随模式变，勾选组限定 调色/曲线/色彩/暗角/构图/片边（默认前四组），隐藏名称/描述/「复制并保存为我的配方」三项；胶片模式仍是原「编辑配方」+「复制配方」+ 存为配方开关。
+  - 文案：智能显影页两处标题去掉「当前模式：」前缀，只显示「智能配方」/「LUT 滤镜」。
+- **冲突处理**：仅 `app/build.gradle.kts` 冲突（applicationId / versionCode / versionName 三行），解为主线身份 + 新版本号；`strings.xml`、`EditorViewModel.kt` 自动合并后已核对两侧改动共存（1.4.44 的 Whole Size 映射与 `ExportNotification` 进度改造均在）。
+- **改动文件**：新增 `core/color/Lut3D.kt`、`data/local/LutLibrary.kt`、`engine/LutResolver.kt`、`feature/editor/LutController.kt`；改动 `ColorPipeline.kt`、`EditorGrade.kt`、`EditorParams.kt`、`EditTemplate.kt`、`EditVersion.kt`、`EditorViewModel.kt`、`TheiaRoot.kt`、`ui/AdjustmentWorkspace.kt`、`ui/EditToolsSheet.kt`、`ui/EditorMenu.kt`、`ui/EditorNavigation.kt`、`ui/EditorPreview.kt`、`ui/EditorScreen.kt`、`panels/GradePanel.kt`、`panels/ShootPanel.kt`、`home/HomeScreen.kt`、`settings/SettingsScreen.kt`、`smartdevelop/SmartDevelopUi.kt`、`ui/components/UiPrefs.kt`、`res/values/strings.xml`；`app/build.gradle.kts`：versionCode 1062→**1063**，versionName 1.4.44→**1.4.45**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,650,263 B，SHA-256 `16729838D9C7F78E16841E27E11ABF67982728B204F23E6B393F918718C222C2`；`aapt` 核对 `com.spektralabcam.android` / `1063` / `1.4.45` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\speklabcam-1.4.45-lut-merged.apk`。
+- **待真机复测**：① 智能配方模式走一遍原流程，确认 1.4.44 的点对焦定位与冲印通知进度未回退；② 设置里切到 LUT 模式，导入 `.cube` 看预览无亮点、显示条带与导出都套得上 LUT；③ LUT 模式下「调色 → 测光」只有开关+方法下拉、开胶片模拟时测光药丸消失；④ 工具箱只剩「裁剪/重置/复制调色」，复制调色页无名称/描述/存为配方三块，勾选项只有六组。
+- 遗留：lut 分支 `feat/lut-coreswap` 保留做对照，未删；main 与 archive 仍未合并；4 个 presets json 仍未跟踪。
+
+## 1.4.46 / 1064（2026-12-10）修复导出成片未带 LUT 效果
+
+- **根因**：LUT 在 `Grade` 末尾统一收尾叠加（`gradeAt` 末端 `applyLut`、`nativeRows`/`nativeArgbRows` 末端 `applyLutToSamples/Pixels`），预览路径不走身份闸门所以能看到 LUT；但导出链路判断「是否需要过调色」时，`ColorPipeline.Grade.isIdentity` 只核对白平衡/曝光/对比度/亮度/高光/阴影/黑白点/饱和度/色彩平衡/曲线/色彩调节/混色器/色轮/暗角，**没有计入已挂载的 `lut` 与 `lutAmount`**。LUT 模式下胶片/相纸被中性化、各级滑块归零，于是 `isIdentity=true`，四条导出行写入器走直通快路、完全绕过挂 LUT 的收尾方法：`Rgba16Strips.kt`（JPEG/PNG 流式条带，`Rgba16Bitmap.convert` 复用）、`FinishedRgba16Source.kt`（全画幅裁剪）、`OutputConvertedSource.kt`（色彩空间转换层）、`TiffWriter.kt`（`grade?.takeUnless { it.isIdentity }` 把 grade 置空）。结果是预览有 LUT、导出成片没有。
+- **改动**：
+  - `ColorPipeline.kt`：`isIdentity` 在既有全中性条件之外追加 `&& (lut == null || lutAmount <= 0f)`。无 LUT 时谓词仍为 identity，行为不变；挂了非零 LUT 时四条导出行都走带 LUT 收尾的 `gradeAt/nativeRows/nativeArgbRows`。`grade()` 私有身份早退分支不带 LUT，但被外层 `gradeAt` 包了 `applyLut`，无需改。
+  - `engine/host/RenderHostService.kt`：`onStartCommand` 开头补 `LutResolver.attach(applicationContext)`。宿主是独立 `:render` 进程，`TheiaRoot` 的 Compose 初始化跑不进去，`LutResolver.app` 为 null；当前三条 VM 导出（单张/批量/自动）`publish` 均为 null、在主进程 IO 编码未暴露，但宿主 ENCODE 阶段（`publish != null` 分支）会解析不到表，先补上这层加固。
+- **序列化核对**：`EditSnapshot` 直接封 `EditorParams.toJson()`，`lut_id`/`lut_amount` 在参数序列化与反序列化里都有，快照不丢 LUT 选择；`EditorGrade.from` 与预览 `grade()` 都经 `LutResolver.resolve(p.lutId)` 取表；自定义 `.cube` 落 `filesDir/luts/<id>.cube`、索引 `luts.json`，同 UID 跨进程可读。
+- **改动文件**：`engine/ColorPipeline.kt`、`engine/host/RenderHostService.kt`；`app/build.gradle.kts`：versionCode 1063→**1064**，versionName 1.4.45→**1.4.46**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,650,236 B，SHA-256 `50755E6D96C35E20082A7BCFDD4AECEE724B2D5F98C0546ACB0CD6729E3C3E91`；`aapt` 核对 `com.spektralabcam.android` / `1064` / `1.4.46` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.46-arm64-release-signed.apk`。
+- **待真机复测**：LUT 模式挂一张 `.cube`，导出一张成片，与预览/原片三方对照，成片应带 LUT 调色；JPEG/PNG/TIFF 三种格式与单张/批量/自动三条路径都在谓词修正覆盖范围内。
+- 遗留：尼康点对焦坐标错位未闭环；冲印通知进度改造待目视验收；main 与 archive 未合并；4 个 presets json 仍未跟踪；进程回收恢复待后台长跑。
+
+## 1.4.47 / 1065（2026-12-10）复制调色分组补 LUT 滤镜、日期样式独立成组、默认全选
+
+- **需求**（LUT 模式「复制调色」菜单）：① 之前复制不带套用的 LUT 滤镜；② LUT 模式不能套片边，末项「片边与日期样式」应只保留日期；③ 两种模式菜单除「构图与旋转」外默认全选。
+- **改动**：
+  - `core/model/EditTemplate.kt`：`EditGroup` 新增 `LUT("lut", setOf("lut_id", "lut_amount"))`（排在光线之前）与 `DATE("date", …date_imprint_*)`；LUT 模式用 `DATE` 取代胶片链路的 `FRAME`，只复制日期后背、不带 overscan 片边字段。`lut_amount` 入 0..100 取值校验。
+  - 默认集合：胶片配方 `DEFAULT` 除 `GEOMETRY` 外全选（`FRAME` 随配方走，剔除新增的 `LUT/DATE`）；数字调色 `LUT_COPY_DEFAULT = LUT_COPY_GROUPS - GEOMETRY`，即 LUT 滤镜/光线/曲线/颜色/暗角/日期样式默认全选，构图与旋转默认不选。
+  - `EditToolsSheet.kt`：可见分组按模式过滤（胶片模式隐藏 `LUT/DATE`，数字调色模式只显示 `LUT_COPY_GROUPS`）；新增两组的文案与图标映射（LUT→Filter，DATE→CalendarMonth）；分组提示语改为「构图与旋转默认不选」。
+  - `strings.xml`：新增 `edit_group_lut`「LUT 滤镜」、`edit_group_date`「日期样式」。
+- **复制链路**：`capture`/`applyTo` 按组字段通用搬移，`lut_id`/`lut_amount` 走既有快照序列化通道，无需另写迁移；同机自定义 `.cube` 随参数带到目标照片。
+- **改动文件**：`core/model/EditTemplate.kt`、`feature/editor/ui/EditToolsSheet.kt`、`res/values/strings.xml`；`app/build.gradle.kts`：versionCode 1064→**1065**，versionName 1.4.46→**1.4.47**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,651,059 B，SHA-256 `6D66B1B9BF52E87D49EDB1FB65D5AFD492E0B663E55D4D13A1C0DDC72F28488A`；`aapt` 核对 `com.spektralabcam.android` / `1065` / `1.4.47` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.47-arm64-release-signed.apk`。
+- **待真机复测**：① LUT 模式复制调色菜单首项为「LUT 滤镜」（在光线之上），勾上后目标照片带上同一 LUT 与强度；② 末项显示「日期样式」，不带片边选项；③ 两种模式进菜单时除「构图与旋转」外均为勾选；④ 胶片模式配方菜单不出现 LUT 滤镜/日期样式两组。
+- 遗留：1.4.46 导出 LUT 成片效果待三方对照；尼康点对焦坐标错位未闭环；通知进度待目视验收；4 个 presets json 仍未跟踪。
+
+## 1.4.48 / 1066（2026-12-10）拉直旋转改走会话绑定单应矩阵，按 Lightroom 口径填满裁剪
+
+- **需求**：旋转/拉直后按原图比例自动裁掉空角（口径 A：填满、接受边缘少量被裁）；滑杆拖动实时重算；结果写回编辑参数并随 sidecar 持久化。
+- **根因**：原生 `node_geometry` 把斜旋转落进与裁剪框同尺寸的固定画布，仿射映射外的源区域按零填充（Vulkan zero-fill），旋转后四角留空边；引擎 `.so` 不可重编，固定画布内没有填满缩放档位。
+- **改动**：复用既有透视校正的会话绑定通道（`NativeSceneSession` 打开时把 3×3 逆单应矩阵随源像素一起交给 `spk_open`，预览与导出同一条链路）：
+  - `core/geometry/Perspective.kt`：`make` 增加 `rotationDeg` 参数，正向链扩为 `K·Rθ·Rx·Ry·K⁻¹`；填满沿用既有四角入源二分搜索 `fill`，保证输出四角都能在源图内取到样、不再出空角。`preview` 同步把旋转传给裁剪工作区位图，所见即所得。
+  - `engine/NativeSceneSession.kt`：`Binding` 增 `rotation` 字段，`required` 计入非零旋转；解析 `android_rotation`（限 -45..45）；`engineJson` 剥离 `android_*` 与 `geometry_rotation_deg`，避免绑定矩阵与引擎几何节点各转一次。`open` 把透视+拉直合并后的逆矩阵传给原生打开。
+  - `core/model/EditorParams.kt`：`baseJson` 在非零旋转时附 `android_rotation`；`geometry_rotation_deg` 仍写引擎 JSON，仅绑定会话路径剥离。
+  - `feature/editor/EditorViewModel.kt`：进裁剪工作区时把 `rotationDeg` 一并交 `Perspective.preview`。
+- **改动文件**：`core/geometry/Perspective.kt`、`engine/NativeSceneSession.kt`、`core/model/EditorParams.kt`、`feature/editor/EditorViewModel.kt`；`app/build.gradle.kts`：versionCode 1065→**1066**，versionName 1.4.47→**1.4.48**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,050 B，SHA-256 `F43F91FD231523ECDD302DB66F8DB1EBBDB198D2A9B16C173727FA7122FF4E73`；`aapt` 核对 `com.spektralabcam.android` / `1066` / `1.4.48` / 「SpekLab相机」；`apksigner` 证书 `a11fc44c…3713cc34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.48-arm64-release-signed.apk`。
+- **真机预览复测（PLJ110，1.4.48/1066）**：扶梯场景拖滑杆到 +13.4°、+29.6°、-34.3°，画面随拖动实时重算、四边满幅、四角无零填充黑边，中心构图随角度放大（填满裁剪生效）；复位回 +0.0° 构图复原；logcat 无 FATAL / AndroidRuntime 异常。
+- **用户出片闭环（实测通过）**：① 拉直后导出成片与预览一致、无空角；② 退出程序再打开，上次旋转角度仍在；③ 重新调角度或复位都会从原图重新计算旋转/填满裁剪，再次导出仍与预览一致，应用重启后每次都能从原图重算。
+- **裁剪回写结论（方案 A 维持）**：不把填满后的中心裁剪显式回写 `cropX/Y/W/H`——只持久化 `rotationDeg`，填满缩放作为派生变换每次开图/重渲染时由 `Perspective.make` 实时重算；实测预览、导出、重启、复位四条链路一致，旧裁剪框无需改写。
+- **组合场景回归（实测通过）**：旋转叠加手动自由裁剪、旋转叠加透视校正，表现与纯拉直一致，预览/导出对齐、无跳变无空角；90° 转向、翻转未回退。拉直填满链路至此全部闭环。
+- 遗留：顺/逆时针方向按日常使用直觉，若后续发现镜像反向再翻 Rθ 的 sin 符号；尼康点对焦坐标错位未闭环；1.4.46 导出 LUT 三方对照挂账；4 个 presets json 仍未跟踪。
+
+## 1.4.49 / 1067（2026-12-11）复制调色目标默认空选，不再预选其余全部照片
+
+- **背景**：批量导出复测中，用户反馈未点「复制调色 / 复制编辑设置」，成片却出现跨片效果。静态排查：批量导出链路本身不调用任何跨片写入；唯一活着的跨片入口是编辑页复制调色（`previewEditTransfer → applyEditTransfer → saveBatch`），需两步确认、导出期间被 `canTransferEdits` 禁用。
+- **发现的易误触点**：复制调色进入目标页时，默认把除当前片外的其余照片**全部预选**为待套用对象（`chooseTemplate(copy = true)`）；导出页按钮文案是「复制编辑设置」，实际打开的正是这套默认全选的复制面板，容易被误认为导出时自动同步。
+- **改动**：`feature/editor/ui/EditToolsSheet.kt`：`chooseTemplate` 复制到其他照片时 `targetKeys` 由「其余全部照片」改为**空列表**；用户需在目标页逐行勾选，或手动点「全选」后才会套用。目标页原有的全选 / 清空 / 逐行勾选保持不变；单张套配方（`copy = false`）仍只作用当前片。
+- **改动文件**：`feature/editor/ui/EditToolsSheet.kt`；`app/build.gradle.kts`：versionCode 1066→**1067**，versionName 1.4.48→**1.4.49**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,044 B，SHA-256 `7BB2A087C98DB1C28A56A91B83FFF08E1012CE36B970D43EC1DB2E8D95AC19A0`；设备核对 `com.spektralabcam.android` / `1067` / `1.4.49`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.49-arm64-release-signed.apk`。
+- **待真机复测**：不进复制面板直接批量导出，确认各片只出自己的 LUT / 测光；若目标片仍丢 LUT 或 JPG 过曝，则问题在侧车落盘时机或成片 Grade 曝光重建（`EditorGrade.from` 未带 `exposureEv / meterEv`），另行定位。
+
+## 1.4.50 / 1068（2026-12-11）批量导出按片重测光，成片 Grade 补回手动补偿与测光 EV
+
+- **背景**：两组受控 A/B 复测（JPG+RAW、两 RAW）证实：批量导出时**当前片用内存实时参数，其余每张读自己侧车快照**，不存在跨片复制；LUT 等持久字段随侧车正确保留。唯独旁路 RAW 的自动测光校正只缓存在开图会话内存（`meteringEvs`），不落侧车，批量目标片既不重走开图、导出链路也不再测光，于是目标片丢掉测光增益；同时成片 `EditorGrade.from` 曝光只取 `gradeExposure`，手动补偿 `exposureEv` 与测光 `meterEv` 在成片里同样被丢。
+- **改动**：
+  1. 测光算法从 ViewModel 抽到共享对象 `engine/AutoMetering.kt`（三档 EV：均衡 / 保护高光 / 保护阴影，±3EV 限幅，口径与预览一致），预览与导出共用。
+  2. 导出协调器 `ExportCoordinator.run` 在冻结请求前，对满足「RAW + `autoMetering` + `filmOff`」的片子半分辨率解码线性源**按片重测**一次测光 EV；解码 / 测光失败回 0 不阻断导出，取消异常原样上抛。
+  3. `ExportFrameRequest` 新增 `meterEv` 字段（schema 6→7，旧任务反序列化回 0），随请求冻结到成片；本地兼容路径与隔离 host 编码路径都读这个值。
+  4. `EditorGrade.from` 曝光指数改为 `gradeExposure + exposureEv + meterEv`，与预览 `grade()` 同口径；手动曝光补偿在成片里不再丢失。
+- **改动文件**：`engine/AutoMetering.kt`（新增）、`feature/editor/EditorViewModel.kt`、`core/model/ExportFrameRequest.kt`、`data/export/ExportCoordinator.kt`、`engine/EditorGrade.kt`、`data/export/FinishedPhoto.kt`；`app/build.gradle.kts`：versionCode 1067→**1068**，versionName 1.4.49→**1.4.50**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,651,051 B，SHA-256 `1DEDED1BD9DCA768DBB48DAF96C9EB184C1E9A8231796BD9EE0BF3FF185D4427`；设备核对 `com.spektralabcam.android` / `1068` / `1.4.50`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.50-arm64-release-signed.apk`。
+- **待真机复测**：两 RAW（一张挂 LUT + 测光、一张都关）分别在两个窗口批量导出，目标片应带上自己的测光校正；单张导出手动曝光补偿应生效。JPG 目标片过曝属另一处独立问题（侧车胶片残留未中性化 / host 会话残留两候选），本版未动，继续挂账取证。
+
+## 1.4.51 / 1069（2026-12-11）旁路目标片进导出前补胶片中性化 + 导出参数审计日志
+
+- **背景**：1.4.50 装机复测未闭环——旁路/LUT 模式下目标 RAW 仍丢测光校正、JPG 目标片仍过曝；胶片模拟模式正常。1.4.50 的按片重测光与 Grade 补 EV 已接通到代码，但运行时取值是否如预期、侧车是否残留胶片字段，release 包不可 run-as、缓冲日志已轮转，缺现场证据。
+- **改动**：
+  1. data/export/ExportCoordinator.kt：目标片参数取出后，若 ilmOff（数字旁路/LUT）则与开图会话 openPhoto 一致先 
+eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/预闪/放大曝光/滤色偏移/宽容度/EDR/滤镜，几何、片边、日期、调色、曝光保留；中性化后重新冻结快照进请求。
+  2. 协调器与 FinishedPhoto.prepare 各加一条 SpkExport 只读审计日志：逐片打出 raw/filmOff/autoMetering/method/autoExposure/exposureEv/gradeExposure/printExposure/preflash/latitude/halation/edr/filter/shift/film/paper/lut/lutAmt/meterEv，以及成片 grade 曝光指数。
+- **改动文件**：data/export/ExportCoordinator.kt、data/export/FinishedPhoto.kt；pp/build.gradle.kts：versionCode 1068→**1069**，versionName 1.4.50→**1.4.51**。
+- **编译**：gradle :app:assembleRelease --offline BUILD SUCCESSFUL（未排除 generateMaterialCatalog）。产物 53,651,048 B，SHA-256 FFB35D3E9ABD2CAC054DA6C4BC4A150E235F3C2D77BC0C8B55538A70E1717246；设备核对 com.spektralabcam.android / 1069 / 1.4.51。归档 C:\dev\rel\自动冲印\speklabcam-1.4.51-arm64-release-signed.apk。
+- **待真机复测取证**：清空日志后在旁路模式各跑一遍两 RAW、JPG+RAW 批量导出，回读 SpkExport 审计行，核对目标片 meterEv 是否非 0、胶片残留字段是否已清零；若 RAW 仍暗而日志 meterEv=0，再查重测光解码是否被吞；若 JPG 仍过曝而日志残留字段已清，转向 host 会话状态残留。
+
+## 1.4.52 / 1070（2026-12-11）批量导出目标片在 LUT 模式下补胶片中性化兜底（取证定位）
+
+- **取证**：临时把 release 置为 `isDebuggable=true`（读完私有库即还原），run-as 拉取 `filesDir/export-jobs/*.json` 导出台账与 `photo-library/saved-photos.db` 侧车。台账逐片冻结了 raw/filmOff/autoMetering/method/meterEv 与完整 edit。
+- **根因**：06:56 那批目标片（飞机 RAW `IMG20261129141811.dng`、建筑 JPG `IMG20261210094344.jpg`）请求里 `film_off` 缺省（false）、挂的是上一轮胶片模式残留配方（`kodak_vision3_250d` + `kodak_2383`，颗粒/光晕/眩光/DIR/片边全开，无 LUT），`meter_ev=0`。批量导出目标片走 `EditStore.load` 直读侧车，**没有复刻 openPhoto 在 LUT 模式下的 `neutralizeFilmForLut()` 兜底**；协调器又只在已 `filmOff=true` 时才中性化、测光门控也要求 `filmOff`。于是残留胶片配方的目标片被带进 native 胶片链路（胶片库存 + 相纸 + 颗粒光晕片边），旁路测光被跳过：RAW 偏暗偏色、JPG 过曝裁切。后续 07:09 批次侧车已被开图会话中性化落盘，同片就恢复正常，佐证是侧车残留路径而非成片 Grade 链路问题。
+- **改动**：`feature/editor/EditorViewModel.kt` `batchExport()`：批量取快照时，若当前为 LUT 模式（`UiPrefs.isLutMode`），对 `EditStore.load` 读回的目标片参数就地 `neutralizeFilmForLut()`（与开图会话 2715 行同口径，几何/片边/日期/调色/曝光/LUT 选择保留）；缺记录兜底 `ensureSmartParams` 一路同样中性化后再 `EditSnapshot.capture`。胶片模式不动侧车配方。
+- **改动文件**：`feature/editor/EditorViewModel.kt`；`app/build.gradle.kts`：versionCode 1069→**1070**，versionName 1.4.51→**1.4.52**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。本包为**可调试审计包**（`isDebuggable=true`，体积 60,733,734 B，SHA-256 `D0F40726988322EDB216522BF961D02641938B23A3B0C6D79CB50E9FAEA9B110`），已装机 PLJ110（1070 / 1.4.52，flags 含 DEBUGGABLE）。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.52-arm64-release-signed.apk`。
+- **挂账**：① 最终发布前必须把 `isDebuggable` 还原为 false 并重测体积 / 哈希；② 组二竖幅建筑 RAW 测光本就关闭（`auto_metering=false`，meterEv=0），其暗剪影是否符合胶片模式口径，仍需同片胶片模式对照才能判定；③ TableExportSession（联系表）目标片侧车未走本次 LUT 中性化，待评估；④ 4 个 presets json 仍未跟踪，提交只走显式路径。
+- **待真机复测**：LUT 模式下把「胶片模式时存过配方的老片」与当前片一起批量导出，确认目标片进旁路、不再带胶片库存/颗粒/光晕/片边，RAW 目标片带上测光校正、JPG 目标片不过曝；回读 `SpkExport` 审计行核对 filmOff=true、残留字段清零。

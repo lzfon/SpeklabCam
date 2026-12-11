@@ -11,6 +11,7 @@ import com.spektralab.android.ui.components.ActionButton
 import com.spektralab.android.ui.components.OptionsDropdown
 import com.spektralab.android.ui.components.SliderRow
 import com.spektralab.android.ui.components.ToggleRow
+import com.spektralab.android.ui.components.UiPrefs
 
 // 胶片画幅 → 帧长边毫米数（引擎用它缩放颗粒/光晕微米量）。
 private val FILM_FORMAT_MM = linkedMapOf(
@@ -34,13 +35,22 @@ private val FILM_FORMAT_MM = linkedMapOf(
 //  与调色页「色彩 · 白平衡」（作用在成片上）是两件事。
 // ============================================================================
 
-/** 二级「胶片模拟」：总开关，关掉以后直接走数字调色。 */
+/** 二级「胶片模拟」：总开关。LUT 模式默认关闭、可手动开启；开启后胶片模拟效果会与 LUT 效果重叠。 */
 @Composable
 internal fun FilmSimulationContent(vm: EditorViewModel) {
-    ToggleRow("启用胶片模拟", !vm.params.filmOff) { vm.params.filmOff = !it; vm.scheduleRender() }
-    if (vm.params.filmOff) Text(
-        "已关闭胶片模拟：当前为数字调色。胶片、相纸、片边等设置原样保留，重新开启即恢复。",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val lut = UiPrefs.isLutMode
+    ToggleRow("启用胶片模拟", checked = !vm.params.filmOff) { on ->
+        vm.params.filmOff = !on
+        vm.scheduleRender()
+    }
+    when {
+        lut -> Text(
+            "胶片模拟效果会与 LUT 效果重叠。默认关闭；手动开启后套用当前兜底库存与胶片参数。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        vm.params.filmOff -> Text(
+            "已关闭胶片模拟：当前为数字调色。胶片、相纸、片边等设置原样保留，重新开启即恢复。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** 二级「前曲线」：胶片模拟之前的场景曲线（曝光域）。 */

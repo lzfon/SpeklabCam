@@ -98,6 +98,17 @@ internal fun EditorScreen(
     LaunchedEffect(homeStandEditRequest) {
         if(homeStandEditRequest>0){selectedTab=EditorTab.Adjust;showAllShootControls=false}
     }
+    // 切进 LUT：当前照片胶片链参数就地中性化（胶片模拟默认关闭）；停在暗房时回退到调参，避免落到空面板。
+    // 切回胶片模拟模式：自动打开胶片模拟开关。
+    LaunchedEffect(com.spektralab.android.ui.components.UiPrefs.isLutMode) {
+        if (com.spektralab.android.ui.components.UiPrefs.isLutMode) {
+            vm.neutralizeCurrentForLut()
+            if (selectedTab == EditorTab.Darkroom) selectedTab = EditorTab.Adjust
+        } else {
+            vm.params.filmOff = false
+            vm.scheduleRender()
+        }
+    }
     var galleryReturnTab by rememberSaveable { mutableStateOf(EditorTab.Adjust) }
     var exportHelpVisible by remember { mutableStateOf(false) }
     var paramHelpVisible by rememberSaveable { mutableStateOf(false) }
@@ -213,7 +224,7 @@ internal fun EditorScreen(
             bottomBar = {
                 if (!keyboardVisible && !expanded && !vm.isCropping && selectedTab != EditorTab.Gallery && selectedTab != EditorTab.Export) {
                     EditorNavigationBar(selectedTab, !vm.busy && !vm.isExporting && !vm.isBatchExporting,
-                        ::selectEditorTab, onRetap = ::selectEditorTab)
+                        ::selectEditorTab, onRetap = ::selectEditorTab, filmOff = vm.params.filmOff)
                 }
             }
         ) { contentPadding ->
@@ -258,7 +269,7 @@ internal fun EditorScreen(
                     }
                     expanded -> Row(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         EditorNavigationRail(destination, ::selectEditorTab, onRetap = ::selectEditorTab,
-                            onExport = { openExportMenu() }, onCapture = onOpenCamera)
+                            onExport = { openExportMenu() }, onCapture = onOpenCamera, filmOff = vm.params.filmOff)
                         Column(Modifier.weight(1f).fillMaxHeight()) {
                             if (!keyboardVisible && destination != EditorTab.Export && vm.photos.isNotEmpty()) EditorPhotoStrip(
                                 vm = vm,

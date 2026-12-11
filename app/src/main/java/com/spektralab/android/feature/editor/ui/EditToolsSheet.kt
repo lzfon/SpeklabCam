@@ -31,6 +31,7 @@ import com.spektralab.android.R
 import com.spektralab.android.core.model.*
 import com.spektralab.android.feature.editor.EditTransferPreview
 import com.spektralab.android.feature.editor.EditorViewModel
+import com.spektralab.android.ui.components.UiPrefs
 import com.spektralab.android.ui.theme.TheiaShapes
 
 /** A focused extension of the darkroom: choose fields, inspect targets, then apply once. */
@@ -38,8 +39,11 @@ import com.spektralab.android.ui.theme.TheiaShapes
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    // LUT 模式下这套工具只承担「复制调色」：配方相关三件（名称 / 描述 / 存为配方）与胶片链路四组都不出现。
+    val isLut = UiPrefs.isLutMode
     var page by rememberSaveable { mutableStateOf(if (presets) "presets" else "groups") }
-    var groups by rememberSaveable { mutableStateOf(EditGroup.DEFAULT.map { it.key }) }
+    val initialGroups = if (isLut) EditGroup.LUT_COPY_DEFAULT.map { it.key } else EditGroup.DEFAULT.map { it.key }
+    var groups by rememberSaveable { mutableStateOf(initialGroups) }
     var targetKeys by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var sourceJson by rememberSaveable { mutableStateOf<String?>(null) }
     val source = remember(sourceJson) { sourceJson?.let { EditTemplate.fromJson(org.json.JSONObject(it)) } }
@@ -68,12 +72,15 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
     }
     LaunchedEffect(page) { catalog.clearTransferMessage() }
     val selectedGroups = groups.mapNotNull { key -> EditGroup.entries.firstOrNull { it.key == key } }.toSet()
+    val visibleGroups = if (isLut) EditGroup.entries.filter { it in EditGroup.LUT_COPY_GROUPS }
+        else EditGroup.entries.filter { it != EditGroup.LUT && it != EditGroup.DATE }
     val enabled = vm.canTransferEdits && !catalog.pending
     val title = when (page) {
         "presets" -> R.string.edit_presets_title
         "save" -> R.string.edit_save_preset
         "rename" -> R.string.edit_rename_preset
         "targets" -> R.string.edit_select_targets
+        "groups" -> if (isLut) R.string.edit_copy_grade_title else R.string.edit_copy_title
         else -> R.string.edit_copy_title
     }
     val invalidTemplateMessage = stringResource(R.string.edit_template_unreadable)
@@ -104,7 +111,9 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
     fun chooseTemplate(template: EditTemplate, label: String, copy: Boolean) {
         sourceJson = template.toJson().toString()
         sourceName = label
-        targetKeys = if (copy) vm.photos.filter { it != vm.currentUri }.map(Uri::toString)
+        // 复制到其他照片时默认不预选任何目标：避免一进来就把其余照片全选成待套用对象，
+        // 需要用户在目标页逐行勾选（或手动点「全选」）后才会套用。
+        targetKeys = if (copy) emptyList()
             else listOfNotNull(vm.currentUri?.toString())
         page = "targets"
         localError = null
@@ -131,25 +140,27 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
                 .padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (page) {
                     "groups", "save" -> {
-                        if (page == "save" || page == "groups") OutlinedTextField(name, { name = it.take(48) },
-                            label = { Text(stringResource(R.string.edit_preset_name)) }, singleLine = true,
-                            isError = duplicate, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = TheiaShapes.control)
-                        if (duplicate) Text(stringResource(R.string.edit_duplicate_name), color = colors.error, style = MaterialTheme.typography.bodySmall)
-                        OutlinedTextField(note, { note = it.take(120) },
-                            label = { Text("自定义描述：默认显示所选参数名") }, minLines = 2, maxLines = 4, enabled = enabled,
-                            modifier = Modifier.fillMaxWidth(), shape = TheiaShapes.control)
-                        if (page == "groups") Row(
-                            Modifier.fillMaxWidth().clip(TheiaShapes.control)
-                                .background(if (saveAsPreset) colors.surfaceContainerHigh else colors.surfaceContainerLow)
-                                .clickable(enabled = enabled) { saveAsPreset = !saveAsPreset }
-                                .padding(horizontal = 12.dp, vertical = 4.dp).heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("复制并保存为我的配方", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Switch(saveAsPreset, onCheckedChange = null, enabled = enabled)
+                        if (page == "save" || !isLut) {
+                            OutlinedTextField(name, { name = it.take(48) },
+                                label = { Text(stringResource(R.string.edit_preset_name)) }, singleLine = true,
+                                isError = duplicate, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = TheiaShapes.control)
+                            if (duplicate) Text(stringResource(R.string.edit_duplicate_name), color = colors.error, style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(note, { note = it.take(120) },
+                                label = { Text("自定义描述：默认显示所选参数名") }, minLines = 2, maxLines = 4, enabled = enabled,
+                                modifier = Modifier.fillMaxWidth(), shape = TheiaShapes.control)
+                            if (page == "groups") Row(
+                                Modifier.fillMaxWidth().clip(TheiaShapes.control)
+                                    .background(if (saveAsPreset) colors.surfaceContainerHigh else colors.surfaceContainerLow)
+                                    .clickable(enabled = enabled) { saveAsPreset = !saveAsPreset }
+                                    .padding(horizontal = 12.dp, vertical = 4.dp).heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("复制并保存为我的配方", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Switch(saveAsPreset, onCheckedChange = null, enabled = enabled)
+                            }
                         }
                         Text(stringResource(R.string.edit_groups_hint), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        EditGroup.entries.forEach { group ->
+                        visibleGroups.forEach { group ->
                             GroupChoice(group, group in selectedGroups, enabled) {
                                 groups = if (group.key in groups) groups - group.key else groups + group.key
                             }
@@ -267,7 +278,7 @@ internal fun EditToolsSheet(vm: EditorViewModel, presets: Boolean, onDismiss: ()
                 when (page) {
                     "groups" -> try {
                         val template = vm.captureEditTemplate(selectedGroups)
-                        if (saveAsPreset) {
+                        if (saveAsPreset && !isLut) {
                             savedAt = catalog.revision
                             catalog.save(name, note, template)
                         }
@@ -316,12 +327,14 @@ private fun groupName(group: EditGroup): String = stringResource(when (group) {
     EditGroup.DECODE -> R.string.edit_group_decode
     EditGroup.FILM -> R.string.edit_group_film
     EditGroup.PRINT -> R.string.edit_group_print
+    EditGroup.LUT -> R.string.edit_group_lut
     EditGroup.LIGHT -> R.string.edit_group_light
     EditGroup.CURVES -> R.string.edit_group_curves
     EditGroup.COLOR -> R.string.edit_group_color
     EditGroup.VIGNETTE -> R.string.edit_group_vignette
     EditGroup.GEOMETRY -> R.string.edit_group_geometry
     EditGroup.FRAME -> R.string.edit_group_frame
+    EditGroup.DATE -> R.string.edit_group_date
 })
 
 @Composable
@@ -337,12 +350,14 @@ private fun GroupChoice(group: EditGroup, chosen: Boolean, enabled: Boolean, onT
             EditGroup.DECODE -> Icons.Rounded.WbSunny
             EditGroup.FILM -> Icons.Rounded.Grain
             EditGroup.PRINT -> Icons.Rounded.Print
+            EditGroup.LUT -> Icons.Rounded.Filter
             EditGroup.LIGHT -> Icons.Rounded.Exposure
             EditGroup.CURVES -> Icons.Rounded.Timeline
             EditGroup.COLOR -> Icons.Rounded.Palette
             EditGroup.VIGNETTE -> Icons.Rounded.Vignette
             EditGroup.GEOMETRY -> Icons.Rounded.Crop
             EditGroup.FRAME -> Icons.Rounded.CropFree
+            EditGroup.DATE -> Icons.Rounded.CalendarMonth
         }, null, Modifier.size(20.dp), tint = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         Text(label, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium)
         Checkbox(chosen, onCheckedChange = null, enabled = enabled)
