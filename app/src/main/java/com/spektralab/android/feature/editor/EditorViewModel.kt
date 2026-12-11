@@ -60,6 +60,8 @@ import com.spektralab.android.engine.RawDecodeCancellation
 import com.spektralab.android.engine.RawDecodeResult
 import com.spektralab.android.engine.RawDecoder
 import com.spektralab.android.engine.host.ExportNotification
+import com.spektralab.android.engine.host.ExportService
+import com.spektralab.android.engine.host.BackgroundScope
 import com.spektralab.android.engine.SpkException
 import com.spektralab.android.engine.SpkResult
 import com.spektralab.android.engine.Stock
@@ -2296,6 +2298,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val uri = currentUri ?: return
         val hostLease = try { com.spektralab.android.engine.host.RenderHostLease.begin(app) }
             catch (failure: Exception) { fail("无法启动导出服务: ${failure.message}"); return }
+        ExportService.begin(app)
         isExporting = true
         exportCancelRequested = false
         isExportCommitCompleted = false
@@ -2303,7 +2306,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val options = captureExportOptions()
         renderProgress = 0f
         renderStage = "准备导出"
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.run("export") {
                 var needsRestore = false
                 try {
@@ -2379,7 +2382,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     resumePreview(interruptedPreview)
                 }
             }
-        }.invokeOnCompletion { hostLease.close() }
+        }.invokeOnCompletion { hostLease.close(); ExportService.end(app) }
     }
 
     internal fun retryExportTask(id: String) {
@@ -2391,9 +2394,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         exportTasks.clearError()
         val hostLease = try { com.spektralab.android.engine.host.RenderHostLease.begin(app) }
             catch (error: Exception) { exportTasks.failed(error.message ?: "无法启动导出服务"); return }
+        ExportService.begin(app)
         isExporting = true; exportCancelRequested = false; isExportCommitCompleted = false
         renderProgress = 0f; renderStage = "校验原任务与原图"
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.run("retry-export") {
                 var needsRestore = false
                 val store = com.spektralab.android.data.export.ExportJobStore(app)
@@ -2460,7 +2464,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     resumePreview(interrupted)
                 }
             }
-        }.invokeOnCompletion { hostLease.close() }
+        }.invokeOnCompletion { hostLease.close(); ExportService.end(app) }
     }
 
     internal fun cancelTableProjectExport() {
@@ -2480,9 +2484,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val activeUri = currentUri
         val activeParams = EditSnapshot.capture(committedParams()).toParams()
         val correctLens = lensCorrectionActive
+        ExportService.begin(app)
         isExporting = true; exportCancelRequested = false; isExportCommitCompleted = false
         renderProgress = 0f; renderStage = app.getString(com.spektralab.android.R.string.table_output_preparing)
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.run("export") {
                 var session: com.spektralab.android.data.export.TableExportSession? = null
                 var needsRestore = false
@@ -2571,6 +2576,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             resumePreview(interrupted)
                         }
                     }
+                    ExportService.end(app)
                 }
             }
         }
@@ -3077,7 +3083,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun startAutoDrain() {
         if (autoJob?.isActive == true) return
         autoRunning = true
-        autoJob = viewModelScope.launch {
+        autoJob = BackgroundScope.launch {
             engineTasks.onEngine("batch-export") {
                 val lease = try {
                     com.spektralab.android.engine.host.RenderHostLease.begin(app)
@@ -3085,6 +3091,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.Main.immediate) { fail("无法启动自动冲印服务: ${failure.message}") }
                     return@onEngine
                 }
+                ExportService.begin(app)
                     var alertedStart = false
                     try {
                         while (currentCoroutineContext().isActive) {
@@ -3115,6 +3122,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         runCatching { lease.releaseDevice() }
                     }
                     lease.close()
+                    ExportService.end(app)
                     withContext(Dispatchers.Main.immediate) {
                         autoRunning = false
                         ExportNotification.cancel(app)
@@ -3486,6 +3494,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val interruptedPreview = pendingPreviewWork()
         val hostLease = try { com.spektralab.android.engine.host.RenderHostLease.begin(app) }
             catch (failure: Exception) { fail("无法启动导出服务: ${failure.message}"); return }
+        ExportService.begin(app)
         isBatchExporting = true
         exportCancelRequested = false
         isExportCommitCompleted = false
@@ -3505,7 +3514,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 EditSnapshot.capture(stored)
             }
         }
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.onEngine("batch-export") {
                 val batchTs = System.currentTimeMillis()
                 var done = 0
@@ -3601,7 +3610,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
-        }.invokeOnCompletion { hostLease.close() }
+        }.invokeOnCompletion { hostLease.close(); ExportService.end(app) }
     }
 
     private fun runExportAction(
@@ -3627,13 +3636,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val previewHeight = previewH
         val previewInputSpace = previewInputColorSpace
         val interruptedPreview = pendingPreviewWork()
+        ExportService.begin(app)
         isExporting = true
         exportCancelRequested = false
         isExportCommitCompleted = false
         renderProgress = 0f
         renderStage = "准备$label"
 
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.run("export-action") {
                 var progressJob: Job? = null
                 try {
@@ -3713,6 +3723,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             resumePreview(interruptedPreview)
                         }
                     }
+                    ExportService.end(app)
                 }
             }
         }

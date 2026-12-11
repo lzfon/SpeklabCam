@@ -1391,3 +1391,16 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,669,152 B，SHA-256 `AC115DA638B5C5D7DAE0B3E2C5ED224AB9DF3B4434EBD1F63DB6BEE067217B74`；设备核对 `com.spektralabcam.android` / `1077` / `1.4.58`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.58-arm64-release-signed.apk`。
 - **待真机复测**：分别跑单张导出 / 批量导出 / 自动冲印 / 联系表，确认开始时顶部弹静音横幅、完成弹「冲印完成」、失败弹「冲印未完成」；取消导出不弹失败横幅；横幅点击能回主界面。新渠道 `theia-alert` 在首次跑导出时懒建。
 - **挂账**：后台流水服务化（第二批，核心高风险）、联机保活对齐（第三批）、桌面角标剩余张数口径（出一张减一、清零消除）未做；4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.59 / 1078（2026-12-11）后台化第二批 B1：编排迁出 viewModelScope + 主进程保活前台服务
+
+- **背景**：第一批只补了通知横幅。本批解决「切应用 / 锁屏息屏 / 来电时主进程被冻结或 CPU 休眠，导出编排协程被取消」的问题。此前六条导出 / 冲印链路的编排协程全部挂 `viewModelScope`，ViewModel 随界面销毁即被取消；主进程也没有业务级常驻作用域或保活前台服务（`:render` 渲染进程的 RenderHostService 只保像素渲染，不承载编排）。
+- **改动**：
+  1. `engine/host/BackgroundScope.kt`（新）：进程级常驻作用域单例，`SupervisorJob() + Dispatchers.Main.immediate`，调度口径沿用原 `viewModelScope` 默认的 Main.immediate；`launch` 回传 `Job` 以接 `invokeOnCompletion`。不随 Activity / ViewModel 销毁而取消。
+  2. `engine/host/ExportService.kt`（新）：主进程保活前台服务。引用计数 `AtomicInteger`，`begin` 计数 +1 并 `startForegroundService`，`end` 计数 -1、归零释锁自停；持 PARTIAL WakeLock（`SpekLab:Export`，非参考计数）；前台通知复用常驻进度渠道 `theia-export` / id 106，类型按 SDK 分支 mediaProcessing（35+）/ dataSync（29–34）/ 直接 startForeground（以下）。`begin`/`end` 包 `runCatching`，后台受 FGS 启动限制时退化为不保活，不中断链路。
+  3. `AndroidManifest.xml`：注册 `engine.host.ExportService`，`exported=false`，`foregroundServiceType="mediaProcessing|dataSync"`，`stopWithTask="false"`。
+  4. `feature/editor/EditorViewModel.kt`：单张导出、失败重试、联系表、自动冲印、批量导出、`runExportAction`（DI/尺寸/色彩空间等导出动作）六条链路由 `viewModelScope.launch` 迁到 `BackgroundScope.launch`；每条链路在拉取渲染宿主成功后 `ExportService.begin(app)`，任务完成（`invokeOnCompletion` 或 finally）`ExportService.end(app)` 配对。
+- **改动文件**：`engine/host/BackgroundScope.kt`（新）、`engine/host/ExportService.kt`（新）、`AndroidManifest.xml`、`feature/editor/EditorViewModel.kt`、`app/build.gradle.kts`：versionCode 1077→**1078**，versionName 1.4.58→**1.4.59**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,669,174 B，SHA-256 `C9C9A8BF5850867D04F99702491469FF601BB5B9921CFC2BCEAE671D80A7A211`；设备核对 `com.spektralabcam.android` / `1078` / `1.4.59`，arm64-v8a，非 debuggable（flags=0x0），证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变，POST_NOTIFICATIONS granted=true。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.59-arm64-release-signed.apk`。
+- **待真机复测**：分别跑单张导出 / 批量导出 / 自动冲印 / 联系表 / DI 动作，任务进行中切到别的应用、锁屏息屏、切回、来电话（有线联机相对稳，无线联机受基带/Wi-Fi 共存影响另说），确认编排继续推进、常驻进度条与横幅不中断、完成后保活服务自停；取消链路通知与横幅口径与第一批一致。
+- **B1 边界（未做，留后续批次）**：块内仍引用 ViewModel 上的引擎会话、预览线性图、当前 URI、侧车参数、exif 与取消标志；若 Activity 被系统回收销毁，`onCleared` 仍会关引擎，在跑导出不能跨销毁续跑——会话与状态上移到进程级属 B2；台账未完成条目的进程重启自动续跑、联机 PTP 单例与保活对齐属 B3；桌面角标剩余张数口径未做。4 个 presets json 仍未跟踪，提交只走显式路径。
