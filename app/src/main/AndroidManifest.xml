@@ -19,6 +19,10 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- 灭屏时把相机热点这条"没有互联网的 WLAN"保住，需要常驻一条网络请求 -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- 局域网自动发现相机：mDNS(5353) 与 SSDP(1900) 都是组播，没有 MulticastLock 收不到回包 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Android 13+ 找 Wi-Fi 相机需要「附近的设备」权限（不授予只影响发现，手动填 IP 照常可用） -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
     <!-- 国产 ROM 锁屏冻结后台时，Wi-Fi 锁也挡不住；引导用户把本应用放进省电无限制列表 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 

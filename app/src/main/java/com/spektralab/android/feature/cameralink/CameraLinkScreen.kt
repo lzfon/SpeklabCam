@@ -89,10 +89,13 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.offset
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import com.spektralab.android.data.tether.CameraLinkEntry
 import com.spektralab.android.data.tether.NikonTether
+import com.spektralab.android.data.tether.TetherDiscovery
 import com.spektralab.android.data.tether.nikon.CameraStorageFile
 import com.spektralab.android.data.tether.nikon.NikonPtpClient
 import androidx.compose.foundation.Image
@@ -1148,6 +1151,10 @@ private fun SettingsPane(
     onHold: (Boolean) -> Unit,
     log: List<String>,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var scanning by remember { mutableStateOf(false) }
+    var scanNote by remember { mutableStateOf<String?>(null) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1212,6 +1219,42 @@ private fun SettingsPane(
                                     modifier = Modifier.fillMaxWidth().padding(start = 30.dp, bottom = 6.dp),
                                     textStyle = MaterialTheme.typography.bodyMedium,
                                 )
+                                // 自动发现：mDNS 找尼康、SSDP 找佳能/索尼，扫到就填进上面这一格。
+                                // 扫不到不算失败 —— 老路（手填 IP）照旧可用，所以这里只给一行提示，不弹窗。
+                                Text(
+                                    text = if (scanning) "正在扫描局域网…" else "扫描局域网相机",
+                                    fontSize = 12.sp,
+                                    color = if (connected || scanning) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .padding(start = 30.dp, bottom = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !connected && !scanning) {
+                                            scanning = true
+                                            scanNote = null
+                                            scope.launch {
+                                                val found = runCatching { TetherDiscovery.scan(context) }
+                                                    .getOrDefault(emptyList())
+                                                scanning = false
+                                                if (found.isEmpty()) {
+                                                    scanNote = "没扫到相机：确认机身已开「Wi-Fi 连接/智能设备」，手机连的是相机热点或同一台路由"
+                                                } else {
+                                                    onIp(found.first().host)
+                                                    scanNote = found.joinToString("、") { "${it.label} ${it.host}" } +
+                                                        "（已填入第一台）"
+                                                }
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp),
+                                )
+                                scanNote?.let {
+                                    Text(
+                                        it,
+                                        Modifier.padding(start = 30.dp, bottom = 6.dp),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
