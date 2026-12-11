@@ -820,6 +820,8 @@ class NikonUsbTether(context: Context, private val events: Events) {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = true
         }
+        var lvOp = OP_GET_LIVE_VIEW
+        var opFails = 0
         while (alive() && connectedFlag) {
             if (!liveWanted || poisoned) { delay(150); continue }
             val s = session
@@ -833,15 +835,23 @@ class NikonUsbTether(context: Context, private val events: Events) {
             while (alive() && liveWanted && connectedFlag) {
                 // 读卡 / 回传 / 读参数期间取景让路，别把命令通道占满
                 if (heavyOp) { delay(90); continue }
-                val frame = runCatching { s.executeDataInOperation(OP_GET_LIVE_VIEW) }
+                val frame = runCatching { s.executeDataInOperation(lvOp) }
                 val rawFrame = frame.getOrNull()
                 probeWholeSize(rawFrame)
                 val jpeg = rawFrame?.let { extractJpeg(it) }
                 if (jpeg == null) {
                     misses++
+                    // 取帧连续失败：先换 0x9418 这一套写法再试，别把「这台机身不吃 0x9203」当成相机掉线。
+                    // 换过一次还不成就是真没帧（机身睡眠 / 卡在菜单），照旧退出去重开取景。
+                    if (++opFails == 6) {
+                        val alt = if (lvOp == OP_GET_LIVE_VIEW) OP_GET_LIVE_VIEW_ALT else OP_GET_LIVE_VIEW
+                        lvOp = alt
+                        events.onLog("取景取帧改用 0x" + Integer.toHexString(alt) + " 再试")
+                    }
                     if (misses >= 5) break
                     delay(120); continue
                 }
+                opFails = 0
                 misses = 0
                 val bmp = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) }.getOrNull()
                 if (bmp != null) events.onLiveViewFrame(bmp)
@@ -1088,6 +1098,8 @@ class NikonUsbTether(context: Context, private val events: Events) {
         const val OP_START_LIVE_VIEW = 0x9201
         const val OP_END_LIVE_VIEW = 0x9202
         const val OP_GET_LIVE_VIEW = 0x9203
+    /** 取景取帧的另一套写法（0x9418 / 37928）：DeskImage 先试这一发再退 0x9203，Z8/Z9 一系认它。 */
+    const val OP_GET_LIVE_VIEW_ALT = 0x9418
         const val OP_TOUCH_AF = 0x9206
         const val OP_MOVE_AF_AREA = 0x9205
         const val OP_AF_DRIVE = 0x90C1

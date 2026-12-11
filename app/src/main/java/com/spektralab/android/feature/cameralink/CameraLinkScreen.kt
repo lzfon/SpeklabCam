@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -438,9 +439,13 @@ private fun ControlPane(
                     )
                 }
                 focusMark?.let { mark ->
+                    // 方框是 44dp，偏移必须是同单位换算出来的半边长（22dp→px），不能直接写 22f：
+                    // 22f 是「22 像素」，在高密度屏上只有半个框的一小半，方框就整体往右下长出去，
+                    // 看上去像「对焦框偏大、机身其实对在左上角」——机身对的是触点，错的是这个指示框。
+                    val halfPx = with(LocalDensity.current) { 22.dp.roundToPx() }
                     Box(
                         Modifier
-                            .offset { IntOffset((mark.x - 22f).roundToInt(), (mark.y - 22f).roundToInt()) }
+                            .offset { IntOffset(mark.x.roundToInt() - halfPx, mark.y.roundToInt() - halfPx) }
                             .size(44.dp)
                             .border(1.5.dp, Color(0xFF7DFF9E), RoundedCornerShape(4.dp)),
                     )

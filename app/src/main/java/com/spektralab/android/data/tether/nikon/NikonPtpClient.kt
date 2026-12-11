@@ -113,6 +113,14 @@ class NikonPtpClient {
     private val _liveViewBitmap = MutableStateFlow<Bitmap?>(null)
     val liveViewBitmap = _liveViewBitmap.asStateFlow()
 
+    /**
+     * 取景帧头里报的「整幅」尺寸（whole）。0x9205 认的就是这个空间，不是取景 JPEG 的像素。
+     * 每帧从 0x9203 返回的原始数据前 128 字节里按 **16 位大端** 读：偏移 16/18 = whole 宽高。
+     * 读不出合法值就留 0，点对焦退回 JPEG 像素（老口径）。
+     */
+    @Volatile private var lvWholeW = 0
+    @Volatile private var lvWholeH = 0
+
     /* USB 有线通道复用同一套 UI 状态：外部 transport 只能通过这些函数改状态。 */
     fun publishStage(text: String) { _connectionStage.value = text }
     fun publishConnected(value: Boolean) { _isConnected.value = value }
@@ -660,6 +668,7 @@ class NikonPtpClient {
                     0x2001 -> {
                         retries = 0
                         val raw = result.data
+                        probeWholeSize(raw)
                         var begin = -1
                         for (i in 0 until raw.size-1) {
                             if (raw[i] == 0xff.toByte() && raw[i+1] == 0xd8.toByte()) { begin=i; break }
@@ -800,6 +809,28 @@ class NikonPtpClient {
         activeListener?.onLog(summary)
         summary
     }
+    /**
+     * 从取景帧头里抠 whole 尺寸（偏移 16/18，16 位大端）。
+     * 取景帧是「帧头 + JPEG」，JPEG 本身只有 1024/1280 宽，而 0x9205 要的是整幅坐标——
+     * 这就是无线侧点对焦一直落在左上角一带的根子：坐标空间小了一个数量级。
+     */
+    private fun probeWholeSize(raw: ByteArray) {
+        if (raw.size < 20) return
+        fun u16(off: Int) = ((raw[off].toInt() and 0xFF) shl 8) or (raw[off + 1].toInt() and 0xFF)
+        val w = u16(16)
+        val h = u16(18)
+        if (w in 320..10_000 && h in 240..10_000) {
+            val ratio = w.toFloat() / h.toFloat()
+            if (ratio in 0.4f..2.5f) {
+                if (w != lvWholeW || h != lvWholeH) {
+                    activeListener?.onLog("取景帧几何 whole=${w}×${h}")
+                }
+                lvWholeW = w
+                lvWholeH = h
+            }
+        }
+    }
+
     suspend fun focusAt(nx: Float, ny: Float, pixelW: Int, pixelH: Int): Int = withContext(Dispatchers.IO) {
         val c = connection ?: return@withContext -1
         if (!_isLiveViewActive.value) {
@@ -809,25 +840,25 @@ class NikonPtpClient {
         if (c.restricted) return@withContext -3
         val fx = nx.coerceIn(0f, 1f)
         val fy = ny.coerceIn(0f, 1f)
-        val px = (fx * pixelW).toInt().coerceAtLeast(0)
-        val py = (fy * pixelH).toInt().coerceAtLeast(0)
+        // 一律先按 whole 空间算（和 USB 侧同一口径）；没读到 whole 才退回 JPEG 像素。
+        val spaceW = if (lvWholeW > 0) lvWholeW else pixelW.coerceAtLeast(1)
+        val spaceH = if (lvWholeH > 0) lvWholeH else pixelH.coerceAtLeast(1)
+        val px = (fx * spaceW).toInt().coerceIn(0, spaceW - 1)
+        val py = (fy * spaceH).toInt().coerceIn(0, spaceH - 1)
         var code = -4
-        // 参考 NikonCameraControl(Nini) 的已验证实现：移动对焦区域用 0x9205，参数是当前取景 JPEG 的像素坐标
-        val attempts = listOf(
-            Triple(0x9205, intArrayOf(px, py), "0x9205 像素"),
-            Triple(0x9205, intArrayOf((fx * 1000).toInt(), (fy * 1000).toInt()), "0x9205 千分比"),
-            Triple(0x9206, intArrayOf(px, py), "0x9206 像素"),
-            Triple(0x9206, intArrayOf((fx * 1000).toInt(), (fy * 1000).toInt()), "0x9206 千分比"),
-            Triple(0x9205, intArrayOf(px, pixelH - py), "0x9205 翻转Y"),
+        // 只发 0x9205 一种写法（DeskImage 的做法）：机身认这一发就够，坐标错了也不是靠多试几种写法能救的。
+        val r = runCatching { operation(0x9205, intArrayOf(px, py), expected = c) }.getOrNull()
+        code = r?.response?.code ?: -4
+        activeListener?.onLog(
+            "触摸对焦 触点 ${(fx * 100).toInt()}%,${(fy * 100).toInt()}% → ${px},${py}" +
+                "（whole=${spaceW}×${spaceH}）→ 0x" + code.toString(16),
         )
-        for ((index, trial) in attempts.withIndex()) {
-            val (op, params, label) = trial
-            val r = runCatching { operation(op, params, expected = c) }.getOrNull()
-            val rc = r?.response?.code ?: -4
-            activeListener?.onLog("触摸对焦 第${index + 1}种 ${label} ${params.joinToString()} → 0x${rc.toString(16)}")
-            code = rc
-            if (rc == 0x2001) break
-            if (rc == 0x2005) continue
+        // 0x2005 = 机身不认这条操作：老机型退回 0x9206 同一坐标再试一次。
+        if (code == 0x2005) {
+            val alt = runCatching { operation(0x9206, intArrayOf(px, py), expected = c) }.getOrNull()
+            val ac = alt?.response?.code ?: -4
+            activeListener?.onLog("触摸对焦 0x9205 不认，改 0x9206 ${px},${py} → 0x" + ac.toString(16))
+            code = ac
         }
         if (code == 0x2001) {
             for ((i, afParams) in listOf(intArrayOf(), intArrayOf(0), intArrayOf(-1)).withIndex()) {
