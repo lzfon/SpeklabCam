@@ -1404,3 +1404,15 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,669,174 B，SHA-256 `C9C9A8BF5850867D04F99702491469FF601BB5B9921CFC2BCEAE671D80A7A211`；设备核对 `com.spektralabcam.android` / `1078` / `1.4.59`，arm64-v8a，非 debuggable（flags=0x0），证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变，POST_NOTIFICATIONS granted=true。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.59-arm64-release-signed.apk`。
 - **待真机复测**：分别跑单张导出 / 批量导出 / 自动冲印 / 联系表 / DI 动作，任务进行中切到别的应用、锁屏息屏、切回、来电话（有线联机相对稳，无线联机受基带/Wi-Fi 共存影响另说），确认编排继续推进、常驻进度条与横幅不中断、完成后保活服务自停；取消链路通知与横幅口径与第一批一致。
 - **B1 边界（未做，留后续批次）**：块内仍引用 ViewModel 上的引擎会话、预览线性图、当前 URI、侧车参数、exif 与取消标志；若 Activity 被系统回收销毁，`onCleared` 仍会关引擎，在跑导出不能跨销毁续跑——会话与状态上移到进程级属 B2；台账未完成条目的进程重启自动续跑、联机 PTP 单例与保活对齐属 B3；桌面角标剩余张数口径未做。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.60 / 1079（2026-12-11）后台化 B1.5：前台类型对齐 dataSync + startForeground 容错 + 后台限制引导通知
+
+- **取证结论**：B1 复测批量导出切后台 / 换应用 / 锁屏后挂起、回界面才继续。现场 dumpsys：两进程 AOSP 层 `isFrozen=false`、`cached=false`、adj=200、procState=FGS，前台服务与 WakeLock 均成立；但 `mCurSchedGroup=2`（后台调度组，前台服务本该在组 1）、ColorOS `mUxState=1`，且本应用不在电池优化白名单；两进程全部线程睡眠、CPU≈0。判断主因是 ColorOS 后台行为限制把「无可见界面的前台服务」丢入后台调度组降频，主线程上的跨进程回调被延迟派发；应用层 Main 回调耦合为放大因素。用户手动在「设置 > 电池 > 省电设置 > 应用耗电管理」把 SpekLab 设为「完全允许后台行为」后，批量导出（锁屏 / 切应用 / 刷抖音）、自动冲印、相机联机复测全部通过，链路本身无硬阻塞。非回归：自动冲印 drain 首版起就挂 viewModelScope，后台化本就欠账。
+- **改动**：
+  1. 前台类型统一为 `DATA_SYNC`：`ExportService` 与 `RenderHostService` 的 35+ 分支由 `MEDIA_PROCESSING` 改为 `DATA_SYNC`（与已验证可后台保持调度的联机 TetherService 一致；mediaProcessing 在 Android 14+ 可见性 / 启动限制更严）。Manifest 两个服务的 `foregroundServiceType` 同步去掉 `mediaProcessing`，只留 `dataSync`。
+  2. `startForeground` 包 `runCatching` + `Log.w`：偶发被框架拒绝时不再抛崩服务，留日志排查（此前 ExportService `startForegroundCount:0`，疑似调用未被框架计入且无容错）。
+  3. 后台限制一次性引导通知：`ExportService.onStartCommand` 用 `PowerManager.isIgnoringBatteryOptimizations` 检测，未放行则发通知（id 112，走 `theia-export` 渠道，autoCancel，只发一次，SharedPreferences `export/battery_hint_sent` 标记）；深链优先 `ACTION_APPLICATION_DETAILS_SETTINGS`（包名 data），解析不到回退 `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`；检测异常按已放行处理，不打扰。
+- **改动文件**：`engine/host/ExportService.kt`、`engine/host/RenderHostService.kt`、`AndroidManifest.xml`、`res/values/strings.xml`（新增 `export_battery_hint_title / export_battery_hint_body`）、`app/build.gradle.kts`：versionCode 1078→**1079**，versionName 1.4.59→**1.4.60**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,109 B，SHA-256 `215AADCE0D388EC76B7E815D4E092A6B6244ECF5B9BF034B3A4D8D41A04C3F20`；设备核对 `com.spektralabcam.android` / `1079` / `1.4.60`，arm64-v8a，非 debuggable（flags=0x0），证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变，POST_NOTIFICATIONS granted=true。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.60-arm64-release-signed.apk`。
+- **待真机复测**：保持「完全允许后台行为」，复跑批量 / 自动冲印 / 联机，确认前台通知仍挂、完成后服务自停；在未放行（智能优化）状态下首次跑导出，确认只弹一次引导通知、点击能跳到应用耗电详情页；切后台后不再出现回界面才续跑。
+- **本批保守未做（留后续）**：回包 / 绑定回调从主线程 Looper 挪独立 HandlerThread、BackgroundScope 编排脱离 Main 调度器（改动面大、当前放开限制后复测已通过，待受限机型复测再上）；B2 引擎会话 / 预览像素 / 参数侧车 / 取消标志上移进程级、导出与预览恢复解耦；B3 台账未完成条目进程重启续跑、联机保活对齐；桌面角标剩余张数口径。4 个 presets json 仍未跟踪，提交只走显式路径。

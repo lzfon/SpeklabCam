@@ -47,13 +47,13 @@
             android:exported="false" android:grantUriPermissions="false" />
 
         <service android:name=".engine.host.RenderHostService" android:process=":render"
-            android:exported="false" android:foregroundServiceType="mediaProcessing|dataSync" android:stopWithTask="false" />
+            android:exported="false" android:foregroundServiceType="dataSync" android:stopWithTask="false" />
         <service android:name=".data.tether.TetherService"
             android:exported="false" android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
         <service android:name=".engine.host.ExportService"
             android:exported="false"
-            android:foregroundServiceType="mediaProcessing|dataSync"
+            android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
 
         <activity

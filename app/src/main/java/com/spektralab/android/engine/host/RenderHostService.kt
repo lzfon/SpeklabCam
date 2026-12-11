@@ -87,9 +87,10 @@ class RenderHostService : Service() {
                 Intent().setClassName(packageName, "com.spektralab.android.MainActivity").addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setOnlyAlertOnce(true).setProgress(0, 0, true).build()
-        if (Build.VERSION.SDK_INT >= 35) startForeground(ExportNotification.NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
-        else if (Build.VERSION.SDK_INT >= 29) startForeground(ExportNotification.NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else startForeground(ExportNotification.NOTIFICATION, notification)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(ExportNotification.NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else startForeground(ExportNotification.NOTIFICATION, notification)
+        }.onFailure { android.util.Log.w("Theia:Export", "startForeground failed: ${it.message}") }
         return START_NOT_STICKY
     }
 

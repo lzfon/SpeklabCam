@@ -387,6 +387,8 @@
     <string name="export_alert_start">开始冲印</string>
     <string name="export_alert_done">冲印完成</string>
     <string name="export_alert_fail">冲印未完成</string>
+    <string name="export_battery_hint_title">后台冲印可能被系统暂停</string>
+    <string name="export_battery_hint_body">点此把 SpekLab 设为「完全允许后台行为」，锁屏、切应用也能继续冲印</string>
     <string name="export_corrupt_frame">全尺寸渲染结果异常，已停止保存。原片和编辑设置已保留。</string>
     <string name="date_imprint_photo_hint">开启时自动填入照片的拍摄日期与参数，已有文字保留。未记录的信息可手动补充。</string>
     <string name="date_imprint_use_photo">使用照片日期与参数</string>
