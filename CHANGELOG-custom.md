@@ -1416,3 +1416,15 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,109 B，SHA-256 `215AADCE0D388EC76B7E815D4E092A6B6244ECF5B9BF034B3A4D8D41A04C3F20`；设备核对 `com.spektralabcam.android` / `1079` / `1.4.60`，arm64-v8a，非 debuggable（flags=0x0），证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变，POST_NOTIFICATIONS granted=true。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.60-arm64-release-signed.apk`。
 - **待真机复测**：保持「完全允许后台行为」，复跑批量 / 自动冲印 / 联机，确认前台通知仍挂、完成后服务自停；在未放行（智能优化）状态下首次跑导出，确认只弹一次引导通知、点击能跳到应用耗电详情页；切后台后不再出现回界面才续跑。
 - **本批保守未做（留后续）**：回包 / 绑定回调从主线程 Looper 挪独立 HandlerThread、BackgroundScope 编排脱离 Main 调度器（改动面大、当前放开限制后复测已通过，待受限机型复测再上）；B2 引擎会话 / 预览像素 / 参数侧车 / 取消标志上移进程级、导出与预览恢复解耦；B3 台账未完成条目进程重启续跑、联机保活对齐；桌面角标剩余张数口径。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.61 / 1080（2026-12-11）后台受限引导横幅改走 alert 渠道 + 恢复单次锁
+
+- **背景**：1.4.60 复测一次性引导通知几次都没见到。dumpsys 定位根因：引导条原走 `theia-export` 渠道（mImportance=3、mShowBanner=false），只在通知栏静默、不弹 heads-up；能弹横幅的 `theia-alert`（importance=4、showBanner=true）没被用上。另取证：ColorOS「完全允许后台行为」不写进 AOSP Doze 白名单，`isIgnoringBatteryOptimizations` 在设备上仍返回 false，若不做单次锁，会在已放行后每次任务都重复弹横幅打扰。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：新增 `ALERT_BATTERY=112` 槽位；`alertBatteryHint(context, contentIntent, body)` 走 `theia-alert` 高重要性横幅渠道（静音、不挂角标），autoCancel、onlyAlertOnce=false；`dismissBatteryHint(context)` 放行后收起旧引导条。
+  2. `engine/host/ExportService.kt`：受限分支改调 `alertBatteryHint`（不再走静默 export 渠道）；恢复一次性单次锁（SharedPreferences `export` / `battery_hint_sent_v2`，作废旧 v1 锁，避免 release 非 debuggable 下 run-as 清不掉旧锁导致横幅永不弹出）；已放行调 `dismissBatteryHint`；检测异常按已放行处理，不打扰。
+- **改动文件**：`engine/host/ExportNotification.kt`、`engine/host/ExportService.kt`、`app/build.gradle.kts`：versionCode 1079→**1080**，versionName 1.4.60→**1.4.61**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,125 B，SHA-256 `5BD48BB93A5830777446EAB565F3724CB965199BE3DFB75EDE27E493EDDA6429`；设备核对 `com.spektralabcam.android` / `1080` / `1.4.61`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.61-arm64-release-signed.apk`。
+- **待真机复测**：把后台档位切回「智能优化后台运行」，跑一次批量导出，确认顶部弹「后台冲印可能被系统暂停」横幅、点击能跳到应用详情 / 电池优化页；再切回「完全允许后台行为」跑导出，旧引导条收起、不重复弹。
+- **硬边界（不变）**：ColorOS「智能优化 / 限制后台」档位把前台服务丢入后台调度组降频，标准 API 读不到、应用层无法内部对抗；前台服务 + WakeLock + dataSync 已是应用侧上限，只能靠横幅引导用户手动选「完全允许」。
+- **挂账**：TetherService 自带引导通知仍走 LOW 渠道（同样不弹横幅，本轮未动）；B2 引擎会话 / 状态上移进程级；B3 台账自动续跑 + 联机保活对齐；桌面角标剩余张数口径。4 个 presets json 仍未跟踪，提交只走显式路径。

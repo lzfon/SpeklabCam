@@ -28,6 +28,7 @@ internal object ExportNotification {
     private const val ALERT_START = 109
     private const val ALERT_DONE = 110
     private const val ALERT_FAIL = 111
+    private const val ALERT_BATTERY = 112
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -114,6 +115,29 @@ internal object ExportNotification {
     fun alertFail(context: Context, body: String?) {
         context.getSystemService(NotificationManager::class.java).cancel(ALERT_START)
         postAlert(context, ALERT_FAIL, context.getString(R.string.export_alert_fail), body)
+    }
+
+    /**
+     * 后台受限引导横幅：走高重要性 `theia-alert` 渠道，能 heads-up 弹出；点击跳到设置页。
+     * 未放行时每轮任务开始刷新，放行后由 [dismissBatteryHint] 收起。
+     */
+    fun alertBatteryHint(context: Context, contentIntent: PendingIntent, body: String?) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        ensureAlertChannel(context, manager)
+        val notification = Notification.Builder(context, ALERT_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_export)
+            .setContentTitle(context.getString(R.string.export_battery_hint_title))
+            .setContentText(body)
+            .setContentIntent(contentIntent)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .build()
+        manager.notify(ALERT_BATTERY, notification)
+    }
+
+    /** 已加入后台无限制列表后，收起之前的引导横幅。 */
+    fun dismissBatteryHint(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(ALERT_BATTERY)
     }
 
     private fun postAlert(context: Context, id: Int, title: String, body: String?) {

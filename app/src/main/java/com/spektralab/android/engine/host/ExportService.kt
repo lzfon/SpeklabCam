@@ -1,7 +1,6 @@
 package com.spektralab.android.engine.host
 
 import android.app.Notification
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -71,38 +70,31 @@ class ExportService : Service() {
             }
         }.onFailure { Log.w(TAG, "startForeground failed: ${it.message}") }
 
-        // 没进省电无限制列表时，发一条一次性引导通知；检测本身失败按已放行处理，不打扰。
-        if (!runCatching { pm.isIgnoringBatteryOptimizations(packageName) }.getOrDefault(true)) {
-            notifyBatteryHint()
-        }
+        // 没进省电无限制列表时弹横幅引导去放行；已放行则收起旧引导条。检测失败按已放行处理，不打扰。
+        val restricted = !runCatching { pm.isIgnoringBatteryOptimizations(packageName) }.getOrDefault(true)
+        if (restricted) notifyBatteryHint() else ExportNotification.dismissBatteryHint(this)
     }
 
-    /** 未加入电池无限制列表时提示用户手动放行；只发一次，不弹窗打断操作。 */
+    /**
+     * 未加入电池无限制列表时弹横幅引导；点击跳到应用详情页（回退电池优化页）。
+     * 引导只发一次：ColorOS 的后台档位不写进 AOSP Doze 白名单，API 会一直报受限，
+     * 靠单次锁避免用户已在厂商处放行后仍被反复打扰。
+     */
     private fun notifyBatteryHint() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_HINT_SENT, false)) return
-        prefs.edit().putBoolean(KEY_HINT_SENT, true).apply()
-
         val detail = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
             .setData(Uri.parse("package:$packageName"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val battery = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val target = if (detail.resolveActivity(packageManager) != null) detail else battery
-
         val contentIntent = PendingIntent.getActivity(
-            this, 1, target,
+            this, 2, target,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = Notification.Builder(this, ExportNotification.CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_export)
-            .setContentTitle(getString(R.string.export_battery_hint_title))
-            .setContentText(getString(R.string.export_battery_hint_body))
-            .setContentIntent(contentIntent)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
-            .build()
-        getSystemService(NotificationManager::class.java).notify(HINT_NOTIFICATION, notification)
+        ExportNotification.alertBatteryHint(this, contentIntent, getString(R.string.export_battery_hint_body))
+        prefs.edit().putBoolean(KEY_HINT_SENT, true).apply()
     }
 
     override fun onDestroy() {
@@ -114,8 +106,7 @@ class ExportService : Service() {
     companion object {
         private const val TAG = "SpekLab:Export"
         private const val PREFS = "export"
-        private const val KEY_HINT_SENT = "battery_hint_sent"
-        private const val HINT_NOTIFICATION = 112
+        private const val KEY_HINT_SENT = "battery_hint_sent_v2"
 
         private val refs = AtomicInteger(0)
 
