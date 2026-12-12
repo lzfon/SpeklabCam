@@ -34,7 +34,8 @@ internal object ExportNotification {
         val manager = context.getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL) == null) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, context.getString(R.string.export_host_channel), NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL, context.getString(R.string.export_host_channel), NotificationManager.IMPORTANCE_LOW)
+                    .apply { setShowBadge(true) },
             )
         }
         ensureAlertChannel(context, manager)
@@ -67,8 +68,12 @@ internal object ExportNotification {
             percentInt != null -> "$percentInt%"
             else -> null
         }
+        // 批量队列剩余张数：当前这张仍算未完成，出一张减一；清零后由 cancel() 移除通知，角标随之消除。
+        val badgeNumber = if (current != null && total != null) {
+            (total - current + 1).coerceIn(0, total)
+        } else null
         context.getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION, buildProgress(context, body, percentInt))
+            .notify(NOTIFICATION, buildProgress(context, body, percentInt, badgeNumber))
     }
 
     fun cancel(context: Context) {
@@ -78,7 +83,7 @@ internal object ExportNotification {
         manager.cancel(ALERT_START)
     }
 
-    private fun buildProgress(context: Context, body: String?, percentInt: Int?): Notification {
+    private fun buildProgress(context: Context, body: String?, percentInt: Int?, badgeNumber: Int?): Notification {
         val intent = Intent()
             .setClassName(context.packageName, "com.spektralab.android.MainActivity")
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -96,6 +101,8 @@ internal object ExportNotification {
             .apply {
                 if (percentInt != null) setProgress(100, percentInt, false)
                 else setProgress(0, 0, true)
+                // 批量剩余张数角标；为 0 或逐张模式不挂数字（launcher 仍可能按通知存在显示红点）。
+                if (badgeNumber != null && badgeNumber > 0) setNumber(badgeNumber)
             }
             .build()
     }

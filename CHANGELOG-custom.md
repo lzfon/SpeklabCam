@@ -1439,3 +1439,14 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,109 B，SHA-256 `F963D2B6277104C110129E798D59AA23829383CE79BCF15B2F0A6A4866B4CDD9`；设备核对 `com.spektralabcam.android` / `1081` / `1.4.62`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.62-arm64-release-signed.apk`。
 - **待真机复测**：未放行省电列表下进入联机，确认顶部弹「联机在锁屏后容易被断开」横幅、点击跳电池优化页；联机常驻通知静默刷新；联机中切后台/锁屏保活不中断（沿用 B1 已验证口径）。
 - **挂账**：B3-2 台账中断条目自动续跑（进程强杀/崩溃后回应用户手动重试）；B3-3 联机 PTP 单例进程死后自动重连（口径：断线只通知）；B2 系列（引擎会话/预览像素上移）暂缓；桌面角标剩余张数口径未做。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.63 / 1082（2026-12-12）桌面角标：批量导出剩余张数
+
+- **背景**：B2 系列其余项（引擎会话/预览像素上移）暂缓；本批只补通知层角标。需求：批量导出时桌面 launcher 图标角标显示剩余未出片张数，出一张减一，清零后角标消除。纯通知层增量，不改导出 / 自动冲印 / 联机 / 保活链路。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：`theia-export` 渠道显式 `setShowBadge(true)`；`update()` 在批量模式（current/total 非空）算剩余 `total - current + 1`（当前这张仍算未完成），常驻通知 106 `setNumber(剩余)`；逐张模式不挂数字；`buildProgress` 增加 `badgeNumber` 入参，剩余为 0 不设数字。任务结束 `cancel(106)` 移除通知，角标随之消除。
+  2. 自动冲印为动态流水、无固定总数，本批角标只保留红点，剩余数字口径后续再补。
+- **改动文件**：`engine/host/ExportNotification.kt`、`app/build.gradle.kts`：versionCode 1081→**1082**，versionName 1.4.62→**1.4.63**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,105 B，SHA-256 `68D510DFDC8A184B224296E8B13F140EFA49BCB0462FA9BB17203C9DE87C17B8`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.63-arm64-release-signed.apk`。**装机核验待设备在线**（本轮 mdns/USB 均未枚举到设备）。
+- **待真机复测**（与 1.4.62 B3-1 一起）：批量导出 N 张，桌面图标角标先显示 N，每出一张减一，全部完成后角标消除；逐张导出不挂数字；launcher 不支持自定义数字时至少显示红点（角标数字显示随厂商 launcher 能力而定）。
+- **挂账**：自动冲印剩余张数角标数字；B3-2 台账自动续跑、B3-3 联机自动重连；B2 系列暂缓。4 个 presets json 仍未跟踪，提交只走显式路径。
