@@ -1428,3 +1428,14 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **待真机复测**：把后台档位切回「智能优化后台运行」，跑一次批量导出，确认顶部弹「后台冲印可能被系统暂停」横幅、点击能跳到应用详情 / 电池优化页；再切回「完全允许后台行为」跑导出，旧引导条收起、不重复弹。
 - **硬边界（不变）**：ColorOS「智能优化 / 限制后台」档位把前台服务丢入后台调度组降频，标准 API 读不到、应用层无法内部对抗；前台服务 + WakeLock + dataSync 已是应用侧上限，只能靠横幅引导用户手动选「完全允许」。
 - **挂账**：TetherService 自带引导通知仍走 LOW 渠道（同样不弹横幅，本轮未动）；B2 引擎会话 / 状态上移进程级；B3 台账自动续跑 + 联机保活对齐；桌面角标剩余张数口径。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.62 / 1081（2026-12-12）B3-1 联机服务对齐加固：startForeground 容错 + 引导改横幅渠道
+
+- **背景**：B1.5 给导出 ExportService 补过的两道加固，联机 TetherService 漏了：① `startForeground` 未包容错，偶发被框架拒绝会抛崩服务；② 联机省电引导通知走 `tether` 渠道（IMPORTANCE_LOW、showBanner=false），只在通知栏静默、不弹顶部横幅，和 1.4.61 修复前的导出引导同一问题。B3-2（台账中断条目进程重启自动续跑）、B3-3（联机进程死后自动重连）按既定口径挂账：断线只通知不自动重连，强杀后未完成条目仍需手动重试。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：抽出通用 `alertHint(context, notificationId, title, body, contentIntent)`，走高重要性 `theia-alert` 横幅渠道、静音、不挂角标；`alertBatteryHint` 改为复用该方法（槽位 112 不变）。
+  2. `data/tether/TetherService.kt`：`startForeground` 包 `runCatching` + `Log.w(TAG, ...)`，偶发被拒不崩服务；省电引导通知（槽位 108）改走 `ExportNotification.alertHint`（theia-alert 横幅），深链仍为电池优化设置页；引导单次锁键名换 `battery_hint_sent_v2`，作废旧锁；补 `TAG` 常量。常驻联机通知（槽位 107）仍走 `tether` LOW 渠道静默刷新。
+- **改动文件**：`engine/host/ExportNotification.kt`、`data/tether/TetherService.kt`、`app/build.gradle.kts`：versionCode 1080→**1081**，versionName 1.4.61→**1.4.62**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,109 B，SHA-256 `F963D2B6277104C110129E798D59AA23829383CE79BCF15B2F0A6A4866B4CDD9`；设备核对 `com.spektralabcam.android` / `1081` / `1.4.62`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.62-arm64-release-signed.apk`。
+- **待真机复测**：未放行省电列表下进入联机，确认顶部弹「联机在锁屏后容易被断开」横幅、点击跳电池优化页；联机常驻通知静默刷新；联机中切后台/锁屏保活不中断（沿用 B1 已验证口径）。
+- **挂账**：B3-2 台账中断条目自动续跑（进程强杀/崩溃后回应用户手动重试）；B3-3 联机 PTP 单例进程死后自动重连（口径：断线只通知）；B2 系列（引擎会话/预览像素上移）暂缓；桌面角标剩余张数口径未做。4 个 presets json 仍未跟踪，提交只走显式路径。

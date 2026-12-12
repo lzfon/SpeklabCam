@@ -117,22 +117,27 @@ internal object ExportNotification {
         postAlert(context, ALERT_FAIL, context.getString(R.string.export_alert_fail), body)
     }
 
-    /**
-     * 后台受限引导横幅：走高重要性 `theia-alert` 渠道，能 heads-up 弹出；点击跳到设置页。
-     * 未放行时每轮任务开始刷新，放行后由 [dismissBatteryHint] 收起。
-     */
-    fun alertBatteryHint(context: Context, contentIntent: PendingIntent, body: String?) {
+    /** 通用横幅提示：走高重要性 `theia-alert` 渠道，能 heads-up 弹出；自定义标题与跳转 PendingIntent。 */
+    fun alertHint(context: Context, notificationId: Int, title: String, body: String?, contentIntent: PendingIntent) {
         val manager = context.getSystemService(NotificationManager::class.java)
         ensureAlertChannel(context, manager)
         val notification = Notification.Builder(context, ALERT_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_export)
-            .setContentTitle(context.getString(R.string.export_battery_hint_title))
+            .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)
             .build()
-        manager.notify(ALERT_BATTERY, notification)
+        manager.notify(notificationId, notification)
+    }
+
+    /**
+     * 后台受限引导横幅：走高重要性 `theia-alert` 渠道，能 heads-up 弹出；点击跳到设置页。
+     * 未放行时每轮任务开始刷新，放行后由 [dismissBatteryHint] 收起。
+     */
+    fun alertBatteryHint(context: Context, contentIntent: PendingIntent, body: String?) {
+        alertHint(context, ALERT_BATTERY, context.getString(R.string.export_battery_hint_title), body, contentIntent)
     }
 
     /** 已加入后台无限制列表后，收起之前的引导横幅。 */
