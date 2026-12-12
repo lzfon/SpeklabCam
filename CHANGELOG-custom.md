@@ -1519,4 +1519,17 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **复测口径**：①冲印进行中点图库照片，应弹短 Toast 提示、冲印继续不卡死；②杀掉应用重开、后台档位仍受限时，跑一次导出应能再看到后台放行引导横幅；同一进程内重复跑不重复弹。
 - **挂账**：拦截后 UI 层仍会跳空编辑页（未拦导航）；#139 尼康 Z50 点对焦坐标空间；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B2/B3 台账。4 个 presets json 仍未跟踪，提交只走显式路径。
 
+## 1.4.72 / 1091（2026-12-12）拆除 RAW+JPG 同名配对旁路：回传什么格式都直接入链冲印
+
+- **背景**：此前自动冲印按同名把 RAW+JPG 归堆，成对只取 RAW、JPG 旁路；慢回传时 NEF 超过配对兜底窗口才进堆，JPG 被当孤片先收口入链，偶发双份冲印。权衡后改为机身只拍单格式（纯 RAW 或纯 JPG），应用侧不再做同名配对与旁路。
+- **改动**：
+  1. 拆除配对旁路：`EditorViewModel.kt` 删除 `autoArrivals` 暂存堆、`pairSweepJob` 清扫协程、`AutoArrival` 数据类、`flushGroup`/`schedulePairSweep`/`pairBasename` 与 `AUTO_PAIR_SETTLE_MS`(2500ms) 兜底窗口；`onAutoArrive` 瘦身为去重后直入 `enqueueAuto`。已出片去重集合 `autoDoneSet`、冲印队列、失败重试退避保留不动。
+  2. 稳判保留、类型判定移除：`TheiaRoot.kt` 的 `probeShot` 只保留 fstat 读真实字节、连续两轮一致判写完（500ms 一轮、最多 12 轮≈6s 上限不变），去掉内部 `RawDecoder.isRaw` 类型判定，返回值由 Triple 简化为 Boolean。
+  3. 删除两段 1500ms 凑齐等待：联机批量等待、手机路二次扫描等待一并移除；回传片逐张判稳后直接入链。
+- **行为口径**：自动冲印下回传什么格式都入显影链、进照片图库、落公共目录。若机身仍设为 RAW+JPG，两张都会冲印、双份出片，应用不再旁路同名 JPG（需在机身上改回单格式）。手机本机拍摄路直入链、不进配对堆的原有口径不变。
+- **改动文件**：`app/src/main/java/com/spektralab/android/feature/editor/EditorViewModel.kt`、`app/src/main/java/com/spektralab/android/app/TheiaRoot.kt`、`app/build.gradle.kts`：versionCode 1090→**1091**，versionName 1.4.71→**1.4.72**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。干净包 53,670,540 B，SHA-256 `38B2EA209E12D0329C743798168D3004C9206D98A048A9A51277921DB926E4CA`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110（versionCode 1091 / 1.4.72），归档 `C:\dev\rel\自动冲印\speklabcam-1.4.72-arm64-release-signed.apk`。
+- **复测口径**：联机单 RAW / 单 JPG 逐张入链冲印；回传片都进图库与公共目录；不再有 2.5s 兜底挂起，单张出片更快；大 RAW 仍等写完再解码，不抢读半截文件。
+- **挂账**：#139 尼康 Z50 点对焦坐标空间；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B2/B3 台账。4 个 presets json 仍未跟踪，提交只走显式路径。
+
 

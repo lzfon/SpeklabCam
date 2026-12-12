@@ -472,19 +472,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var autoSnapshot: AutoModeStore.Snapshot = AutoModeStore.load(app)
     /** 开启时冻结的导出目录；自动流水出片按此目录，不跟随运行时目录偏好变化。 */
     private var frozenExportDir: Uri? = null
-    /** 联机回传暂存堆：按去扩展名的文件名归堆，等同批到齐或度过就绪窗口再判定成对/单出。 */
-    private val autoArrivals = mutableMapOf<String, MutableList<AutoArrival>>()
     /** 自动流水单片已重试次数：连拍大 RAW 后台慢写，首解读到半截会失败，回队尾稍后重试。 */
     private val autoRetries = HashMap<String, Int>()
     /** 重试退避放行时刻（elapsedRealtime）：未到点的单片留在队尾，先让其他片出片。 */
     private val autoRetryUntil = HashMap<String, Long>()
-    private var pairSweepJob: Job? = null
-    private data class AutoArrival(
-        val uri: Uri,
-        val name: String,
-        val isRaw: Boolean,
-        val at: Long,
-    )
     private val autoMutex = kotlinx.coroutines.sync.Mutex()
     var log by mutableStateOf("（未创建引擎）\n")
         private set
@@ -3010,10 +3001,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun disarmAutoMode() {
         autoModeEnabled = false
         autoJob?.cancel(); autoJob = null
-        pairSweepJob?.cancel(); pairSweepJob = null
         synchronized(autoPending) { autoPending.clear(); autoPendingSet.clear() }
         autoRetries.clear(); autoRetryUntil.clear()
-        synchronized(autoArrivals) { autoArrivals.clear() }
         frozenExportDir = null
         autoRunning = false
         autoMessage = ""
@@ -3022,60 +3011,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 自动流水接片入口。
-     * @param fromPhone 系统相机拍摄：手机出不了同名 RAW+JPG 成对，JPG/RAW 都直接显影。
-     * 联机相机先按同名归堆暂存：同批到齐的成对只取 RAW 显影，JPG 旁路；度过就绪窗口仍孤片的，
-     * 单出 JPG / 单出 RAW 按正常片入显影链。
+     * 自动流水接片入口：回传什么格式都直接入显影链，不再按同名归堆旁路。
      * @return true = 已接收（调用方可以清待导入队列）。
      */
-    internal fun onAutoArrive(uri: Uri, name: String, isRaw: Boolean, fromPhone: Boolean): Boolean {
+    internal fun onAutoArrive(uri: Uri): Boolean {
         if (!autoModeEnabled) return false
         val ref = uri.toString()
         if (ref in autoDoneSet) return true
-        if (fromPhone) return enqueueAuto(uri)
-
-        val base = pairBasename(name)
-        val arrival = AutoArrival(uri, name, isRaw, System.currentTimeMillis())
-        val completeNow = synchronized(autoArrivals) {
-            val group = autoArrivals.getOrPut(base) { mutableListOf() }
-            if (group.any { it.uri.toString() == ref }) return true
-            group.add(arrival)
-            group.any { it.isRaw } && group.any { !it.isRaw }
-        }
-        if (completeNow) flushGroup(base) else schedulePairSweep()
-        return true
+        return enqueueAuto(uri)
     }
-
-    /** 成对已到齐：只入 RAW，同名 JPG 保留原图、旁路显影与图库。 */
-    private fun flushGroup(base: String) {
-        val group = synchronized(autoArrivals) { autoArrivals.remove(base) ?: return }
-        val raw = group.firstOrNull { it.isRaw }
-        if (raw != null) {
-            enqueueAuto(raw.uri)
-            // 成对 JPG 不写图库侧车、不显影，仅保留已落盘原图。
-        } else {
-            // 窗口内仍无同名 RAW：按单出 JPG 采用。
-            group.forEach { enqueueAuto(it.uri) }
-        }
-    }
-
-    /** 防抖清扫：最近一批没有新片到达后，把超过就绪窗口的孤片组收口。 */
-    private fun schedulePairSweep() {
-        pairSweepJob?.cancel()
-        pairSweepJob = viewModelScope.launch {
-            delay(AUTO_PAIR_SETTLE_MS)
-            val mature = synchronized(autoArrivals) {
-                val now = System.currentTimeMillis()
-                autoArrivals.filterValues { group ->
-                    group.all { now - it.at >= AUTO_PAIR_SETTLE_MS }
-                }.keys.toList()
-            }
-            mature.forEach { flushGroup(it) }
-        }
-    }
-
-    private fun pairBasename(name: String): String =
-        name.substringBeforeLast('.', name).trim().lowercase()
 
     /** 新回传/拍摄的照片进自动流水队列。false = 未开启 / 重复 / 达到 15 张上限。 */
     internal fun enqueueAuto(uri: Uri): Boolean {
@@ -4311,8 +4255,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         /** 两次重试的退避窗口（毫秒）：大 RAW 十几 MB 后台写盘需要时间，不能 500ms 就立刻翻回抢读。 */
         const val AUTO_RETRY_BACKOFF_FIRST = 1500L
         const val AUTO_RETRY_BACKOFF_SECOND = 3500L
-        /** 联机回传成对判定的就绪窗口：最后一张到达后安静这么久，仍无同名对端才按孤片收口。 */
-        const val AUTO_PAIR_SETTLE_MS = 2500L
         const val KEY_FRAME_ROLL = "frame_roll"
     const val KEY_FRAME_MANUAL = "frame_manual"
     const val KEY_MANUAL_FRAME = "frame_manual_number"

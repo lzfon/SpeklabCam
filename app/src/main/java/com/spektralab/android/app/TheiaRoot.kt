@@ -125,9 +125,6 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 kotlinx.coroutines.delay(700L + attempt * 300L)
             }
             if (fresh.isNotEmpty()) {
-                // 相机往往先落 JPG、DNG 晚一两秒才写库；再等一轮把同一次拍摄的 RAW 一起带回来。
-                kotlinx.coroutines.delay(1500L)
-                fresh = (fresh + scanNewShots(context, bookmark)).distinctBy { it.toString() }
                 // 上一张还在冲印时 importPhotos 会被静默丢掉，等引擎空闲再入队。
                 var waited = 0
                 while ((vm.busy || vm.isExporting || vm.isBatchExporting) && waited < 20) {
@@ -135,14 +132,11 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                     waited++
                 }
                 // 连拍 RAW 常常还在写就被我们抢来解码，于是弹「文件格式不受支持，或拍摄后文件还没写完」。
-                // 现在改成逐张办：先等这张真正落完（probeShot 500ms 一轮、最多 12 轮，磁盘大小连续两轮一致才算写完），再导入这一张，
-                // 办完才碰下一张。慢一点没关系，用户要的是别报错。
+                // 逐张办：先等这张真正落完（probeShot 500ms 一轮、最多 12 轮，磁盘大小连续两轮一致才算写完），再导入这一张。
                 fresh.forEach { uri ->
                     vm.persistReadPermission(uri)
                     if (vm.autoModeEnabled) {
-                        // 手机出不了同名 RAW+JPG 成对：JPG/RAW 都直接进自动显影链。
-                        val (name, isRaw, stable) = probeShot(context, uri)
-                        if (stable) vm.onAutoArrive(uri, name, isRaw, fromPhone = true)
+                        if (probeShot(context, uri)) vm.onAutoArrive(uri)
                         return@forEach
                     }
                     var settled = false
@@ -178,8 +172,6 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                 kotlinx.coroutines.delay(600L)
                 continue
             }
-            // 等同次拍摄的 JPG + NEF 一起落库，再批量入暗房。
-            kotlinx.coroutines.delay(1500L)
             val fresh = NikonTether.pendingImport.value.distinct()
             if (fresh.isNotEmpty()) {
                 var waited = 0
@@ -188,18 +180,13 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                     waited++
                 }
                 fresh.forEach(vm::persistReadPermission)
-                // importPhotos 忙的时候是直接拒收的。上一版不管有没有收都 consumeImport，
-                // 等于把这批已经从机身回传的照片从队列里抹掉——工作台与照片图库自然都见不到。
-                // 现在只有真启动了才清队列，没启动就留在原地等下一轮。
-                // 一张彻底办完再办下一张：一批同时进暗房会互相抢写，机身那边还没落完就解不开 RAW，
-                // 现场那句“拍摄后文件还没写完”就是这么来的。等下一张办完再动，慢一点没关系。
+                // 只有真启动了才清队列，没启动就留在原地等下一轮，避免把机身已回传的片抹掉。
                 fresh.forEach { uri ->
                     var guard = 0
                     if (vm.autoModeEnabled) {
-                        // 自动冲印模式：按同名 RAW+JPG 成对判定；成对 JPG 旁路，单出 JPG/RAW 入链。
-                        val (name, isRaw, stable) = probeShot(context, uri)
-                        if (!stable) return@forEach // 仍在写盘，留在待导入队列下一轮再判
-                        if (vm.onAutoArrive(uri, name, isRaw, fromPhone = false)) {
+                        // 自动冲印：回传什么格式都直接入链；仍在写盘的留在待导入队列下一轮再判。
+                        if (!probeShot(context, uri)) return@forEach
+                        if (vm.onAutoArrive(uri)) {
                             NikonTether.consumeImport(listOf(uri))
                         }
                     } else {
@@ -365,14 +352,9 @@ internal fun TheiaRoot(vm: EditorViewModel) {
     BackHandler(enabled = vm.busy || vm.isExporting || vm.isBatchExporting) { }
 }
 
-/** 读文件名、判定是否 RAW，并核对文件大小两次稳定才算落完；stable=false 表示仍在写，本轮跳过下一轮再判。 */
-private suspend fun probeShot(context: android.content.Context, uri: android.net.Uri): Triple<String, Boolean, Boolean> =
+/** 核对文件是否真正写完：fstat 读磁盘真实字节，连续两轮大小一致才算落完；false 表示仍在写，本轮跳过下一轮再判。 */
+private suspend fun probeShot(context: android.content.Context, uri: android.net.Uri): Boolean =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val name = runCatching {
-            context.contentResolver.query(
-                uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null
-            )?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else uri.lastPathSegment.orEmpty() }
-        }.getOrDefault(uri.lastPathSegment.orEmpty()) ?: uri.lastPathSegment.orEmpty()
         // 取磁盘真实字节数（fstat st_size），不读 MediaStore 的 _size 列：ColorOS 写入期间该列刷新滞后，
         // 两轮读到同一个初始值会被误判成“已写完”，实际 DNG 还在后台慢写。
         fun size(): Long = runCatching {
@@ -397,10 +379,7 @@ private suspend fun probeShot(context: android.content.Context, uri: android.net
             rounds++
             if (rounds < 12) kotlinx.coroutines.delay(500L)
         }
-        val isRaw = if (stable) runCatching {
-            com.spektralab.android.engine.RawDecoder.isRaw(context, uri, name)
-        }.getOrDefault(false) else false
-        Triple(name, isRaw, stable)
+        stable
     }
 
 /** 系统相机返回后，取比 [afterId] 更新的照片（最多 9 张，跳过本应用自己的导出）。
