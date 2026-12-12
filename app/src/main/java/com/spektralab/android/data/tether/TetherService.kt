@@ -4,7 +4,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.app.Service
@@ -127,10 +126,10 @@ class TetherService : Service() {
     private fun ignoringBatteryOptimizations(pm: PowerManager): Boolean =
         runCatching { pm.isIgnoringBatteryOptimizations(packageName) }.getOrDefault(true)
 
-    /** 没进省电白名单时发一条可点的横幅（只发一次），不去弹系统对话框打断操作。 */
+    /** 没进省电白名单时发一条可点的横幅；会话内只发一次，进程重启后再评估，不去弹系统对话框打断操作。 */
     private fun notifyBatteryWhitelist() {
-        if (getSharedPreferences("tether", Context.MODE_PRIVATE).getBoolean("battery_hint_sent_v2", false)) return
-        getSharedPreferences("tether", Context.MODE_PRIVATE).edit().putBoolean("battery_hint_sent_v2", true).apply()
+        if (batteryHintSent) return
+        batteryHintSent = true
         val intent = PendingIntent.getActivity(
             this, 1,
             Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
@@ -158,5 +157,9 @@ class TetherService : Service() {
         const val CHANNEL = "tether"
         const val NOTIFICATION = 107
         const val BATTERY_NOTIFICATION = 108
+
+        /** 会话内引导锁：进程存活只弹一次，不持久化；进程重启后重新评估。 */
+        @Volatile
+        private var batteryHintSent = false
     }
 }

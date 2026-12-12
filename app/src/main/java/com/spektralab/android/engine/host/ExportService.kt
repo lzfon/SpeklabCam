@@ -77,12 +77,12 @@ class ExportService : Service() {
 
     /**
      * 未加入电池无限制列表时弹横幅引导；点击跳到应用详情页（回退电池优化页）。
-     * 引导只发一次：ColorOS 的后台档位不写进 AOSP Doze 白名单，API 会一直报受限，
-     * 靠单次锁避免用户已在厂商处放行后仍被反复打扰。
+     * 会话内只发一次：进程存活期间不重复打扰；进程重启后再评估一次。ColorOS 的后台档位
+     * 不写进 AOSP Doze 白名单，API 会一直报受限，故用内存标志而不是每次任务都弹。
      */
     private fun notifyBatteryHint() {
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_HINT_SENT, false)) return
+        if (batteryHintSent) return
+        batteryHintSent = true
         val detail = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
             .setData(Uri.parse("package:$packageName"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -94,7 +94,6 @@ class ExportService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         ExportNotification.alertBatteryHint(this, contentIntent, getString(R.string.export_battery_hint_body))
-        prefs.edit().putBoolean(KEY_HINT_SENT, true).apply()
     }
 
     override fun onDestroy() {
@@ -105,8 +104,10 @@ class ExportService : Service() {
 
     companion object {
         private const val TAG = "SpekLab:Export"
-        private const val PREFS = "export"
-        private const val KEY_HINT_SENT = "battery_hint_sent_v2"
+
+        /** 会话内引导锁：进程存活只弹一次，不持久化；进程重启后重新评估。 */
+        @Volatile
+        private var batteryHintSent = false
 
         private val refs = AtomicInteger(0)
 

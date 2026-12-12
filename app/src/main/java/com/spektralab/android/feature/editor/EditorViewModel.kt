@@ -740,6 +740,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // 自动冲印期间拦住开图 / 换工作台时的可见轻提示（仍不排队、不切工作台）。
+    private fun notifyAutoBusy() = toast("自动冲印进行中，请稍候再打开照片")
+
     // 当前打开照片的源图尺寸（供裁剪预设按宽高比计算居中裁剪）。
     fun previewWidth(): Int = previewW
     fun previewHeight(): Int = previewH
@@ -2702,7 +2705,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (isExporting || isBatchExporting) return
         // 自动冲印持有着引擎队列整批事务；此刻开图会置 busy 再向同一队列排队，而冲印循环又在等 busy，
         // 两边交叉等待形成死锁。冲印期间一律拦住，不碰工作台、不排队。
-        if (autoRunning) { append("自动冲印进行中，请稍候再打开照片"); return }
+        if (autoRunning) { notifyAutoBusy(); return }
         val photo = invalidatePhotoWork()
         currentUri = uri
         smartMessage=""
@@ -3275,7 +3278,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      *  返回 true = 真的启动了导入；false = 当前正忙被挡下。联机自动取回要靠这个返回值决定
      *  要不要清自己的待导入队列，否则照片在这一步被静默丢掉（现场表现为相机回传了、图库里没有）。 */
     fun importPhotos(uris: List<Uri>, addToSession: Boolean = false): Boolean {
-        if (uris.isEmpty() || busy || isApplyingEdits || isExporting || isBatchExporting || autoRunning) return false
+        if (uris.isEmpty() || busy || isApplyingEdits || isExporting || isBatchExporting) return false
+        if (autoRunning) { notifyAutoBusy(); return false }
         viewModelScope.launch {
             try {
                 // 系统选择器里的「空位」（索引还挂着、原图已删）当场拦下，别让它混进图库和工作台。
@@ -3328,7 +3332,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // 打开多张照片（图库），第一张为当前。
     fun openPhotos(uris: List<Uri>) {
-        if (isApplyingEdits || autoRunning) return
+        if (autoRunning) { notifyAutoBusy(); return }
+        if (isApplyingEdits) return
         if (uris.isEmpty() || isBatchExporting || isExporting) return
         // 单击首页 / 图库里那一张时，如果它本来就在工作台上，只切过去看它；
         // 走下面的整组替换会把工作台其它照片一并抹掉（10 张会变 1 张，且立刻落盘找不回来）。
@@ -3355,7 +3360,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Queue-only callers can retain the edit; picker callers explicitly open the selected photo. */
     fun addPhotos(uris: List<Uri>, openSelected: Boolean = false) {
-        if (isApplyingEdits || autoRunning) return
+        if (autoRunning) { notifyAutoBusy(); return }
+        if (isApplyingEdits) return
         if (uris.isEmpty() || isBatchExporting || isExporting) return
         saveCurrentSidecar()
         val merged = (photos + uris).distinct()
@@ -3373,7 +3379,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // 切换到图库中的第 [index] 张。
     fun selectPhoto(index: Int) {
-        if (isApplyingEdits || autoRunning) return
+        if (autoRunning) { notifyAutoBusy(); return }
+        if (isApplyingEdits) return
         if (index !in photos.indices || isBatchExporting || isExporting) return
         if (index == currentIndex && currentUri == photos[index] && (hasPhoto || photoLoadJob?.isActive == true)) return
         saveCurrentSidecar()

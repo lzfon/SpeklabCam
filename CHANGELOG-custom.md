@@ -1507,3 +1507,16 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **复测口径**：自动冲印进行中点图库照片进编辑页，应被拦截提示「自动冲印进行中，请稍候再打开照片」，工作台不被切换、不排队；冲印继续推进不卡死；冲印结束后可正常开图。
 - **挂账**：#139 尼康 Z50 点对焦坐标空间；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B2/B3 台账；1.4.58–1.4.69 各包是否补推 GitHub Release 待拍板。4 个 presets json 仍未跟踪，提交只走显式路径。
 
+## 1.4.71 / 1090（2026-12-12）冲印拦截补可见 Toast；后台受限引导改会话内一次
+
+- **背景**：1.4.70 复测确认交叉等待已消除、冲印不被打断，但两处体验待收口：①冲印中点图库照片被拦下后没有任何可见提示——`openPhoto` 拦截里用的是只写内部调试日志的 `append()`，其余四入口连日志都没加；②「完全允许后台」引导横幅装过一次后永久不再弹，原因是单次锁持久化在 SharedPreferences。
+- **改动**：
+  1. `EditorViewModel.kt`：新增私有 `notifyAutoBusy()`，经既有主线程 `toast()` 弹短提示「自动冲印进行中，请稍候再打开照片」；`openPhoto`、`openPhotos`、`addPhotos`、`selectPhoto`、`importPhotos` 五处 `autoRunning` 拦截改调 `notifyAutoBusy()`（仍不置 busy、不排队、不切工作台；本轮为轻补，UI 层导航未拦，点进去仍是空编辑页）。`importPhotos` 在 autoRunning 时提示后返回 `false`。
+  2. `engine/host/ExportService.kt`：后台受限引导单次锁由持久化 `SharedPreferences`（`export` / `battery_hint_sent_v2`）改为 companion 内 `@Volatile` 进程内标志 `batteryHintSent`，进程存活只弹一次，不写磁盘；进程重启后重新评估。删除 `PREFS` / `KEY_HINT_SENT` 常量。
+  3. `data/tether/TetherService.kt`：联机省电引导同款持久锁（`tether` / `battery_hint_sent_v2`）一并改为进程内 `@Volatile` 标志，口径与导出服务对齐；清理未用的 `Context` import。
+- **改动文件**：`app/src/main/java/com/spektralab/android/feature/editor/EditorViewModel.kt`、`app/src/main/java/com/spektralab/android/engine/host/ExportService.kt`、`app/src/main/java/com/spektralab/android/data/tether/TetherService.kt`、`app/build.gradle.kts`：versionCode 1089→**1090**，versionName 1.4.70→**1.4.71**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。干净包 53,670,529 B，SHA-256 `362C6C42869E8D91039384FBA28954BF2251406EECCDDF80843ECF802D45F883`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，归档 `C:\dev\rel\自动冲印\speklabcam-1.4.71-arm64-release-signed.apk`。
+- **复测口径**：①冲印进行中点图库照片，应弹短 Toast 提示、冲印继续不卡死；②杀掉应用重开、后台档位仍受限时，跑一次导出应能再看到后台放行引导横幅；同一进程内重复跑不重复弹。
+- **挂账**：拦截后 UI 层仍会跳空编辑页（未拦导航）；#139 尼康 Z50 点对焦坐标空间；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B2/B3 台账。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+
