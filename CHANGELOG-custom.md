@@ -1450,3 +1450,14 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,105 B，SHA-256 `68D510DFDC8A184B224296E8B13F140EFA49BCB0462FA9BB17203C9DE87C17B8`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.63-arm64-release-signed.apk`。**装机核验待设备在线**（本轮 mdns/USB 均未枚举到设备）。
 - **待真机复测**（与 1.4.62 B3-1 一起）：批量导出 N 张，桌面图标角标先显示 N，每出一张减一，全部完成后角标消除；逐张导出不挂数字；launcher 不支持自定义数字时至少显示红点（角标数字显示随厂商 launcher 能力而定）。
 - **挂账**：自动冲印剩余张数角标数字；B3-2 台账自动续跑、B3-3 联机自动重连；B2 系列暂缓。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.64 / 1083（2026-12-12）常驻通知标题去掉应用名
+
+- **背景**：真机复测反馈，通知栏常驻进度条标题「SpekLab相机 正在冲印 3/7」里应用名重复、太长；要求只留「正在冲印 x/y xx%」与进度条。桌面角标在这台 ColorOS 上仍未显示，本轮先收口标题，角标根因继续取证。
+- **改动**：
+  1. `res/values/strings.xml`：`export_host_title` 由「SpekLab相机 正在冲印」改为「正在冲印」；ExportService / RenderHostService / ExportNotification 三处常驻通知共用该文案，一处收敛。
+  2. 批量进度正文仍为「x/y，xx%」，进度条不变；开始/完成/失败横幅标题（开始冲印 / 冲印完成 / 冲印未完成）不动。
+- **改动文件**：`res/values/strings.xml`、`app/build.gradle.kts`：versionCode 1082→**1083**，versionName 1.4.63→**1.4.64**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,670,100 B，SHA-256 `03C36E42F42F6F6C751360B4D1B897FC1ED6B1F8E90E8870E9FFF98CFD6E5C4D`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.64-arm64-release-signed.apk`。
+- **角标取证（进行中）**：全局 `notification_badging=1`（开）；`theia-export` 渠道 `mShowBadge=true`，但常驻通知为 ongoing 前台服务通知，疑被 ColorOS 桌面排除在角标聚合外；`mSupportNumBadge=false` 为全机型渠道默认字段，非个例。待任务进行中实时抓 active notification 核验；备选：另发一条非 ongoing 辅助通知承载 badge 数字，或放宽常驻通知 ongoing 标志。
+- **挂账**：桌面角标剩余张数在本台 ColorOS 的最终落地；自动冲印剩余张数口径；B3-2/B3-3；B2 系列暂缓。4 个 presets json 仍未跟踪，提交只走显式路径。

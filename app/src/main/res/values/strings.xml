@@ -382,7 +382,7 @@
     <string name="halation_headroom_hint">仅为接近画面峰值的高光补充模拟余量，保留其颜色。0 EV 使用记录值；此项不会恢复原片已丢失的细节。</string>
     <string name="halation_classic_hint">保留旧版光晕计算，已有照片不会自动改变。切换背反射后可调整高光余量。</string>
     <string name="export_host_channel">照片导出</string>
-    <string name="export_host_title">SpekLab相机 正在冲印</string>
+    <string name="export_host_title">正在冲印</string>
     <string name="export_alert_channel">导出提醒</string>
     <string name="export_alert_start">开始冲印</string>
     <string name="export_alert_done">冲印完成</string>
