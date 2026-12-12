@@ -1490,3 +1490,20 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL，已剥离本轮全部 `SpkAuto` 临时探针日志。干净包 53,670,540 B，SHA-256 `8126F312431A3FB0ACE52FBDDFE86C77D96EC136BB7198017724081342519742`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，归档 `C:\dev\rel\自动冲印\speklabcam-1.4.69-arm64-release-signed.apk`。
 - **真机复测**：连拍 3 张 RAW + 3 张 JPG，6 张全部入队并出片，probe 读到的 DNG 均为 12.8–13.3MB 完整大小，无重试、无失败堆栈，横幅张数与导出目录成片一致。
 - **挂账**：#139 尼康 Z50 点对焦坐标空间（部分收口）；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B3-2/B3-3、B2 系列暂缓；1.4.58–1.4.68 各诊断/过渡包尚未推 GitHub Release（远端最新仍 v1.4.57）。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.70 / 1089（2026-12-12）修复自动冲印期间点进图库编辑页交叉等待卡死
+
+- **背景**：开启自动冲印后，冲印进行中点了一下照片图库的照片进入编辑页、很快退出，随后应用卡死、自动冲印停摆。release 包非 debuggable，`kill -3`/`run-as` 被拒、logcat 业务日志关闭，现场线程栈无法补抓，结论来自源码静态审查。
+- **根因（AB-BA 死锁）**：
+  1. 自动冲印 drain 在 `startAutoDrain()` 内 `engineTasks.onEngine("batch-export")` 持有引擎队列整批事务（`EngineTaskQueue` 单并发串行），循环内等待 `busy || isExporting || isBatchExporting || isApplyingEdits` 空闲后才处理下一片。
+  2. 用户点图库照片走 `openPhoto(uri)`：入口未检查自动冲印状态，先置 `busy = true`，再向同一队列 `onEngine { ... }` 排队，要等批次事务释放队列才能进入；而 `busy = false` 只能由该排队块跑完后的回调置回。
+  3. 交叉等待：drain 持有队列不释放、等 `busy == false`；`openPhoto` 排队等队列释放；两边互相持有对方需要的资源，形成死锁，表现为冲印停摆、编辑页转圈、应用卡死。`EngineTaskQueue` 类注释本身已警告事务不得递归 acquire 本队列。
+- **改动**：
+  1. `openPhoto` 入口在 `invalidatePhotoWork()`/置 `busy` 之前拦截：`autoRunning` 为真时追加「自动冲印进行中，请稍候再打开照片」并 `return`，冲印期间不碰工作台、不置 busy、不排队。
+  2. `openPhotos`、`addPhotos`、`selectPhoto`、`importPhotos` 入口条件统一补 `|| autoRunning`，避免在开图前先切换工作台列表。
+  3. drain 避让条件剥离 `busy`，改为只等 `isExporting || isBatchExporting || isApplyingEdits`：`busy` 是前台预览占用标志，纳入等待正是循环依赖的另一半；队列串行互斥本身已防并发，预览 busy 不应阻塞冲印。
+- **改动文件**：`app/src/main/java/com/spektralab/android/feature/editor/EditorViewModel.kt`、`app/build.gradle.kts`：versionCode 1088→**1089**，versionName 1.4.69→**1.4.70**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。干净包 53,670,538 B，SHA-256 `C81C90654D695BE969E4B4FECFF69B4D5382A2557FD00B28810655B03D38B984`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，归档 `C:\dev\rel\自动冲印\speklabcam-1.4.70-arm64-release-signed.apk`。
+- **复测口径**：自动冲印进行中点图库照片进编辑页，应被拦截提示「自动冲印进行中，请稍候再打开照片」，工作台不被切换、不排队；冲印继续推进不卡死；冲印结束后可正常开图。
+- **挂账**：#139 尼康 Z50 点对焦坐标空间；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B2/B3 台账；1.4.58–1.4.69 各包是否补推 GitHub Release 待拍板。4 个 presets json 仍未跟踪，提交只走显式路径。
+
