@@ -135,7 +135,7 @@ internal fun TheiaRoot(vm: EditorViewModel) {
                     waited++
                 }
                 // 连拍 RAW 常常还在写就被我们抢来解码，于是弹「文件格式不受支持，或拍摄后文件还没写完」。
-                // 现在改成逐张办：先等这张真正落完（连续两次问 MediaStore 大小一致才算写完），再导入这一张，
+                // 现在改成逐张办：先等这张真正落完（probeShot 500ms 一轮、最多 12 轮，磁盘大小连续两轮一致才算写完），再导入这一张，
                 // 办完才碰下一张。慢一点没关系，用户要的是别报错。
                 fresh.forEach { uri ->
                     vm.persistReadPermission(uri)
@@ -373,15 +373,30 @@ private suspend fun probeShot(context: android.content.Context, uri: android.net
                 uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null
             )?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else uri.lastPathSegment.orEmpty() }
         }.getOrDefault(uri.lastPathSegment.orEmpty()) ?: uri.lastPathSegment.orEmpty()
+        // 取磁盘真实字节数（fstat st_size），不读 MediaStore 的 _size 列：ColorOS 写入期间该列刷新滞后，
+        // 两轮读到同一个初始值会被误判成“已写完”，实际 DNG 还在后台慢写。
         fun size(): Long = runCatching {
-            context.contentResolver.query(
-                uri, arrayOf(android.provider.MediaStore.MediaColumns.SIZE), null, null, null
-            )?.use { c -> if (c.moveToFirst()) c.getInt(0).toLong() else -1L } ?: -1L
+            val afd = context.contentResolver.openAssetFileDescriptor(uri, "r")
+            afd?.use { a ->
+                val stat = runCatching {
+                    android.system.Os.fstat(a.parcelFileDescriptor.fileDescriptor)
+                }.getOrNull()
+                stat?.st_size?.takeIf { it > 0L }
+                    ?: a.declaredLength.takeIf { it >= 0L } ?: -1L
+            } ?: -1L
         }.getOrDefault(-1L)
-        val first = size()
-        kotlinx.coroutines.delay(250L)
-        val second = size()
-        val stable = first > 0L && first == second
+        // 连拍大 RAW（DNG 十几 MB）后台慢写：大小会阶段性停滞，两次相等就放行会抢读到半截。
+        // 500ms 一轮、最多 12 轮（约 6 秒），连续两轮磁盘大小一致才算落完；JPG 写得快，一两轮即通过。
+        var last = -1L
+        var stable = false
+        var rounds = 0
+        while (rounds < 12) {
+            val s = size()
+            if (s > 0L && s == last) { stable = true; break }
+            last = s
+            rounds++
+            if (rounds < 12) kotlinx.coroutines.delay(500L)
+        }
         val isRaw = if (stable) runCatching {
             com.spektralab.android.engine.RawDecoder.isRaw(context, uri, name)
         }.getOrDefault(false) else false

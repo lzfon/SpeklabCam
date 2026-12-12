@@ -1474,3 +1474,19 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,670,541 B，SHA-256 `15A2CCAD8EC4B998B6E9BD145FDF5713F6F11ECA871BBC683DEC5494CDC41644`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`，VIBRATE 权限已入包。已装机 PLJ110，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.65-arm64-release-signed.apk`。
 - **待真机复测**：①跑一次批量导出/自动冲印，完成时弹横幅并响音 + 短震动；失败（可制造内存不足/取消外异常）同样提醒；②开始横幅、后台受限引导横幅仍静音不震；③桌面图标不再有任何角标/红点。提醒音与震动可在系统「冲印完成提醒」渠道里单独关。
 - **挂账**：B3-2 台账自动续跑、B3-3 联机自动重连；B2 系列暂缓；自动冲印剩余张数口径（随角标一并取消）。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.69 / 1088（2026-12-12）修复自动冲印连拍大 RAW 抢读半截导致丢片
+
+- **背景**：开启自动冲印后用手机相机连拍，横幅提示张数多于导出相册成片，每轮丢片。经 1.4.66/1085、1.4.67/1086、1.4.68/1087 三轮诊断包真机取证：连拍的三张 DNG 全部解码失败（`RAW open: Unsupported file format or not RAW file`），JPG 正常；事后核对原图完整无损（约 12.9–14.1MB、`is_pending=0`），确认是写盘途中被抢读，不是坏片。
+- **根因**：
+  1. 接片 `probeShot` 用 MediaStore `_size` 列判稳，ColorOS 写入期间该列刷新滞后，两轮读到同一个初始大小（约 2.4–2.7MB）即误判「已写完」放行，入队后立刻解码读到半截 DNG，文件头像 RAW 但数据不全，LibRaw 判格式不支持。
+  2. 失败回队后 500ms 就被立刻翻回重试，两次重试都挤在头 2 秒内，大 RAW 十几 MB 还没写完；排得靠前的片反复抢读失败被丢，排得靠后的等到写完才成功。
+  3. 计数口径：失败/跳过片也被计入「本轮已出 N 张」，横幅虚报张数；开启自动模式时未复位上一次导出残留的取消标志。
+- **改动**：
+  1. `app/TheiaRoot.kt` `probeShot`：判稳数据源由 MediaStore `_size` 改为文件 fd 的 `fstat` 真实字节长度（`openAssetFileDescriptor` → `Os.fstat(st_size)`，取不到回退 `declaredLength`）；500ms 一轮、最多 12 轮（约 6 秒），连续两轮真实长度一致才判稳放行；轮询间隔由 400ms 放宽到 500ms。
+  2. `app/.../EditorViewModel.kt` drain：解码/打开失败且非用户取消时，回队尾按递增退避等待——首次 1.5s、第二次 3.5s；退避窗口内该片留在队尾先办其他片，到点再回来；重试上限 2 次，超次才记「自动冲印跳过一张」；仅 `result.isSuccess` 才计入完成张数。新增 `autoRetries` 计数表与 `autoRetryUntil` 退避时刻表，关闭自动模式时一并清空。
+  3. `armAutoMode()` 开启时复位 `exportCancelRequested = false`，避免首片被旧取消状态误判。
+- **改动文件**：`app/src/main/java/com/spektralab/android/app/TheiaRoot.kt`、`app/src/main/java/com/spektralab/android/feature/editor/EditorViewModel.kt`、`app/build.gradle.kts`：versionCode 1087→**1088**，versionName 1.4.68→**1.4.69**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL，已剥离本轮全部 `SpkAuto` 临时探针日志。干净包 53,670,540 B，SHA-256 `8126F312431A3FB0ACE52FBDDFE86C77D96EC136BB7198017724081342519742`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，归档 `C:\dev\rel\自动冲印\speklabcam-1.4.69-arm64-release-signed.apk`。
+- **真机复测**：连拍 3 张 RAW + 3 张 JPG，6 张全部入队并出片，probe 读到的 DNG 均为 12.8–13.3MB 完整大小，无重试、无失败堆栈，横幅张数与导出目录成片一致。
+- **挂账**：#139 尼康 Z50 点对焦坐标空间（部分收口）；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B3-2/B3-3、B2 系列暂缓；1.4.58–1.4.68 各诊断/过渡包尚未推 GitHub Release（远端最新仍 v1.4.57）。4 个 presets json 仍未跟踪，提交只走显式路径。

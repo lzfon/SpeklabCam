@@ -474,6 +474,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var frozenExportDir: Uri? = null
     /** 联机回传暂存堆：按去扩展名的文件名归堆，等同批到齐或度过就绪窗口再判定成对/单出。 */
     private val autoArrivals = mutableMapOf<String, MutableList<AutoArrival>>()
+    /** 自动流水单片已重试次数：连拍大 RAW 后台慢写，首解读到半截会失败，回队尾稍后重试。 */
+    private val autoRetries = HashMap<String, Int>()
+    /** 重试退避放行时刻（elapsedRealtime）：未到点的单片留在队尾，先让其他片出片。 */
+    private val autoRetryUntil = HashMap<String, Long>()
     private var pairSweepJob: Job? = null
     private data class AutoArrival(
         val uri: Uri,
@@ -2977,6 +2981,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         AutoModeStore.save(app, autoSnapshot)
         frozenExportDir = autoSnapshot.exportDir?.let { runCatching { Uri.parse(it) }.getOrNull() }
         autoDoneSet.clear(); autoDoneSet.addAll(autoSnapshot.done)
+        // 复位上一次导出残留的取消标志，避免自动流水首片被旧状态误判为已取消。
+        exportCancelRequested = false
         autoModeEnabled = true
 
         // 开启自动模式时清空当前工作台照片。
@@ -3000,6 +3006,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         autoJob?.cancel(); autoJob = null
         pairSweepJob?.cancel(); pairSweepJob = null
         synchronized(autoPending) { autoPending.clear(); autoPendingSet.clear() }
+        autoRetries.clear(); autoRetryUntil.clear()
         synchronized(autoArrivals) { autoArrivals.clear() }
         frozenExportDir = null
         autoRunning = false
@@ -3100,6 +3107,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             else autoPending.removeAt(0)?.also { autoPendingSet.remove(it.toString()) }
                         } ?: break
                         if (!autoModeEnabled) { autoPending.clear(); break }
+                        val ref = uri.toString()
+                        val until = autoRetryUntil[ref]
+                        if (until != null && android.os.SystemClock.elapsedRealtime() < until) {
+                            // 退避窗口未到：放回队尾，本轮不计数重试，先办其他片。
+                            synchronized(autoPending) {
+                                if (ref !in autoPendingSet) { autoPending.add(uri); autoPendingSet.add(ref) }
+                            }
+                            delay(AUTO_BEAT_MS)
+                            continue
+                        }
                         if (!alertedStart) { alertedStart = true; ExportNotification.alertStart(app, "自动冲印进行中") }
                         // 等前台预览 / 手动导出空闲，避免抢引擎造成卡顿。
                         var waited = 0
@@ -3107,13 +3124,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             delay(100); waited++
                         }
                         checkExportCancellation()
-                        runCatching { processAutoPhoto(uri) }
-                            .onFailure { error ->
+                        val result = runCatching { processAutoPhoto(uri) }
+                        val failure = result.exceptionOrNull()
+                        if (result.isSuccess) {
+                            autoCompleted++
+                            autoRetries.remove(ref); autoRetryUntil.remove(ref)
+                        } else {
+                            val cancelled = failure is kotlinx.coroutines.CancellationException
+                            val tries = autoRetries[ref] ?: 0
+                            if (!cancelled && tries < AUTO_RETRY_LIMIT) {
+                                // 文件可能还在后台写（连拍大 RAW 常见）：回队尾，按递增退避等它写完，不计入完成。
+                                autoRetries[ref] = tries + 1
+                                val backoff = if (tries == 0) AUTO_RETRY_BACKOFF_FIRST else AUTO_RETRY_BACKOFF_SECOND
+                                autoRetryUntil[ref] = android.os.SystemClock.elapsedRealtime() + backoff
+                                synchronized(autoPending) {
+                                    if (ref !in autoPendingSet) {
+                                        autoPending.add(uri); autoPendingSet.add(ref)
+                                    }
+                                }
+                            } else {
+                                autoRetries.remove(ref); autoRetryUntil.remove(ref)
                                 withContext(Dispatchers.Main.immediate) {
-                                    append("自动冲印跳过一张: ${error.message ?: error::class.simpleName}")
+                                    append("自动冲印跳过一张: ${failure?.message ?: failure?.javaClass?.simpleName ?: "未知错误"}")
                                 }
                             }
-                        autoCompleted++
+                        }
                         delay(AUTO_BEAT_MS)
                     }
                 } finally {
@@ -3171,7 +3206,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return stored
         }
         val catalog = withContext(Dispatchers.Main.immediate) { films.toList() to papers.toList() }
-        if (catalog.first.isEmpty() || catalog.second.isEmpty()) return null
+        if (catalog.first.isEmpty() || catalog.second.isEmpty()) {
+            return null
+        }
         val rawSource = withContext(Dispatchers.IO) {
             runCatching { RawDecoder.isRaw(app, uri, queryDisplayName(uri).orEmpty()) }.getOrDefault(false)
         }
@@ -3201,8 +3238,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     base
                 }
-            } ?: return null
-            if (!currentCoroutineContext().isActive) return null
+            } ?: run {
+                return null
+            }
+            if (!currentCoroutineContext().isActive) {
+                return null
+            }
             // LUT/旁路模式：智能建议或冻结参数里的胶片链残留一并中性化，保留 LUT/曝光/几何/日期/调色。
             if (com.spektralab.android.ui.components.UiPrefs.isLutMode) suggested.neutralizeFilmForLut()
             return withContext(Dispatchers.IO) { EditStore.saveIfAbsent(app, uri, suggested) }
@@ -4253,6 +4294,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         const val GALLERY_PREVIEW_CACHE_SIZE = 6
         const val AUTO_QUEUE_LIMIT = 15
         const val AUTO_BEAT_MS = 500L
+        /** 连拍大 RAW 后台慢写、首解读到半截时，单片回队尾重试的次数；超出才记跳过。 */
+        const val AUTO_RETRY_LIMIT = 2
+        /** 两次重试的退避窗口（毫秒）：大 RAW 十几 MB 后台写盘需要时间，不能 500ms 就立刻翻回抢读。 */
+        const val AUTO_RETRY_BACKOFF_FIRST = 1500L
+        const val AUTO_RETRY_BACKOFF_SECOND = 3500L
         /** 联机回传成对判定的就绪窗口：最后一张到达后安静这么久，仍无同名对端才按孤片收口。 */
         const val AUTO_PAIR_SETTLE_MS = 2500L
         const val KEY_FRAME_ROLL = "frame_roll"
