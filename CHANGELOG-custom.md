@@ -1461,3 +1461,16 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,670,100 B，SHA-256 `03C36E42F42F6F6C751360B4D1B897FC1ED6B1F8E90E8870E9FFF98CFD6E5C4D`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.64-arm64-release-signed.apk`。
 - **角标取证（进行中）**：全局 `notification_badging=1`（开）；`theia-export` 渠道 `mShowBadge=true`，但常驻通知为 ongoing 前台服务通知，疑被 ColorOS 桌面排除在角标聚合外；`mSupportNumBadge=false` 为全机型渠道默认字段，非个例。待任务进行中实时抓 active notification 核验；备选：另发一条非 ongoing 辅助通知承载 badge 数字，或放宽常驻通知 ongoing 标志。
 - **挂账**：桌面角标剩余张数在本台 ColorOS 的最终落地；自动冲印剩余张数口径；B3-2/B3-3；B2 系列暂缓。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.65 / 1084（2026-12-12）移除桌面角标 + 终态完成/失败声音震动提醒
+
+- **背景**：真机复核后决定放弃桌面角标功能（ColorOS 桌面不对该 ongoing 前台通知聚合，数字/红点均不出），回退 1.4.63 全部角标代码；同时需求：单张导出、批量导出、自动冲印、观片台等任务完成或失败时，给声音或震动提醒，开始横幅仍静默。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：删除角标口径——`theia-export` 渠道不再 `setShowBadge`；`update()` 去掉剩余张数计算，`buildProgress` 去掉 `badgeNumber` 入参与 `setNumber`。
+  2. 新增终态提醒渠道 `theia-done`（IMPORTANCE_HIGH、`DEFAULT_NOTIFICATION_URI` 默认通知音、震动 `longArrayOf(0,150)`、不挂角标）；`alertDone` / `alertFail` 改走该渠道；`alertStart` 与后台受限引导 `alertHint` 仍走静音 `theia-alert`。`postAlert` 增加渠道入参。
+  3. `AndroidManifest.xml`：补 `android.permission.VIBRATE`。
+  4. `res/values/strings.xml`：新增 `export_done_channel`「冲印完成提醒」。
+- **改动文件**：`engine/host/ExportNotification.kt`、`AndroidManifest.xml`、`res/values/strings.xml`、`app/build.gradle.kts`：versionCode 1083→**1084**，versionName 1.4.64→**1.4.65**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,670,541 B，SHA-256 `15A2CCAD8EC4B998B6E9BD145FDF5713F6F11ECA871BBC683DEC5494CDC41644`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`，VIBRATE 权限已入包。已装机 PLJ110，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.65-arm64-release-signed.apk`。
+- **待真机复测**：①跑一次批量导出/自动冲印，完成时弹横幅并响音 + 短震动；失败（可制造内存不足/取消外异常）同样提醒；②开始横幅、后台受限引导横幅仍静音不震；③桌面图标不再有任何角标/红点。提醒音与震动可在系统「冲印完成提醒」渠道里单独关。
+- **挂账**：B3-2 台账自动续跑、B3-3 联机自动重连；B2 系列暂缓；自动冲印剩余张数口径（随角标一并取消）。4 个 presets json 仍未跟踪，提交只走显式路径。

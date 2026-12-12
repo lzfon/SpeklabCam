@@ -384,6 +384,7 @@
     <string name="export_host_channel">照片导出</string>
     <string name="export_host_title">正在冲印</string>
     <string name="export_alert_channel">导出提醒</string>
+    <string name="export_done_channel">冲印完成提醒</string>
     <string name="export_alert_start">开始冲印</string>
     <string name="export_alert_done">冲印完成</string>
     <string name="export_alert_fail">冲印未完成</string>
