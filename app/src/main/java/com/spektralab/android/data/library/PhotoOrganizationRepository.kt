@@ -48,8 +48,11 @@ internal class PhotoOrganizationRepository(private val db: SQLiteDatabase) {
         val membership = db.rawQuery("SELECT album_id FROM album_members WHERE asset_id=?", arrayOf(assetId)).use { cursor ->
             buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
         }
-        return db.rawQuery("SELECT rating,label,revision FROM photo_marks WHERE asset_id=?", arrayOf(assetId)).use {
-            if (it.moveToFirst()) PhotoOrganization(it.getInt(0), PhotoLabel.fromId(it.getString(1)), membership, it.getLong(2))
+        return db.rawQuery("SELECT rating,label,flagged,revision FROM photo_marks WHERE asset_id=?", arrayOf(assetId)).use {
+            if (it.moveToFirst()) PhotoOrganization(
+                it.getInt(0), PhotoLabel.fromId(it.getString(1)), membership,
+                flagged = it.getInt(2) != 0, revision = it.getLong(3),
+            )
             else PhotoOrganization(albums = membership)
         }
     }
@@ -58,9 +61,12 @@ internal class PhotoOrganizationRepository(private val db: SQLiteDatabase) {
         val current = read(assetId)
         check(current == expected) { "ORGANIZATION_CHANGED" }
         updated.albums.forEach(::ensureAlbum)
-        if (current.rating == updated.rating && current.label == updated.label && current.albums == updated.albums) return@transaction
+        if (current.rating == updated.rating && current.label == updated.label &&
+            current.albums == updated.albums && current.flagged == updated.flagged
+        ) return@transaction
         db.insertWithOnConflict("photo_marks", null, ContentValues().apply {
-            put("asset_id", assetId); put("rating", updated.rating); put("label", updated.label.id); put("revision", current.revision + 1)
+            put("asset_id", assetId); put("rating", updated.rating); put("label", updated.label.id)
+            put("flagged", if (updated.flagged) 1 else 0); put("revision", current.revision + 1)
         }, SQLiteDatabase.CONFLICT_REPLACE)
         (current.albums - updated.albums).forEach { db.delete("album_members", "album_id=? AND asset_id=?", arrayOf(it, assetId)) }
         (updated.albums - current.albums).forEach { albumId ->
@@ -98,9 +104,10 @@ internal class PhotoOrganizationRepository(private val db: SQLiteDatabase) {
 
     companion object {
         fun createSchema(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE photo_marks(asset_id TEXT PRIMARY KEY REFERENCES assets(asset_id),rating INTEGER NOT NULL CHECK(rating BETWEEN 0 AND 5),label TEXT NOT NULL CHECK(label IN ('none','red','yellow','green','blue','purple')),revision INTEGER NOT NULL CHECK(revision>0))")
+            db.execSQL("CREATE TABLE photo_marks(asset_id TEXT PRIMARY KEY REFERENCES assets(asset_id),rating INTEGER NOT NULL CHECK(rating BETWEEN 0 AND 5),label TEXT NOT NULL CHECK(label IN ('none','red','yellow','green','blue','purple')),flagged INTEGER NOT NULL DEFAULT 0 CHECK(flagged IN (0,1)),revision INTEGER NOT NULL CHECK(revision>0))")
             db.execSQL("CREATE INDEX marks_rating ON photo_marks(rating)")
             db.execSQL("CREATE INDEX marks_label ON photo_marks(label)")
+            db.execSQL("CREATE INDEX marks_flagged ON photo_marks(flagged)")
             db.execSQL("CREATE TABLE albums(album_id TEXT PRIMARY KEY,name TEXT NOT NULL,name_key TEXT UNIQUE NOT NULL,created_at INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE album_members(album_id TEXT NOT NULL REFERENCES albums(album_id),asset_id TEXT NOT NULL REFERENCES assets(asset_id),PRIMARY KEY(album_id,asset_id))")
             db.execSQL("CREATE INDEX memberships_asset ON album_members(asset_id)")
@@ -117,6 +124,7 @@ internal class PhotoOrganizationRepository(private val db: SQLiteDatabase) {
             if (filter.minimumRating > 0) { clauses += "COALESCE(m.rating,0)>=CAST(? AS INTEGER)"; args += filter.minimumRating.toString() }
             if (filter.unratedOnly) clauses += "COALESCE(m.rating,0)=0"
             filter.label?.let { clauses += "COALESCE(m.label,'none')=?"; args += it.id }
+            if (filter.flaggedOnly) clauses += "COALESCE(m.flagged,0)=1"
             return (if (clauses.isEmpty()) "" else " WHERE " + clauses.joinToString(" AND ")) to args.toTypedArray()
         }
     }

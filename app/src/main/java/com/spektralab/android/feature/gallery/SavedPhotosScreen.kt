@@ -278,7 +278,7 @@ internal fun SavedPhotosScreen(controller: SavedPhotosController, enabled: Boole
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(photo.name, style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        PhotoMarks(photo.rating, photo.label)
+                                        PhotoMarks(photo.rating, photo.label, photo.flagged)
                                     }
                                 }
                                 // 浏览态不摆名字、「继续显影」和只读星色，一行就是缩略图 + 可点的星级/色标/相册。

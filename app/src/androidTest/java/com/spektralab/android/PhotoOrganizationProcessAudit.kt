@@ -31,7 +31,7 @@ internal class PhotoOrganizationProcessAudit(private val directory: File) {
             SavedPhotoRepository.open(dir).use { repo ->
                 val photo = repo.list(60, 0).single()
                 val album = repo.organization.albums().single()
-                val expected = if (mode == "after") PhotoOrganization(4, PhotoLabel.BLUE, setOf(album.id), 1) else PhotoOrganization()
+                val expected = if (mode == "after") PhotoOrganization(4, PhotoLabel.BLUE, setOf(album.id), revision = 1) else PhotoOrganization()
                 check(repo.organization.read(photo.assetId) == expected)
                 check(album.count == if (mode == "after") 1L else 0L)
                 check(repo.read(Uri.parse(photo.uri)) == "{\"brightness\":18}" && photo.revision == 1L)

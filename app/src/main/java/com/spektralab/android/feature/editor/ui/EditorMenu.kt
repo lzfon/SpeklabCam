@@ -22,6 +22,7 @@ import com.spektralab.android.feature.editor.ui.panels.FilmFormatContent
 import com.spektralab.android.feature.editor.ui.panels.FilmSimulationContent
 import com.spektralab.android.feature.editor.ui.panels.LatitudeContent
 import com.spektralab.android.feature.editor.ui.panels.LensFilterContent
+import com.spektralab.android.feature.editor.ui.panels.MarksContent
 import com.spektralab.android.feature.editor.ui.panels.MeteringContent
 import com.spektralab.android.feature.editor.ui.panels.MeteringGradeContent
 import com.spektralab.android.feature.editor.ui.panels.OverscanContent
@@ -117,17 +118,25 @@ internal object EditorMenu {
             content = { PerspectiveCropContent(it) }),
     )
 
+    /** 一级「标记」：星标 / 色标 / 待删除软标记，单一面板，不再拆二级药丸。 */
+    private val marks = listOf(
+        MenuSection(EditorTab.Mark, "marks", "标记", "标记", R.drawable.ic_spk_menu_mark,
+            content = { MarksContent(it) }),
+    )
+
     fun sections(tab: EditorTab): List<MenuSection> = when (tab) {
         EditorTab.Adjust -> adjust
         EditorTab.Darkroom -> darkroom
         EditorTab.Grade -> grade
+        EditorTab.Mark -> marks
         EditorTab.Export, EditorTab.Gallery -> emptyList()
     }
 
     fun visibleSections(tab: EditorTab, vm: EditorViewModel): List<MenuSection> =
         sections(tab).filter { it.available(vm) }
 
-    fun isMenuTab(tab: EditorTab): Boolean = tab == EditorTab.Adjust || tab == EditorTab.Darkroom || tab == EditorTab.Grade
+    fun isMenuTab(tab: EditorTab): Boolean = tab == EditorTab.Adjust || tab == EditorTab.Darkroom ||
+        tab == EditorTab.Grade || tab == EditorTab.Mark
 }
 
 /**
@@ -173,11 +182,13 @@ internal class MenuBoardState {
     }
 
 
-    /** 当前该展开哪个二级；如果它已经不可用（比如非 RAW 时的前白平衡），自动退回收起。 */
+    /** 当前该展开哪个二级；如果它已经不可用（比如非 RAW 时的前白平衡），自动退回收起。
+     *  只有一个可见节的页签（如「标记」）直接展开该节，不再要求先点药丸。 */
     fun currentSection(tab: EditorTab, vm: EditorViewModel): MenuSection? {
-        val found = EditorMenu.visibleSections(tab, vm).firstOrNull { it.key == openKey }
+        val visible = EditorMenu.visibleSections(tab, vm)
+        val found = visible.firstOrNull { it.key == openKey }
         if (found == null && openKey != null) openKey = null
-        return found
+        return found ?: visible.takeIf { it.size == 1 }?.first()
     }
 
     companion object {

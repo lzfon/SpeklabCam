@@ -51,8 +51,13 @@ private fun PhotoLabel.dotColor(): Color = when (this) {
 }
 
 @Composable
-internal fun PhotoMarks(rating: Int, label: PhotoLabel) {    if (rating == 0 && label == PhotoLabel.NONE) return
+internal fun PhotoMarks(rating: Int, label: PhotoLabel, flagged: Boolean = false) {    if (rating == 0 && label == PhotoLabel.NONE && !flagged) return
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (flagged) {
+            Icon(Icons.Rounded.Delete, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.library_filter_flagged), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (rating > 0) {
             Icon(Icons.Rounded.Star, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
             Text(stringResource(R.string.library_rating_value, rating), style = MaterialTheme.typography.bodySmall,
@@ -140,7 +145,7 @@ internal fun LibraryFilterBar(controller: SavedPhotosController, enabled: Boolea
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 modifier = Modifier.heightIn(min = 40.dp)) {
                 Icon(Icons.Rounded.FilterList, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp))
-                Text(stringResource(if (controller.filter.minimumRating != 0 || controller.filter.label != null || controller.filter.unratedOnly)
+                Text(stringResource(if (controller.filter.minimumRating != 0 || controller.filter.label != null || controller.filter.unratedOnly || controller.filter.flaggedOnly)
                     R.string.library_filters_active else R.string.library_filters), maxLines = 1, fontSize = 13.sp)
             }
             IconButton(onClick = controller.organization::manageAlbums, enabled = enabled, modifier = Modifier.size(40.dp)) {
@@ -192,6 +197,7 @@ internal fun LibraryFilterBar(controller: SavedPhotosController, enabled: Boolea
 private fun LibraryFilterSheet(current: PhotoLibraryFilter, onDismiss: () -> Unit, onApply: (PhotoLibraryFilter) -> Unit) {
     var rating by remember { mutableIntStateOf(if (current.unratedOnly) -1 else current.minimumRating) }
     var label by remember { mutableStateOf(current.label) }
+    var flaggedOnly by remember { mutableStateOf(current.flaggedOnly) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).padding(horizontal = 24.dp).navigationBarsPadding()) {
             Text(stringResource(R.string.library_filter_title), style = MaterialTheme.typography.titleLarge)
@@ -210,10 +216,16 @@ private fun LibraryFilterSheet(current: PhotoLibraryFilter, onDismiss: () -> Uni
                     Text(stringResource(R.string.library_color_label), style = MaterialTheme.typography.titleMedium)
                     LabelChoices(label, true) { label = it }
                 }
+                item {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.library_filter_flagged), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = flaggedOnly, onCheckedChange = { flaggedOnly = it })
+                    }
+                }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.library_cancel)) }
-                Button(onClick = { onApply(current.copy(minimumRating = rating.coerceAtLeast(0), label = label, unratedOnly = rating == -1)) }, shape = TheiaShapes.control,
+                Button(onClick = { onApply(current.copy(minimumRating = rating.coerceAtLeast(0), label = label, unratedOnly = rating == -1, flaggedOnly = flaggedOnly)) }, shape = TheiaShapes.control,
                     modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.library_filter_apply)) }
             }
         }
@@ -265,6 +277,20 @@ internal fun PhotoOrganizationSheets(controller: PhotoOrganizationController) {
                 item {
                     Text(stringResource(R.string.library_color_label), style = MaterialTheme.typography.titleMedium)
                     LabelChoices(controller.draft.label, false, !controller.pending) { controller.label(it ?: PhotoLabel.NONE) }
+                }
+                item {
+                    Text(stringResource(R.string.library_flagged), style = MaterialTheme.typography.titleMedium)
+                    val flaggedAction = stringResource(R.string.library_flagged_action)
+                    Row(Modifier.fillMaxWidth().clip(TheiaShapes.control)
+                        .clickable(enabled = !controller.pending, role = Role.Checkbox) { controller.flag(!controller.draft.flagged) }
+                        .semantics { contentDescription = flaggedAction }
+                        .heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = controller.draft.flagged, onCheckedChange = null)
+                        Text(flaggedAction, Modifier.weight(1f).padding(start = 12.dp),
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(stringResource(R.string.library_flagged_hint), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 item { Text(stringResource(R.string.library_albums), style = MaterialTheme.typography.titleMedium) }
                 if (controller.albums.isEmpty()) item {
@@ -365,7 +391,7 @@ private fun AlbumNameDialog(album: PhotoAlbum?, controller: PhotoOrganizationCon
 }
 
 /**
- * 列表行里内联的整理控件：星级 / 色标 / 相册 三行等距排列，单击选中、双击取消，
+ * 列表行里内联的整理控件：星级 / 色标 / 待删 / 相册 四行等距排列，单击选中、双击取消，
  * 点一下就就地落盘，不再需要打开「整理照片」面板。数据来源仍是同一份记录。
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -409,6 +435,20 @@ internal fun InlineOrganizer(photo: SavedPhoto, controller: SavedPhotosControlle
                             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .55f)))
                     }
                 }
+            }
+        }
+        Row(Modifier.height(rowHeight), verticalAlignment = Alignment.CenterVertically) {
+            Text("待删", Modifier.width(labelWidth), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.size(cell).clip(CircleShape)
+                .combinedClickable(enabled = enabled, role = Role.Button,
+                    onClick = { org.setFlaggedInline(photo, !photo.flagged) }),
+                contentAlignment = Alignment.Center) {
+                Icon(if (photo.flagged) Icons.Rounded.Delete else Icons.Rounded.DeleteOutline,
+                    contentDescription = stringResource(R.string.library_flagged_action),
+                    modifier = Modifier.size(18.dp),
+                    tint = if (photo.flagged) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .85f))
             }
         }
         Row(Modifier.height(rowHeight), verticalAlignment = Alignment.CenterVertically) {

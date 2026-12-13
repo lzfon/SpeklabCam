@@ -15,6 +15,8 @@ internal data class PhotoOrganization(
     val rating: Int = 0,
     val label: PhotoLabel = PhotoLabel.NONE,
     val albums: Set<String> = emptySet(),
+    /** 待删除软标记：只打标、不立即删原图也不隐藏，供后续按标筛选批量清理（可逆）。 */
+    val flagged: Boolean = false,
     val revision: Long = 0,
 ) {
     init { require(rating in 0..5 && revision >= 0) }
@@ -42,6 +44,8 @@ internal data class PhotoLibraryFilter(
     val unratedOnly: Boolean = false,
     /** 「未分组」：只看没有任何相册归属的照片，与指定相册互斥。 */
     val ungroupedOnly: Boolean = false,
+    /** 只看打了「待删除」软标记的照片。 */
+    val flaggedOnly: Boolean = false,
     /** 排列方式，只改顺序、不算筛选，所以不进 active。 */
     val sort: PhotoSortOrder = PhotoSortOrder.IMPORT,
 ) {
@@ -49,7 +53,7 @@ internal data class PhotoLibraryFilter(
         require(minimumRating in 0..5 && !(unratedOnly && minimumRating > 0))
         require(!ungroupedOnly || albumId == null) { "ALBUM_FILTER_CONFLICT" }
     }
-    val active: Boolean get() = albumId != null || minimumRating != 0 || label != null || unratedOnly || ungroupedOnly
+    val active: Boolean get() = albumId != null || minimumRating != 0 || label != null || unratedOnly || ungroupedOnly || flaggedOnly
 }
 
 internal object AlbumNames {

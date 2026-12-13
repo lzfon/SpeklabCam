@@ -285,7 +285,9 @@ internal fun EditorScreen(
                         Column(Modifier.width(parameterWidth).fillMaxHeight()) {
                             if (!keyboardVisible) {
                                 PhotoMetadataStrip(vm)
-                                EditorStockSelection(vm, onOpenFilmStocks, onOpenPaperStocks)
+                                if (destination != EditorTab.Mark) {
+                                    EditorStockSelection(vm, onOpenFilmStocks, onOpenPaperStocks)
+                                }
                             }
                             EditorPanel(vm, destination, Modifier.weight(1f).fillMaxWidth(), panelStates,
                                 menu = menu, onSaveRecipe = { showSaveRecipeDialog = true })
@@ -305,7 +307,7 @@ internal fun EditorScreen(
                                 modifier = Modifier.weight(1f).fillMaxWidth(), zoomable = true)
                         }
                         Column(Modifier.weight(1f).fillMaxHeight()) {
-                            if (!keyboardVisible && destination != EditorTab.Grade) {
+                            if (!keyboardVisible && destination != EditorTab.Grade && destination != EditorTab.Mark) {
                                 EditorStockSelection(vm, onOpenFilmStocks, onOpenPaperStocks)
                             }
                             EditorPanel(vm, destination, Modifier.weight(1f).fillMaxWidth(), panelStates,
@@ -358,7 +360,9 @@ internal fun EditorScreen(
                                     onSmartDevelop = { smartDevelopVisible = true },
                                     allowCollapse = false,
                                 )
-                                EditorStockSelection(vm, onOpenFilmStocks, onOpenPaperStocks)
+                                if (destination != EditorTab.Mark) {
+                                    EditorStockSelection(vm, onOpenFilmStocks, onOpenPaperStocks)
+                                }
                             }
                         },
                         // 一级 = 底栏页签，二级 = 药丸行，三级 = 点开药丸后的参数。

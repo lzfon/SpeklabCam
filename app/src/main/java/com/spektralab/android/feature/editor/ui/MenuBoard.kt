@@ -102,7 +102,7 @@ internal fun PhoneMenuBoard(
     // 减掉后再把剩下的给三级，参数区自己在里面滚。
     Column(Modifier.fillMaxWidth()) {
         AnimatedVisibility(
-            visible = !state.collapsed && sections.isNotEmpty(),
+            visible = !state.collapsed && sections.size > 1,
             enter = MenuEnter, exit = MenuExit, label = "menu-level2-pop",
         ) {
             MenuSectionChips(sections, state.openKey, onSection = { state.toggleSection(it) })
@@ -132,7 +132,7 @@ internal fun EditorMenuBoard(
     val open = state.currentSection(tab, vm)
     Column(modifier.fillMaxWidth()) {
         if (sections.isEmpty()) return
-        MenuSectionChips(sections, if (state.collapsed) null else state.openKey,
+        if (sections.size > 1) MenuSectionChips(sections, if (state.collapsed) null else state.openKey,
             onSection = { state.toggleSection(it) })
         AnimatedVisibility(visible = !state.collapsed && open != null,
             enter = MenuEnter, exit = MenuExit, label = "menu-level3-pop-wide") {
