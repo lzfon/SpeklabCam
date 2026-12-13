@@ -29,7 +29,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.spektralab.android.R
 import com.spektralab.android.core.model.PhotoLabel
 import com.spektralab.android.feature.editor.EditorViewModel
+import com.spektralab.android.feature.gallery.dotColor
 import com.spektralab.android.feature.gallery.textResource
 
 /** 编辑页「标记」面板：星标 / 色标 / 待删除软标记，与图库共用同一份组织记录。 */
@@ -101,18 +101,8 @@ internal fun MarksContent(vm: EditorViewModel) {
         }
 
         if (!available) {
-            Text("该照片尚未入库，冲印入库后即可标记星级、色标与待删除",
+            Text(stringResource(R.string.library_marks_not_in_library),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-}
-
-@Composable
-private fun PhotoLabel.dotColor(): Color = when (this) {
-    PhotoLabel.NONE -> MaterialTheme.colorScheme.outline
-    PhotoLabel.RED -> Color(0xFFE99D94)
-    PhotoLabel.YELLOW -> Color(0xFFE5C679)
-    PhotoLabel.GREEN -> Color(0xFF9CBF9A)
-    PhotoLabel.BLUE -> Color(0xFF9CB9D6)
-    PhotoLabel.PURPLE -> Color(0xFFC3A6D0)
 }

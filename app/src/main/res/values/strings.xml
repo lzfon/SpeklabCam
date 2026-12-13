@@ -179,6 +179,7 @@
     <string name="library_flagged_action">标记为待删除</string>
     <string name="library_flagged_hint">只打软标记，不删除原图；之后可在筛选里只看「待删除」并批量清理。</string>
     <string name="library_filter_flagged">待删除</string>
+    <string name="library_marks_not_in_library">该照片尚未入库，冲印入库后即可标记星级、色标与待删除</string>
     <string name="library_albums">相册</string>
     <string name="library_all_photos">全部照片</string>
     <string name="library_ungrouped">未分组</string>

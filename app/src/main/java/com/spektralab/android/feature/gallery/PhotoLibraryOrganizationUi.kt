@@ -41,7 +41,7 @@ internal fun PhotoLabel.textResource(): Int = when (this) {
 }
 
 @Composable
-private fun PhotoLabel.dotColor(): Color = when (this) {
+internal fun PhotoLabel.dotColor(): Color = when (this) {
     PhotoLabel.NONE -> MaterialTheme.colorScheme.outline
     PhotoLabel.RED -> Color(0xFFE99D94)
     PhotoLabel.YELLOW -> Color(0xFFE5C679)
@@ -51,7 +51,8 @@ private fun PhotoLabel.dotColor(): Color = when (this) {
 }
 
 @Composable
-internal fun PhotoMarks(rating: Int, label: PhotoLabel, flagged: Boolean = false) {    if (rating == 0 && label == PhotoLabel.NONE && !flagged) return
+internal fun PhotoMarks(rating: Int, label: PhotoLabel, flagged: Boolean = false) {
+    if (rating == 0 && label == PhotoLabel.NONE && !flagged) return
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (flagged) {
             Icon(Icons.Rounded.Delete, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error)
