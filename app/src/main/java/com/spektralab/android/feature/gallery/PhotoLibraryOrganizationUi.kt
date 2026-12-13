@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material3.*
@@ -40,8 +41,17 @@ internal fun PhotoLabel.textResource(): Int = when (this) {
     PhotoLabel.PURPLE -> R.string.library_label_purple
 }
 
+internal fun PhotoLabel.shortResource(): Int = when (this) {
+    PhotoLabel.NONE -> R.string.library_label_short_none
+    PhotoLabel.RED -> R.string.library_label_short_red
+    PhotoLabel.YELLOW -> R.string.library_label_short_yellow
+    PhotoLabel.GREEN -> R.string.library_label_short_green
+    PhotoLabel.BLUE -> R.string.library_label_short_blue
+    PhotoLabel.PURPLE -> R.string.library_label_short_purple
+}
+
 @Composable
-private fun PhotoLabel.dotColor(): Color = when (this) {
+internal fun PhotoLabel.dotColor(): Color = when (this) {
     PhotoLabel.NONE -> MaterialTheme.colorScheme.outline
     PhotoLabel.RED -> Color(0xFFE99D94)
     PhotoLabel.YELLOW -> Color(0xFFE5C679)
@@ -50,9 +60,57 @@ private fun PhotoLabel.dotColor(): Color = when (this) {
     PhotoLabel.PURPLE -> Color(0xFFC3A6D0)
 }
 
+/** 紧凑色标单选：一行均分不换行，色点 + 单字短标签，供整理弹窗与编辑页复用。 */
 @Composable
-internal fun PhotoMarks(rating: Int, label: PhotoLabel) {    if (rating == 0 && label == PhotoLabel.NONE) return
+internal fun LabelChipRow(selected: PhotoLabel, enabled: Boolean, onSelect: (PhotoLabel) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        PhotoLabel.entries.forEach { label ->
+            val picked = selected == label
+            Row(
+                Modifier.weight(1f).height(34.dp).clip(TheiaShapes.control)
+                    .background(if (picked) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f))
+                    .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(label) }
+                    .padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(label.dotColor()))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(label.shortResource()), fontSize = 13.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** 待删除 chip：方框 + 底色，垃圾箱图标 + 短文字；未选轮廓、选中实心。 */
+@Composable
+internal fun FlagChip(checked: Boolean, enabled: Boolean, label: String,
+    checkedTint: Color = MaterialTheme.colorScheme.primary,
+    uncheckedTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit) {
+    Row(
+        Modifier.height(34.dp).clip(TheiaShapes.control)
+            .background(if (checked) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f))
+            .clickable(enabled = enabled, role = Role.Checkbox) { onClick() }
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (checked) Icons.Rounded.Delete else Icons.Outlined.Delete, label,
+            Modifier.size(18.dp), tint = if (checked) checkedTint else uncheckedTint)
+        Spacer(Modifier.width(6.dp))
+        Text(label, fontSize = 13.sp, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun PhotoMarks(rating: Int, label: PhotoLabel, flagged: Boolean = false) {
+    if (rating == 0 && label == PhotoLabel.NONE && !flagged) return
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (flagged) {
+            Icon(Icons.Rounded.Delete, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.library_filter_flagged), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (rating > 0) {
             Icon(Icons.Rounded.Star, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
             Text(stringResource(R.string.library_rating_value, rating), style = MaterialTheme.typography.bodySmall,
@@ -140,7 +198,7 @@ internal fun LibraryFilterBar(controller: SavedPhotosController, enabled: Boolea
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 modifier = Modifier.heightIn(min = 40.dp)) {
                 Icon(Icons.Rounded.FilterList, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp))
-                Text(stringResource(if (controller.filter.minimumRating != 0 || controller.filter.label != null || controller.filter.unratedOnly)
+                Text(stringResource(if (controller.filter.minimumRating != 0 || controller.filter.label != null || controller.filter.unratedOnly || controller.filter.flaggedOnly)
                     R.string.library_filters_active else R.string.library_filters), maxLines = 1, fontSize = 13.sp)
             }
             IconButton(onClick = controller.organization::manageAlbums, enabled = enabled, modifier = Modifier.size(40.dp)) {
@@ -192,6 +250,7 @@ internal fun LibraryFilterBar(controller: SavedPhotosController, enabled: Boolea
 private fun LibraryFilterSheet(current: PhotoLibraryFilter, onDismiss: () -> Unit, onApply: (PhotoLibraryFilter) -> Unit) {
     var rating by remember { mutableIntStateOf(if (current.unratedOnly) -1 else current.minimumRating) }
     var label by remember { mutableStateOf(current.label) }
+    var flaggedOnly by remember { mutableStateOf(current.flaggedOnly) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).padding(horizontal = 24.dp).navigationBarsPadding()) {
             Text(stringResource(R.string.library_filter_title), style = MaterialTheme.typography.titleLarge)
@@ -210,10 +269,16 @@ private fun LibraryFilterSheet(current: PhotoLibraryFilter, onDismiss: () -> Uni
                     Text(stringResource(R.string.library_color_label), style = MaterialTheme.typography.titleMedium)
                     LabelChoices(label, true) { label = it }
                 }
+                item {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.library_filter_flagged), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = flaggedOnly, onCheckedChange = { flaggedOnly = it })
+                    }
+                }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.library_cancel)) }
-                Button(onClick = { onApply(current.copy(minimumRating = rating.coerceAtLeast(0), label = label, unratedOnly = rating == -1)) }, shape = TheiaShapes.control,
+                Button(onClick = { onApply(current.copy(minimumRating = rating.coerceAtLeast(0), label = label, unratedOnly = rating == -1, flaggedOnly = flaggedOnly)) }, shape = TheiaShapes.control,
                     modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.library_filter_apply)) }
             }
         }
@@ -238,6 +303,7 @@ private fun LabelChoices(selected: PhotoLabel?, allowAll: Boolean, enabled: Bool
 @Composable
 internal fun PhotoOrganizationSheets(controller: PhotoOrganizationController) {
     val target = controller.target
+    var albumMenu by remember { mutableStateOf(false) }
     if (target != null) ModalBottomSheet(onDismissRequest = controller::close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true,
             confirmValueChange = { !controller.pending || it != SheetValue.Hidden })) {
@@ -264,22 +330,53 @@ internal fun PhotoOrganizationSheets(controller: PhotoOrganizationController) {
                 }
                 item {
                     Text(stringResource(R.string.library_color_label), style = MaterialTheme.typography.titleMedium)
-                    LabelChoices(controller.draft.label, false, !controller.pending) { controller.label(it ?: PhotoLabel.NONE) }
+                    LabelChipRow(controller.draft.label, !controller.pending) { controller.label(it) }
                 }
-                item { Text(stringResource(R.string.library_albums), style = MaterialTheme.typography.titleMedium) }
-                if (controller.albums.isEmpty()) item {
-                    Text(stringResource(R.string.library_album_empty_hint), style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.library_filter_flagged), style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.library_flagged_hint), Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FlagChip(controller.draft.flagged, !controller.pending,
+                        label = stringResource(R.string.library_flagged_short)) { controller.flag(!controller.draft.flagged) }
                 }
-                items(controller.albums, key = { it.id }) { album ->
-                    val selected = album.id in controller.draft.albums
-                    val membershipLabel = stringResource(R.string.library_album_membership, album.name)
-                    Row(Modifier.fillMaxWidth().clip(TheiaShapes.control)
-                        .clickable(enabled = !controller.pending, role = Role.Checkbox) { controller.album(album.id, !selected) }
-                        .semantics { contentDescription = membershipLabel }
-                        .heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = selected, onCheckedChange = null)
-                        Text(album.name, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium)
+                item {
+                    Text(stringResource(R.string.library_albums), style = MaterialTheme.typography.titleMedium)
+                    val albumSummary = controller.draft.albums
+                        .mapNotNull { id -> controller.albums.firstOrNull { it.id == id }?.name }
+                        .joinToString("、").ifBlank { stringResource(R.string.photos_choose_album) }
+                    Box {
+                        Row(Modifier.fillMaxWidth().clip(TheiaShapes.control)
+                            .clickable(enabled = !controller.pending, role = Role.Button) { albumMenu = true }
+                            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(albumSummary, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = if (controller.draft.albums.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = albumMenu, onDismissRequest = { albumMenu = false },
+                            modifier = Modifier.heightIn(max = 320.dp)) {
+                            if (controller.albums.isEmpty()) DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_album_empty_hint), style = MaterialTheme.typography.labelSmall) },
+                                onClick = { albumMenu = false })
+                            controller.albums.forEach { album ->
+                                val selected = album.id in controller.draft.albums
+                                DropdownMenuItem(
+                                    text = { Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    leadingIcon = {
+                                        Icon(if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                            null, Modifier.size(18.dp),
+                                            tint = if (selected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    },
+                                    onClick = { controller.album(album.id, !selected) })
+                            }
+                        }
                     }
                 }
                 controller.error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
@@ -365,7 +462,7 @@ private fun AlbumNameDialog(album: PhotoAlbum?, controller: PhotoOrganizationCon
 }
 
 /**
- * 列表行里内联的整理控件：星级 / 色标 / 相册 三行等距排列，单击选中、双击取消，
+ * 列表行里内联的整理控件：星级 / 色标 / 待删垃圾箱+相册 三行排列，单击选中、双击取消，
  * 点一下就就地落盘，不再需要打开「整理照片」面板。数据来源仍是同一份记录。
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -411,13 +508,24 @@ internal fun InlineOrganizer(photo: SavedPhoto, controller: SavedPhotosControlle
                 }
             }
         }
-        Row(Modifier.height(rowHeight), verticalAlignment = Alignment.CenterVertically) {
-            Text("相册", Modifier.width(labelWidth), style = MaterialTheme.typography.labelMedium,
+        Row(Modifier.height(rowHeight).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.library_flagged_short), Modifier.width(labelWidth),
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // 待删垃圾箱与相册同一排：绿色轮廓＝未标记，实心绿＝待删除。
+            Box(Modifier.size(cell).clip(CircleShape)
+                .combinedClickable(enabled = enabled, role = Role.Button,
+                    onClick = { org.setFlaggedInline(photo, !photo.flagged) }),
+                contentAlignment = Alignment.Center) {
+                Icon(if (photo.flagged) Icons.Rounded.Delete else Icons.Outlined.Delete,
+                    contentDescription = stringResource(R.string.library_flagged_action),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary)
+            }
             val mine = org.inlineMembership[photo.assetId]
             val summary = if (mine == null) "选择相册"
                 else org.albums.filter { it.id in mine }.joinToString("、") { it.name }.ifBlank { "选择相册" }
-            Box {
+            Box(Modifier.weight(1f)) {
                 TextButton(onClick = { albumMenu = true; org.loadInlineMembership(photo) }, enabled = enabled,
                     contentPadding = PaddingValues(horizontal = 4.dp), modifier = Modifier.heightIn(min = 28.dp)) {
                     Text(summary, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,

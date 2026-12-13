@@ -15,6 +15,9 @@ internal enum class EditorTab(val label: String, @DrawableRes val icon: Int) {
 
     Grade("调色", R.drawable.ic_spk_tab_tune),
 
+    /** 一级「标记」：星标 / 色标 / 待删除软标记，与图库同一份组织记录。 */
+    Mark("标记", R.drawable.ic_spk_tab_mark),
+
     /** 导出走控制条那一栏，不占底栏。 */
     Export("导出", R.drawable.ic_spk_tab_export),
 

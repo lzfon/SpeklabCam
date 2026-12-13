@@ -79,6 +79,9 @@ internal class PhotoOrganizationController(private val context: Context, private
     fun setLabelInline(photo: SavedPhoto, label: PhotoLabel) =
         inline(photo) { it.copy(label = label) }
 
+    fun setFlaggedInline(photo: SavedPhoto, flagged: Boolean) =
+        inline(photo) { it.copy(flagged = flagged) }
+
     fun toggleAlbumInline(photo: SavedPhoto, albumId: String) = inline(photo) { before ->
         val after = before.copy(albums = if (albumId in before.albums) before.albums - albumId else before.albums + albumId)
         inlineMembership = inlineMembership + (photo.assetId to after.albums)
@@ -87,6 +90,7 @@ internal class PhotoOrganizationController(private val context: Context, private
 
     fun rating(value: Int) { if (!pending) draft = draft.copy(rating = value) }
     fun label(value: PhotoLabel) { if (!pending) draft = draft.copy(label = value) }
+    fun flag(checked: Boolean) { if (!pending) draft = draft.copy(flagged = checked) }
     fun album(id: String, selected: Boolean) {
         if (!pending) draft = draft.copy(albums = if (selected) draft.albums + id else draft.albums - id)
     }

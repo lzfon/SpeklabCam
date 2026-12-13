@@ -20,7 +20,9 @@ internal data class SavedPhoto(val assetId: String, val variantId: String, val u
     val rating: Int = 0, val label: PhotoLabel = PhotoLabel.NONE,
     /** 拍摄日期（EXIF DateTimeOriginal，毫秒）。导入时没有、或原片读不出日期就是 null，
      *  由后台补齐任务顺手回填；「按日期排列」在读不到时退回这条记录的入库/编辑时间。 */
-    val capturedAt: Long? = null)
+    val capturedAt: Long? = null,
+    /** 待删除软标记：只打标不隐藏不删原图，供筛选后批量清理。 */
+    val flagged: Boolean = false)
 
 internal data class PhotoLibraryPage(val photos: List<SavedPhoto>, val albums: List<com.spektralab.android.core.model.PhotoAlbum>,
     val matchingCount: Long, val totalCount: Long,
@@ -295,6 +297,7 @@ internal class SavedPhotoRepository private constructor(private val directory: F
         if (cursor.isNull(7)) null else cursor.getLong(7),
         cursor.getInt(8), PhotoLabel.fromId(cursor.getString(9)),
         if (cursor.isNull(10)) null else cursor.getLong(10),
+        cursor.getInt(11) != 0,
     )
 
     private fun insert(uri: Uri, json: String, name: String) {
@@ -341,7 +344,7 @@ internal class SavedPhotoRepository private constructor(private val directory: F
     override fun close() = db.close()
 
     companion object {
-        private const val PHOTO_COLUMNS = "SELECT a.asset_id,e.variant_id,a.uri,a.name,e.revision,e.updated_at,s.sha256,s.bytes,COALESCE(m.rating,0),COALESCE(m.label,'none'),a.captured_at FROM assets a JOIN edits e USING(asset_id) LEFT JOIN source_checks s USING(asset_id) LEFT JOIN photo_marks m USING(asset_id)"
+        private const val PHOTO_COLUMNS = "SELECT a.asset_id,e.variant_id,a.uri,a.name,e.revision,e.updated_at,s.sha256,s.bytes,COALESCE(m.rating,0),COALESCE(m.label,'none'),a.captured_at,COALESCE(m.flagged,0) FROM assets a JOIN edits e USING(asset_id) LEFT JOIN source_checks s USING(asset_id) LEFT JOIN photo_marks m USING(asset_id)"
         private val knownTypes by lazy {
             val defaults = com.spektralab.android.core.model.EditorParams().toJson()
             defaults.keys().asSequence().associateWith { when (defaults.get(it)) {
@@ -358,7 +361,7 @@ internal class SavedPhotoRepository private constructor(private val directory: F
                 })
             try {
                 db.setForeignKeyConstraintsEnabled(true)
-                require(db.version in 0..6) { "UNSUPPORTED_SAVED_PHOTOS_VERSION" }
+                require(db.version in 0..7) { "UNSUPPORTED_SAVED_PHOTOS_VERSION" }
                 val repository = SavedPhotoRepository(directory, db)
                 if (db.version == 0) repository.transaction {
                     db.execSQL("CREATE TABLE assets(asset_id TEXT PRIMARY KEY,source_key TEXT UNIQUE NOT NULL,uri TEXT NOT NULL,name TEXT NOT NULL)")
@@ -390,6 +393,13 @@ internal class SavedPhotoRepository private constructor(private val directory: F
                     db.execSQL("ALTER TABLE assets ADD COLUMN captured_at INTEGER")
                     db.execSQL("CREATE INDEX asset_captured ON assets(captured_at)")
                     db.version = 6
+                }
+                if (db.version == 6) repository.transaction {
+                    // 待删除软标记：photo_marks 加 flagged（0/1，默认 0）。老库 ALTER 不能带 CHECK 约束，
+                    // 取值由仓储层保证 0/1；新建库的 createSchema 里带 CHECK。
+                    db.execSQL("ALTER TABLE photo_marks ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("CREATE INDEX marks_flagged ON photo_marks(flagged)")
+                    db.version = 7
                 }
                 return repository
             } catch (error: Throwable) { db.close(); throw error }

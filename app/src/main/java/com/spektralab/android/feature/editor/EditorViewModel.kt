@@ -24,6 +24,8 @@ import com.spektralab.android.core.model.EditSnapshot
 import com.spektralab.android.core.model.EditGroup
 import com.spektralab.android.core.model.EditTemplate
 import com.spektralab.android.core.model.EditTransferProblem
+import com.spektralab.android.core.model.PhotoLabel
+import com.spektralab.android.core.model.PhotoOrganization
 import com.spektralab.android.core.model.SavedEditSession
 import com.spektralab.android.R
 import com.spektralab.android.core.model.ExportOptions
@@ -487,6 +489,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var batchExportSelection by mutableStateOf<Set<Uri>>(emptySet())
         private set
+
+    /** 当前照片的星标 / 色标 / 待删除软标记，与图库共用同一份组织记录。 */
+    internal var currentMarks by mutableStateOf(PhotoOrganization())
+        private set
+    private var markAssetId by mutableStateOf<String?>(null)
+        private set
+    private var markExpected = PhotoOrganization()
+    /** 当前照片是否已在图库入库（未入库时组织表无外键行，打标先禁用并提示）。 */
+    internal val marksAvailable: Boolean get() = markAssetId != null
     val selectedBatchExportPhotos: List<Uri>
         get() = photos.filter { it in batchExportSelection }
     var currentIndex by mutableStateOf(0)
@@ -733,6 +744,49 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // 自动冲印期间拦住开图 / 换工作台时的可见轻提示（仍不排队、不切工作台）。
     private fun notifyAutoBusy() = toast("自动冲印进行中，请稍候再打开照片")
+
+    /** 进标记页或切换照片时，按当前 uri 反查库里的组织记录；未入库图先给空草稿。 */
+    internal fun refreshMarks() {
+        val uri = currentUri ?: run { currentMarks = PhotoOrganization(); markAssetId = null; return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val assetId = runCatching { EditStore.savedPhotoKey(app, uri) }.getOrNull()?.first
+            val marks = assetId?.let {
+                runCatching { EditStore.photoOrganization(app, it) }.getOrNull()
+            } ?: PhotoOrganization()
+            withContext(Dispatchers.Main.immediate) {
+                if (currentUri != uri) return@withContext
+                markAssetId = assetId
+                markExpected = marks
+                currentMarks = marks
+            }
+        }
+    }
+
+    private fun applyMarks(change: (PhotoOrganization) -> PhotoOrganization) {
+        val uri = currentUri ?: return
+        val assetId = markAssetId
+        if (assetId == null) { toast("该照片尚未入库，冲印入库后即可标记"); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val before = runCatching { EditStore.photoOrganization(app, assetId) }.getOrNull() ?: markExpected
+            val update = change(before)
+            if (update == before) return@launch
+            runCatching { EditStore.savePhotoOrganization(app, assetId, before, update) }
+                .onFailure { withContext(Dispatchers.Main.immediate) { toast("标记保存失败，请重试") } }
+            withContext(Dispatchers.Main.immediate) {
+                if (currentUri != uri) return@withContext
+                markExpected = update
+                currentMarks = update
+            }
+        }
+    }
+
+    internal fun setMarkRating(value: Int) = applyMarks {
+        it.copy(rating = if (it.rating == value) 0 else value.coerceIn(0, 5))
+    }
+
+    internal fun setMarkLabel(label: PhotoLabel) = applyMarks { it.copy(label = label) }
+
+    internal fun setMarkFlagged(flagged: Boolean) = applyMarks { it.copy(flagged = flagged) }
 
     // 当前打开照片的源图尺寸（供裁剪预设按宽高比计算居中裁剪）。
     fun previewWidth(): Int = previewW
