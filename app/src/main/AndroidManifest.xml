@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 冲印 / 批量 / 自动冲印终态完成或失败时短震动提醒 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 联机保活：锁屏后压住 Wi-Fi 省电降频，否则相机热点的 socket 会被系统掐断 -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- 灭屏时把相机热点这条"没有互联网的 WLAN"保住，需要常驻一条网络请求 -->
@@ -47,9 +49,13 @@
             android:exported="false" android:grantUriPermissions="false" />
 
         <service android:name=".engine.host.RenderHostService" android:process=":render"
-            android:exported="false" android:foregroundServiceType="mediaProcessing|dataSync" android:stopWithTask="false" />
+            android:exported="false" android:foregroundServiceType="dataSync" android:stopWithTask="false" />
         <service android:name=".data.tether.TetherService"
             android:exported="false" android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+        <service android:name=".engine.host.ExportService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
 
         <activity

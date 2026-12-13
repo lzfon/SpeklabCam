@@ -1379,3 +1379,169 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。本包为**可调试审计包**（`isDebuggable=true`，体积 60,733,734 B，SHA-256 `D0F40726988322EDB216522BF961D02641938B23A3B0C6D79CB50E9FAEA9B110`），已装机 PLJ110（1070 / 1.4.52，flags 含 DEBUGGABLE）。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.52-arm64-release-signed.apk`。
 - **挂账**：① 最终发布前必须把 `isDebuggable` 还原为 false 并重测体积 / 哈希；② 组二竖幅建筑 RAW 测光本就关闭（`auto_metering=false`，meterEv=0），其暗剪影是否符合胶片模式口径，仍需同片胶片模式对照才能判定；③ TableExportSession（联系表）目标片侧车未走本次 LUT 中性化，待评估；④ 4 个 presets json 仍未跟踪，提交只走显式路径。
 - **待真机复测**：LUT 模式下把「胶片模式时存过配方的老片」与当前片一起批量导出，确认目标片进旁路、不再带胶片库存/颗粒/光晕/片边，RAW 目标片带上测光校正、JPG 目标片不过曝；回读 `SpkExport` 审计行核对 filmOff=true、残留字段清零。
+
+## 1.4.58 / 1077（2026-12-11）导出开始 / 完成 / 失败横幅提醒（后台化第一批）
+
+- **背景**：后台化分批实施，第一批只做通知横幅。原有常驻进度通知（`theia-export`，LOW）保持不变；用户不下拉通知栏也要能确认任务已经开始运行，结束或失败时有横幅提示。真正的后台服务化（熄屏 / 锁屏 / 切应用 / 来电不中断）与桌面角标留到后续批次。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：新增独立横幅渠道 `theia-alert`（IMPORTANCE_HIGH 但静音、不震动、暂不挂角标），三个槽位开始 109 / 完成 110 / 失败 111；提供 `alertStart / alertDone / alertFail` 接口。完成、失败自动收起开始条；`cancel()` 只清常驻进度条与开始条，完成 / 失败横幅保留在通知栏供回看。
+  2. `feature/editor/EditorViewModel.kt`：单张导出、失败重试、自动冲印、批量导出、联系表五条链路在开始 / 成功 / 失败节点接横幅；取消（`ExportCancelled` / `CancellationException`）不弹失败横幅。自动冲印取到第一张才弹开始条，本轮出片 `>0` 才弹完成条，单张失败跳过、不弹失败横幅。
+  3. `res/values/strings.xml`：新增「导出提醒」渠道名与「开始冲印 / 冲印完成 / 冲印未完成」三个标题。
+- **改动文件**：`engine/host/ExportNotification.kt`、`feature/editor/EditorViewModel.kt`、`res/values/strings.xml`、`app/build.gradle.kts`：versionCode 1076→**1077**，versionName 1.4.57→**1.4.58**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,669,152 B，SHA-256 `AC115DA638B5C5D7DAE0B3E2C5ED224AB9DF3B4434EBD1F63DB6BEE067217B74`；设备核对 `com.spektralabcam.android` / `1077` / `1.4.58`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.58-arm64-release-signed.apk`。
+- **待真机复测**：分别跑单张导出 / 批量导出 / 自动冲印 / 联系表，确认开始时顶部弹静音横幅、完成弹「冲印完成」、失败弹「冲印未完成」；取消导出不弹失败横幅；横幅点击能回主界面。新渠道 `theia-alert` 在首次跑导出时懒建。
+- **挂账**：后台流水服务化（第二批，核心高风险）、联机保活对齐（第三批）、桌面角标剩余张数口径（出一张减一、清零消除）未做；4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.59 / 1078（2026-12-11）后台化第二批 B1：编排迁出 viewModelScope + 主进程保活前台服务
+
+- **背景**：第一批只补了通知横幅。本批解决「切应用 / 锁屏息屏 / 来电时主进程被冻结或 CPU 休眠，导出编排协程被取消」的问题。此前六条导出 / 冲印链路的编排协程全部挂 `viewModelScope`，ViewModel 随界面销毁即被取消；主进程也没有业务级常驻作用域或保活前台服务（`:render` 渲染进程的 RenderHostService 只保像素渲染，不承载编排）。
+- **改动**：
+  1. `engine/host/BackgroundScope.kt`（新）：进程级常驻作用域单例，`SupervisorJob() + Dispatchers.Main.immediate`，调度口径沿用原 `viewModelScope` 默认的 Main.immediate；`launch` 回传 `Job` 以接 `invokeOnCompletion`。不随 Activity / ViewModel 销毁而取消。
+  2. `engine/host/ExportService.kt`（新）：主进程保活前台服务。引用计数 `AtomicInteger`，`begin` 计数 +1 并 `startForegroundService`，`end` 计数 -1、归零释锁自停；持 PARTIAL WakeLock（`SpekLab:Export`，非参考计数）；前台通知复用常驻进度渠道 `theia-export` / id 106，类型按 SDK 分支 mediaProcessing（35+）/ dataSync（29–34）/ 直接 startForeground（以下）。`begin`/`end` 包 `runCatching`，后台受 FGS 启动限制时退化为不保活，不中断链路。
+  3. `AndroidManifest.xml`：注册 `engine.host.ExportService`，`exported=false`，`foregroundServiceType="mediaProcessing|dataSync"`，`stopWithTask="false"`。
+  4. `feature/editor/EditorViewModel.kt`：单张导出、失败重试、联系表、自动冲印、批量导出、`runExportAction`（DI/尺寸/色彩空间等导出动作）六条链路由 `viewModelScope.launch` 迁到 `BackgroundScope.launch`；每条链路在拉取渲染宿主成功后 `ExportService.begin(app)`，任务完成（`invokeOnCompletion` 或 finally）`ExportService.end(app)` 配对。
+- **改动文件**：`engine/host/BackgroundScope.kt`（新）、`engine/host/ExportService.kt`（新）、`AndroidManifest.xml`、`feature/editor/EditorViewModel.kt`、`app/build.gradle.kts`：versionCode 1077→**1078**，versionName 1.4.58→**1.4.59**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,669,174 B，SHA-256 `C9C9A8BF5850867D04F99702491469FF601BB5B9921CFC2BCEAE671D80A7A211`；设备核对 `com.spektralabcam.android` / `1078` / `1.4.59`，arm64-v8a，非 debuggable（flags=0x0），证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变，POST_NOTIFICATIONS granted=true。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.59-arm64-release-signed.apk`。
+- **待真机复测**：分别跑单张导出 / 批量导出 / 自动冲印 / 联系表 / DI 动作，任务进行中切到别的应用、锁屏息屏、切回、来电话（有线联机相对稳，无线联机受基带/Wi-Fi 共存影响另说），确认编排继续推进、常驻进度条与横幅不中断、完成后保活服务自停；取消链路通知与横幅口径与第一批一致。
+- **B1 边界（未做，留后续批次）**：块内仍引用 ViewModel 上的引擎会话、预览线性图、当前 URI、侧车参数、exif 与取消标志；若 Activity 被系统回收销毁，`onCleared` 仍会关引擎，在跑导出不能跨销毁续跑——会话与状态上移到进程级属 B2；台账未完成条目的进程重启自动续跑、联机 PTP 单例与保活对齐属 B3；桌面角标剩余张数口径未做。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.60 / 1079（2026-12-11）后台化 B1.5：前台类型对齐 dataSync + startForeground 容错 + 后台限制引导通知
+
+- **取证结论**：B1 复测批量导出切后台 / 换应用 / 锁屏后挂起、回界面才继续。现场 dumpsys：两进程 AOSP 层 `isFrozen=false`、`cached=false`、adj=200、procState=FGS，前台服务与 WakeLock 均成立；但 `mCurSchedGroup=2`（后台调度组，前台服务本该在组 1）、ColorOS `mUxState=1`，且本应用不在电池优化白名单；两进程全部线程睡眠、CPU≈0。判断主因是 ColorOS 后台行为限制把「无可见界面的前台服务」丢入后台调度组降频，主线程上的跨进程回调被延迟派发；应用层 Main 回调耦合为放大因素。用户手动在「设置 > 电池 > 省电设置 > 应用耗电管理」把 SpekLab 设为「完全允许后台行为」后，批量导出（锁屏 / 切应用 / 刷抖音）、自动冲印、相机联机复测全部通过，链路本身无硬阻塞。非回归：自动冲印 drain 首版起就挂 viewModelScope，后台化本就欠账。
+- **改动**：
+  1. 前台类型统一为 `DATA_SYNC`：`ExportService` 与 `RenderHostService` 的 35+ 分支由 `MEDIA_PROCESSING` 改为 `DATA_SYNC`（与已验证可后台保持调度的联机 TetherService 一致；mediaProcessing 在 Android 14+ 可见性 / 启动限制更严）。Manifest 两个服务的 `foregroundServiceType` 同步去掉 `mediaProcessing`，只留 `dataSync`。
+  2. `startForeground` 包 `runCatching` + `Log.w`：偶发被框架拒绝时不再抛崩服务，留日志排查（此前 ExportService `startForegroundCount:0`，疑似调用未被框架计入且无容错）。
+  3. 后台限制一次性引导通知：`ExportService.onStartCommand` 用 `PowerManager.isIgnoringBatteryOptimizations` 检测，未放行则发通知（id 112，走 `theia-export` 渠道，autoCancel，只发一次，SharedPreferences `export/battery_hint_sent` 标记）；深链优先 `ACTION_APPLICATION_DETAILS_SETTINGS`（包名 data），解析不到回退 `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`；检测异常按已放行处理，不打扰。
+- **改动文件**：`engine/host/ExportService.kt`、`engine/host/RenderHostService.kt`、`AndroidManifest.xml`、`res/values/strings.xml`（新增 `export_battery_hint_title / export_battery_hint_body`）、`app/build.gradle.kts`：versionCode 1078→**1079**，versionName 1.4.59→**1.4.60**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,109 B，SHA-256 `215AADCE0D388EC76B7E815D4E092A6B6244ECF5B9BF034B3A4D8D41A04C3F20`；设备核对 `com.spektralabcam.android` / `1079` / `1.4.60`，arm64-v8a，非 debuggable（flags=0x0），证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变，POST_NOTIFICATIONS granted=true。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.60-arm64-release-signed.apk`。
+- **待真机复测**：保持「完全允许后台行为」，复跑批量 / 自动冲印 / 联机，确认前台通知仍挂、完成后服务自停；在未放行（智能优化）状态下首次跑导出，确认只弹一次引导通知、点击能跳到应用耗电详情页；切后台后不再出现回界面才续跑。
+- **本批保守未做（留后续）**：回包 / 绑定回调从主线程 Looper 挪独立 HandlerThread、BackgroundScope 编排脱离 Main 调度器（改动面大、当前放开限制后复测已通过，待受限机型复测再上）；B2 引擎会话 / 预览像素 / 参数侧车 / 取消标志上移进程级、导出与预览恢复解耦；B3 台账未完成条目进程重启续跑、联机保活对齐；桌面角标剩余张数口径。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.61 / 1080（2026-12-11）后台受限引导横幅改走 alert 渠道 + 恢复单次锁
+
+- **背景**：1.4.60 复测一次性引导通知几次都没见到。dumpsys 定位根因：引导条原走 `theia-export` 渠道（mImportance=3、mShowBanner=false），只在通知栏静默、不弹 heads-up；能弹横幅的 `theia-alert`（importance=4、showBanner=true）没被用上。另取证：ColorOS「完全允许后台行为」不写进 AOSP Doze 白名单，`isIgnoringBatteryOptimizations` 在设备上仍返回 false，若不做单次锁，会在已放行后每次任务都重复弹横幅打扰。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：新增 `ALERT_BATTERY=112` 槽位；`alertBatteryHint(context, contentIntent, body)` 走 `theia-alert` 高重要性横幅渠道（静音、不挂角标），autoCancel、onlyAlertOnce=false；`dismissBatteryHint(context)` 放行后收起旧引导条。
+  2. `engine/host/ExportService.kt`：受限分支改调 `alertBatteryHint`（不再走静默 export 渠道）；恢复一次性单次锁（SharedPreferences `export` / `battery_hint_sent_v2`，作废旧 v1 锁，避免 release 非 debuggable 下 run-as 清不掉旧锁导致横幅永不弹出）；已放行调 `dismissBatteryHint`；检测异常按已放行处理，不打扰。
+- **改动文件**：`engine/host/ExportNotification.kt`、`engine/host/ExportService.kt`、`app/build.gradle.kts`：versionCode 1079→**1080**，versionName 1.4.60→**1.4.61**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,125 B，SHA-256 `5BD48BB93A5830777446EAB565F3724CB965199BE3DFB75EDE27E493EDDA6429`；设备核对 `com.spektralabcam.android` / `1080` / `1.4.61`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.61-arm64-release-signed.apk`。
+- **待真机复测**：把后台档位切回「智能优化后台运行」，跑一次批量导出，确认顶部弹「后台冲印可能被系统暂停」横幅、点击能跳到应用详情 / 电池优化页；再切回「完全允许后台行为」跑导出，旧引导条收起、不重复弹。
+- **硬边界（不变）**：ColorOS「智能优化 / 限制后台」档位把前台服务丢入后台调度组降频，标准 API 读不到、应用层无法内部对抗；前台服务 + WakeLock + dataSync 已是应用侧上限，只能靠横幅引导用户手动选「完全允许」。
+- **挂账**：TetherService 自带引导通知仍走 LOW 渠道（同样不弹横幅，本轮未动）；B2 引擎会话 / 状态上移进程级；B3 台账自动续跑 + 联机保活对齐；桌面角标剩余张数口径。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.62 / 1081（2026-12-12）B3-1 联机服务对齐加固：startForeground 容错 + 引导改横幅渠道
+
+- **背景**：B1.5 给导出 ExportService 补过的两道加固，联机 TetherService 漏了：① `startForeground` 未包容错，偶发被框架拒绝会抛崩服务；② 联机省电引导通知走 `tether` 渠道（IMPORTANCE_LOW、showBanner=false），只在通知栏静默、不弹顶部横幅，和 1.4.61 修复前的导出引导同一问题。B3-2（台账中断条目进程重启自动续跑）、B3-3（联机进程死后自动重连）按既定口径挂账：断线只通知不自动重连，强杀后未完成条目仍需手动重试。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：抽出通用 `alertHint(context, notificationId, title, body, contentIntent)`，走高重要性 `theia-alert` 横幅渠道、静音、不挂角标；`alertBatteryHint` 改为复用该方法（槽位 112 不变）。
+  2. `data/tether/TetherService.kt`：`startForeground` 包 `runCatching` + `Log.w(TAG, ...)`，偶发被拒不崩服务；省电引导通知（槽位 108）改走 `ExportNotification.alertHint`（theia-alert 横幅），深链仍为电池优化设置页；引导单次锁键名换 `battery_hint_sent_v2`，作废旧锁；补 `TAG` 常量。常驻联机通知（槽位 107）仍走 `tether` LOW 渠道静默刷新。
+- **改动文件**：`engine/host/ExportNotification.kt`、`data/tether/TetherService.kt`、`app/build.gradle.kts`：versionCode 1080→**1081**，versionName 1.4.61→**1.4.62**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,109 B，SHA-256 `F963D2B6277104C110129E798D59AA23829383CE79BCF15B2F0A6A4866B4CDD9`；设备核对 `com.spektralabcam.android` / `1081` / `1.4.62`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.62-arm64-release-signed.apk`。
+- **待真机复测**：未放行省电列表下进入联机，确认顶部弹「联机在锁屏后容易被断开」横幅、点击跳电池优化页；联机常驻通知静默刷新；联机中切后台/锁屏保活不中断（沿用 B1 已验证口径）。
+- **挂账**：B3-2 台账中断条目自动续跑（进程强杀/崩溃后回应用户手动重试）；B3-3 联机 PTP 单例进程死后自动重连（口径：断线只通知）；B2 系列（引擎会话/预览像素上移）暂缓；桌面角标剩余张数口径未做。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.63 / 1082（2026-12-12）桌面角标：批量导出剩余张数
+
+- **背景**：B2 系列其余项（引擎会话/预览像素上移）暂缓；本批只补通知层角标。需求：批量导出时桌面 launcher 图标角标显示剩余未出片张数，出一张减一，清零后角标消除。纯通知层增量，不改导出 / 自动冲印 / 联机 / 保活链路。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：`theia-export` 渠道显式 `setShowBadge(true)`；`update()` 在批量模式（current/total 非空）算剩余 `total - current + 1`（当前这张仍算未完成），常驻通知 106 `setNumber(剩余)`；逐张模式不挂数字；`buildProgress` 增加 `badgeNumber` 入参，剩余为 0 不设数字。任务结束 `cancel(106)` 移除通知，角标随之消除。
+  2. 自动冲印为动态流水、无固定总数，本批角标只保留红点，剩余数字口径后续再补。
+- **改动文件**：`engine/host/ExportNotification.kt`、`app/build.gradle.kts`：versionCode 1081→**1082**，versionName 1.4.62→**1.4.63**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL（未排除 `generateMaterialCatalog`）。产物 53,670,105 B，SHA-256 `68D510DFDC8A184B224296E8B13F140EFA49BCB0462FA9BB17203C9DE87C17B8`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.63-arm64-release-signed.apk`。**装机核验待设备在线**（本轮 mdns/USB 均未枚举到设备）。
+- **待真机复测**（与 1.4.62 B3-1 一起）：批量导出 N 张，桌面图标角标先显示 N，每出一张减一，全部完成后角标消除；逐张导出不挂数字；launcher 不支持自定义数字时至少显示红点（角标数字显示随厂商 launcher 能力而定）。
+- **挂账**：自动冲印剩余张数角标数字；B3-2 台账自动续跑、B3-3 联机自动重连；B2 系列暂缓。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.64 / 1083（2026-12-12）常驻通知标题去掉应用名
+
+- **背景**：真机复测反馈，通知栏常驻进度条标题「SpekLab相机 正在冲印 3/7」里应用名重复、太长；要求只留「正在冲印 x/y xx%」与进度条。桌面角标在这台 ColorOS 上仍未显示，本轮先收口标题，角标根因继续取证。
+- **改动**：
+  1. `res/values/strings.xml`：`export_host_title` 由「SpekLab相机 正在冲印」改为「正在冲印」；ExportService / RenderHostService / ExportNotification 三处常驻通知共用该文案，一处收敛。
+  2. 批量进度正文仍为「x/y，xx%」，进度条不变；开始/完成/失败横幅标题（开始冲印 / 冲印完成 / 冲印未完成）不动。
+- **改动文件**：`res/values/strings.xml`、`app/build.gradle.kts`：versionCode 1082→**1083**，versionName 1.4.63→**1.4.64**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,670,100 B，SHA-256 `03C36E42F42F6F6C751360B4D1B897FC1ED6B1F8E90E8870E9FFF98CFD6E5C4D`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.64-arm64-release-signed.apk`。
+- **角标取证（进行中）**：全局 `notification_badging=1`（开）；`theia-export` 渠道 `mShowBadge=true`，但常驻通知为 ongoing 前台服务通知，疑被 ColorOS 桌面排除在角标聚合外；`mSupportNumBadge=false` 为全机型渠道默认字段，非个例。待任务进行中实时抓 active notification 核验；备选：另发一条非 ongoing 辅助通知承载 badge 数字，或放宽常驻通知 ongoing 标志。
+- **挂账**：桌面角标剩余张数在本台 ColorOS 的最终落地；自动冲印剩余张数口径；B3-2/B3-3；B2 系列暂缓。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.65 / 1084（2026-12-12）移除桌面角标 + 终态完成/失败声音震动提醒
+
+- **背景**：真机复核后决定放弃桌面角标功能（ColorOS 桌面不对该 ongoing 前台通知聚合，数字/红点均不出），回退 1.4.63 全部角标代码；同时需求：单张导出、批量导出、自动冲印、观片台等任务完成或失败时，给声音或震动提醒，开始横幅仍静默。
+- **改动**：
+  1. `engine/host/ExportNotification.kt`：删除角标口径——`theia-export` 渠道不再 `setShowBadge`；`update()` 去掉剩余张数计算，`buildProgress` 去掉 `badgeNumber` 入参与 `setNumber`。
+  2. 新增终态提醒渠道 `theia-done`（IMPORTANCE_HIGH、`DEFAULT_NOTIFICATION_URI` 默认通知音、震动 `longArrayOf(0,150)`、不挂角标）；`alertDone` / `alertFail` 改走该渠道；`alertStart` 与后台受限引导 `alertHint` 仍走静音 `theia-alert`。`postAlert` 增加渠道入参。
+  3. `AndroidManifest.xml`：补 `android.permission.VIBRATE`。
+  4. `res/values/strings.xml`：新增 `export_done_channel`「冲印完成提醒」。
+- **改动文件**：`engine/host/ExportNotification.kt`、`AndroidManifest.xml`、`res/values/strings.xml`、`app/build.gradle.kts`：versionCode 1083→**1084**，versionName 1.4.64→**1.4.65**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。产物 53,670,541 B，SHA-256 `15A2CCAD8EC4B998B6E9BD145FDF5713F6F11ECA871BBC683DEC5494CDC41644`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`，VIBRATE 权限已入包。已装机 PLJ110，firstInstallTime 2026-11-24 11:49:04 不变。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.65-arm64-release-signed.apk`。
+- **待真机复测**：①跑一次批量导出/自动冲印，完成时弹横幅并响音 + 短震动；失败（可制造内存不足/取消外异常）同样提醒；②开始横幅、后台受限引导横幅仍静音不震；③桌面图标不再有任何角标/红点。提醒音与震动可在系统「冲印完成提醒」渠道里单独关。
+- **挂账**：B3-2 台账自动续跑、B3-3 联机自动重连；B2 系列暂缓；自动冲印剩余张数口径（随角标一并取消）。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.69 / 1088（2026-12-12）修复自动冲印连拍大 RAW 抢读半截导致丢片
+
+- **背景**：开启自动冲印后用手机相机连拍，横幅提示张数多于导出相册成片，每轮丢片。经 1.4.66/1085、1.4.67/1086、1.4.68/1087 三轮诊断包真机取证：连拍的三张 DNG 全部解码失败（`RAW open: Unsupported file format or not RAW file`），JPG 正常；事后核对原图完整无损（约 12.9–14.1MB、`is_pending=0`），确认是写盘途中被抢读，不是坏片。
+- **根因**：
+  1. 接片 `probeShot` 用 MediaStore `_size` 列判稳，ColorOS 写入期间该列刷新滞后，两轮读到同一个初始大小（约 2.4–2.7MB）即误判「已写完」放行，入队后立刻解码读到半截 DNG，文件头像 RAW 但数据不全，LibRaw 判格式不支持。
+  2. 失败回队后 500ms 就被立刻翻回重试，两次重试都挤在头 2 秒内，大 RAW 十几 MB 还没写完；排得靠前的片反复抢读失败被丢，排得靠后的等到写完才成功。
+  3. 计数口径：失败/跳过片也被计入「本轮已出 N 张」，横幅虚报张数；开启自动模式时未复位上一次导出残留的取消标志。
+- **改动**：
+  1. `app/TheiaRoot.kt` `probeShot`：判稳数据源由 MediaStore `_size` 改为文件 fd 的 `fstat` 真实字节长度（`openAssetFileDescriptor` → `Os.fstat(st_size)`，取不到回退 `declaredLength`）；500ms 一轮、最多 12 轮（约 6 秒），连续两轮真实长度一致才判稳放行；轮询间隔由 400ms 放宽到 500ms。
+  2. `app/.../EditorViewModel.kt` drain：解码/打开失败且非用户取消时，回队尾按递增退避等待——首次 1.5s、第二次 3.5s；退避窗口内该片留在队尾先办其他片，到点再回来；重试上限 2 次，超次才记「自动冲印跳过一张」；仅 `result.isSuccess` 才计入完成张数。新增 `autoRetries` 计数表与 `autoRetryUntil` 退避时刻表，关闭自动模式时一并清空。
+  3. `armAutoMode()` 开启时复位 `exportCancelRequested = false`，避免首片被旧取消状态误判。
+- **改动文件**：`app/src/main/java/com/spektralab/android/app/TheiaRoot.kt`、`app/src/main/java/com/spektralab/android/feature/editor/EditorViewModel.kt`、`app/build.gradle.kts`：versionCode 1087→**1088**，versionName 1.4.68→**1.4.69**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL，已剥离本轮全部 `SpkAuto` 临时探针日志。干净包 53,670,540 B，SHA-256 `8126F312431A3FB0ACE52FBDDFE86C77D96EC136BB7198017724081342519742`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，归档 `C:\dev\rel\自动冲印\speklabcam-1.4.69-arm64-release-signed.apk`。
+- **真机复测**：连拍 3 张 RAW + 3 张 JPG，6 张全部入队并出片，probe 读到的 DNG 均为 12.8–13.3MB 完整大小，无重试、无失败堆栈，横幅张数与导出目录成片一致。
+- **挂账**：#139 尼康 Z50 点对焦坐标空间（部分收口）；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B3-2/B3-3、B2 系列暂缓；1.4.58–1.4.68 各诊断/过渡包尚未推 GitHub Release（远端最新仍 v1.4.57）。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.70 / 1089（2026-12-12）修复自动冲印期间点进图库编辑页交叉等待卡死
+
+- **背景**：开启自动冲印后，冲印进行中点了一下照片图库的照片进入编辑页、很快退出，随后应用卡死、自动冲印停摆。release 包非 debuggable，`kill -3`/`run-as` 被拒、logcat 业务日志关闭，现场线程栈无法补抓，结论来自源码静态审查。
+- **根因（AB-BA 死锁）**：
+  1. 自动冲印 drain 在 `startAutoDrain()` 内 `engineTasks.onEngine("batch-export")` 持有引擎队列整批事务（`EngineTaskQueue` 单并发串行），循环内等待 `busy || isExporting || isBatchExporting || isApplyingEdits` 空闲后才处理下一片。
+  2. 用户点图库照片走 `openPhoto(uri)`：入口未检查自动冲印状态，先置 `busy = true`，再向同一队列 `onEngine { ... }` 排队，要等批次事务释放队列才能进入；而 `busy = false` 只能由该排队块跑完后的回调置回。
+  3. 交叉等待：drain 持有队列不释放、等 `busy == false`；`openPhoto` 排队等队列释放；两边互相持有对方需要的资源，形成死锁，表现为冲印停摆、编辑页转圈、应用卡死。`EngineTaskQueue` 类注释本身已警告事务不得递归 acquire 本队列。
+- **改动**：
+  1. `openPhoto` 入口在 `invalidatePhotoWork()`/置 `busy` 之前拦截：`autoRunning` 为真时追加「自动冲印进行中，请稍候再打开照片」并 `return`，冲印期间不碰工作台、不置 busy、不排队。
+  2. `openPhotos`、`addPhotos`、`selectPhoto`、`importPhotos` 入口条件统一补 `|| autoRunning`，避免在开图前先切换工作台列表。
+  3. drain 避让条件剥离 `busy`，改为只等 `isExporting || isBatchExporting || isApplyingEdits`：`busy` 是前台预览占用标志，纳入等待正是循环依赖的另一半；队列串行互斥本身已防并发，预览 busy 不应阻塞冲印。
+- **改动文件**：`app/src/main/java/com/spektralab/android/feature/editor/EditorViewModel.kt`、`app/build.gradle.kts`：versionCode 1088→**1089**，versionName 1.4.69→**1.4.70**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。干净包 53,670,538 B，SHA-256 `C81C90654D695BE969E4B4FECFF69B4D5382A2557FD00B28810655B03D38B984`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，归档 `C:\dev\rel\自动冲印\speklabcam-1.4.70-arm64-release-signed.apk`。
+- **复测口径**：自动冲印进行中点图库照片进编辑页，应被拦截提示「自动冲印进行中，请稍候再打开照片」，工作台不被切换、不排队；冲印继续推进不卡死；冲印结束后可正常开图。
+- **挂账**：#139 尼康 Z50 点对焦坐标空间；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B2/B3 台账；1.4.58–1.4.69 各包是否补推 GitHub Release 待拍板。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.71 / 1090（2026-12-12）冲印拦截补可见 Toast；后台受限引导改会话内一次
+
+- **背景**：1.4.70 复测确认交叉等待已消除、冲印不被打断，但两处体验待收口：①冲印中点图库照片被拦下后没有任何可见提示——`openPhoto` 拦截里用的是只写内部调试日志的 `append()`，其余四入口连日志都没加；②「完全允许后台」引导横幅装过一次后永久不再弹，原因是单次锁持久化在 SharedPreferences。
+- **改动**：
+  1. `EditorViewModel.kt`：新增私有 `notifyAutoBusy()`，经既有主线程 `toast()` 弹短提示「自动冲印进行中，请稍候再打开照片」；`openPhoto`、`openPhotos`、`addPhotos`、`selectPhoto`、`importPhotos` 五处 `autoRunning` 拦截改调 `notifyAutoBusy()`（仍不置 busy、不排队、不切工作台；本轮为轻补，UI 层导航未拦，点进去仍是空编辑页）。`importPhotos` 在 autoRunning 时提示后返回 `false`。
+  2. `engine/host/ExportService.kt`：后台受限引导单次锁由持久化 `SharedPreferences`（`export` / `battery_hint_sent_v2`）改为 companion 内 `@Volatile` 进程内标志 `batteryHintSent`，进程存活只弹一次，不写磁盘；进程重启后重新评估。删除 `PREFS` / `KEY_HINT_SENT` 常量。
+  3. `data/tether/TetherService.kt`：联机省电引导同款持久锁（`tether` / `battery_hint_sent_v2`）一并改为进程内 `@Volatile` 标志，口径与导出服务对齐；清理未用的 `Context` import。
+- **改动文件**：`app/src/main/java/com/spektralab/android/feature/editor/EditorViewModel.kt`、`app/src/main/java/com/spektralab/android/engine/host/ExportService.kt`、`app/src/main/java/com/spektralab/android/data/tether/TetherService.kt`、`app/build.gradle.kts`：versionCode 1089→**1090**，versionName 1.4.70→**1.4.71**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。干净包 53,670,529 B，SHA-256 `362C6C42869E8D91039384FBA28954BF2251406EECCDDF80843ECF802D45F883`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110，归档 `C:\dev\rel\自动冲印\speklabcam-1.4.71-arm64-release-signed.apk`。
+- **复测口径**：①冲印进行中点图库照片，应弹短 Toast 提示、冲印继续不卡死；②杀掉应用重开、后台档位仍受限时，跑一次导出应能再看到后台放行引导横幅；同一进程内重复跑不重复弹。
+- **挂账**：拦截后 UI 层仍会跳空编辑页（未拦导航）；#139 尼康 Z50 点对焦坐标空间；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B2/B3 台账。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 1.4.72 / 1091（2026-12-12）拆除 RAW+JPG 同名配对旁路：回传什么格式都直接入链冲印
+
+- **背景**：此前自动冲印按同名把 RAW+JPG 归堆，成对只取 RAW、JPG 旁路；慢回传时 NEF 超过配对兜底窗口才进堆，JPG 被当孤片先收口入链，偶发双份冲印。权衡后改为机身只拍单格式（纯 RAW 或纯 JPG），应用侧不再做同名配对与旁路。
+- **改动**：
+  1. 拆除配对旁路：`EditorViewModel.kt` 删除 `autoArrivals` 暂存堆、`pairSweepJob` 清扫协程、`AutoArrival` 数据类、`flushGroup`/`schedulePairSweep`/`pairBasename` 与 `AUTO_PAIR_SETTLE_MS`(2500ms) 兜底窗口；`onAutoArrive` 瘦身为去重后直入 `enqueueAuto`。已出片去重集合 `autoDoneSet`、冲印队列、失败重试退避保留不动。
+  2. 稳判保留、类型判定移除：`TheiaRoot.kt` 的 `probeShot` 只保留 fstat 读真实字节、连续两轮一致判写完（500ms 一轮、最多 12 轮≈6s 上限不变），去掉内部 `RawDecoder.isRaw` 类型判定，返回值由 Triple 简化为 Boolean。
+  3. 删除两段 1500ms 凑齐等待：联机批量等待、手机路二次扫描等待一并移除；回传片逐张判稳后直接入链。
+- **行为口径**：自动冲印下回传什么格式都入显影链、进照片图库、落公共目录。若机身仍设为 RAW+JPG，两张都会冲印、双份出片，应用不再旁路同名 JPG（需在机身上改回单格式）。手机本机拍摄路直入链、不进配对堆的原有口径不变。
+- **改动文件**：`app/src/main/java/com/spektralab/android/feature/editor/EditorViewModel.kt`、`app/src/main/java/com/spektralab/android/app/TheiaRoot.kt`、`app/build.gradle.kts`：versionCode 1090→**1091**，versionName 1.4.71→**1.4.72**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。干净包 53,670,540 B，SHA-256 `38B2EA209E12D0329C743798168D3004C9206D98A048A9A51277921DB926E4CA`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。已装机 PLJ110（versionCode 1091 / 1.4.72），归档 `C:\dev\rel\自动冲印\speklabcam-1.4.72-arm64-release-signed.apk`。
+- **复测口径**：联机单 RAW / 单 JPG 逐张入链冲印；回传片都进图库与公共目录；不再有 2.5s 兜底挂起，单张出片更快；大 RAW 仍等写完再解码，不抢读半截文件。
+- **挂账**：#139 尼康 Z50 点对焦坐标空间；7 个候选未引用字符串；自动快照 autoDevelop 未按 LUT 关断；B2/B3 台账。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+## 发布前静态审计（2026-12-13，不改版本号、不出新包）
+
+- **口径**：本轮只做注释/文档收口，影像算法、联机、冲印、导出行为一律未改；对外发布仍以 1.4.72 / 1091 归档包为准。
+- **清理**：`data/tether/CameraImportStore.kt` 两段类/函数注释仍描述已拆除的「同名 RAW+JPG 成对旁路」，改为 1.4.72 新口径——回传什么格式都落公共目录、由上层自动流水直入链，不做同名归堆；仅改注释，无代码逻辑改动。
+- **静态复核**：404 个 strings 键逐一核对全部有引用，无死字符串；配对层残留符号（autoArrivals/pairSweep/AutoArrival/flushGroup/AUTO_PAIR_SETTLE_MS 等）零引用；无注释掉的代码块、无 TODO/FIXME 待办标记；联机协议诊断日志成体系保留。离线编译 `:app:assembleRelease --offline` BUILD SUCCESSFUL，lintVital 通过。
+- **旧挂账复核结论**：
+  - #139 尼康点对焦：主路径 0x9205 按帧头 whole 空间换算 + AF 框内缩已实测对位通过，主问题闭环；另留两个轻量尾巴另立挂账。
+  - 「7 个未引用字符串」：本轮脚本复核零死项，划掉。
+  - 「autoDevelop 未按 LUT 关断」：三处 `!isLutMode` 把关（2707/2970/3171）与 `neutralizeFilmForLut` 出口兜底早在 1.4.57 落地，旧挂账过时，划掉。
+- **仍挂账**：0x9206 误用候选退回待确认 0x9205 稳定后删除；兜底 Whole Size 仍为 16:9 静态值、缺 3:2 候选与 X 镜像复核（待取证包对照）；B2-a/B2-b 进程级会话上移暂缓；B3-2 台账中断续跑、B3-3 联机断线自动重连；冲印拦截后 UI 层仍可能跳空编辑页（导航未拦）。4 个 presets json 仍未跟踪，提交只走显式路径。
+
+
+

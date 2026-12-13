@@ -60,6 +60,8 @@ import com.spektralab.android.engine.RawDecodeCancellation
 import com.spektralab.android.engine.RawDecodeResult
 import com.spektralab.android.engine.RawDecoder
 import com.spektralab.android.engine.host.ExportNotification
+import com.spektralab.android.engine.host.ExportService
+import com.spektralab.android.engine.host.BackgroundScope
 import com.spektralab.android.engine.SpkException
 import com.spektralab.android.engine.SpkResult
 import com.spektralab.android.engine.Stock
@@ -470,15 +472,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var autoSnapshot: AutoModeStore.Snapshot = AutoModeStore.load(app)
     /** 开启时冻结的导出目录；自动流水出片按此目录，不跟随运行时目录偏好变化。 */
     private var frozenExportDir: Uri? = null
-    /** 联机回传暂存堆：按去扩展名的文件名归堆，等同批到齐或度过就绪窗口再判定成对/单出。 */
-    private val autoArrivals = mutableMapOf<String, MutableList<AutoArrival>>()
-    private var pairSweepJob: Job? = null
-    private data class AutoArrival(
-        val uri: Uri,
-        val name: String,
-        val isRaw: Boolean,
-        val at: Long,
-    )
+    /** 自动流水单片已重试次数：连拍大 RAW 后台慢写，首解读到半截会失败，回队尾稍后重试。 */
+    private val autoRetries = HashMap<String, Int>()
+    /** 重试退避放行时刻（elapsedRealtime）：未到点的单片留在队尾，先让其他片出片。 */
+    private val autoRetryUntil = HashMap<String, Long>()
     private val autoMutex = kotlinx.coroutines.sync.Mutex()
     var log by mutableStateOf("（未创建引擎）\n")
         private set
@@ -733,6 +730,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
         }
     }
+
+    // 自动冲印期间拦住开图 / 换工作台时的可见轻提示（仍不排队、不切工作台）。
+    private fun notifyAutoBusy() = toast("自动冲印进行中，请稍候再打开照片")
 
     // 当前打开照片的源图尺寸（供裁剪预设按宽高比计算居中裁剪）。
     fun previewWidth(): Int = previewW
@@ -2296,6 +2296,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val uri = currentUri ?: return
         val hostLease = try { com.spektralab.android.engine.host.RenderHostLease.begin(app) }
             catch (failure: Exception) { fail("无法启动导出服务: ${failure.message}"); return }
+        ExportService.begin(app)
         isExporting = true
         exportCancelRequested = false
         isExportCommitCompleted = false
@@ -2303,10 +2304,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val options = captureExportOptions()
         renderProgress = 0f
         renderStage = "准备导出"
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.run("export") {
                 var needsRestore = false
                 try {
+                    ExportNotification.alertStart(app, null)
                     val output = com.spektralab.android.data.export.PhotoExportPipeline(app).write(
                         uri, queryDisplayName(uri) ?: "photo", EditSnapshot.capture(exportParams), options,
                         ::checkExportCancellation,
@@ -2336,19 +2338,23 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         " · 位置=${if (!geoInFile.isNullOrBlank()) "有" else "无"}(开关=${exportKeepLocation})")
                     renderProgress = 100f
                     renderStage = "导出完成"
+                    ExportNotification.alertDone(app, "已导出 1 张")
                     delay(250)
                 } catch (_: ExportCancelled) {
                     append("导出已取消")
                 } catch (_: OutOfMemoryError) {
                     fail("导出内存不足，请关闭其他应用或选择较小导出尺寸")
+                    ExportNotification.alertFail(app, "内存不足，导出未完成")
                 } catch (ex: SpkException) {
                     if (ex.message?.contains("cancel", ignoreCase = true) == true) append("导出已取消")
                     else {
                         android.util.Log.e("SpkExport", "render/export failed; ${runCatching { e.memoryReport() }.getOrDefault("memory unavailable")}", ex)
                         fail("SpkException: ${ex.message}")
+                        ExportNotification.alertFail(app, ex.message ?: "冲印未完成")
                     }
                 } catch (ex: Exception) {
                     fail("${ex::class.simpleName}: ${ex.message}")
+                    ExportNotification.alertFail(app, ex.message ?: "冲印未完成")
                 } finally {
                     activeExportTask = null
                     val pl = previewLinear
@@ -2374,7 +2380,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     resumePreview(interruptedPreview)
                 }
             }
-        }.invokeOnCompletion { hostLease.close() }
+        }.invokeOnCompletion { hostLease.close(); ExportService.end(app) }
     }
 
     internal fun retryExportTask(id: String) {
@@ -2386,13 +2392,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         exportTasks.clearError()
         val hostLease = try { com.spektralab.android.engine.host.RenderHostLease.begin(app) }
             catch (error: Exception) { exportTasks.failed(error.message ?: "无法启动导出服务"); return }
+        ExportService.begin(app)
         isExporting = true; exportCancelRequested = false; isExportCommitCompleted = false
         renderProgress = 0f; renderStage = "校验原任务与原图"
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.run("retry-export") {
                 var needsRestore = false
                 val store = com.spektralab.android.data.export.ExportJobStore(app)
                 try {
+                    ExportNotification.alertStart(app, null)
                     com.spektralab.android.data.export.ExportCoordinator.get(app).recover()
                     val entry = withContext(Dispatchers.IO) { store.claimRetry(id) }
                     val frozen = checkNotNull(entry.request)
@@ -2420,10 +2428,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     append("任务重新导出: ${output.width}×${output.height} → ${output.path}")
                     renderProgress = 100f
                     renderStage = "导出完成"
+                    ExportNotification.alertDone(app, "任务已重新导出")
                     delay(250)
                 } catch (error: Throwable) {
                     if (error is kotlinx.coroutines.CancellationException) append("重新导出已取消")
-                    else exportTasks.failed(if (exportCancelRequested) "重新导出已取消" else error.message ?: "重新导出失败")
+                    else {
+                        val reason = if (exportCancelRequested) "重新导出已取消" else error.message ?: "重新导出失败"
+                        exportTasks.failed(reason)
+                        if (!exportCancelRequested) ExportNotification.alertFail(app, reason)
+                    }
                 } finally {
                     activeExportTask = null
                     val pl = previewLinear
@@ -2449,7 +2462,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     resumePreview(interrupted)
                 }
             }
-        }.invokeOnCompletion { hostLease.close() }
+        }.invokeOnCompletion { hostLease.close(); ExportService.end(app) }
     }
 
     internal fun cancelTableProjectExport() {
@@ -2469,14 +2482,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val activeUri = currentUri
         val activeParams = EditSnapshot.capture(committedParams()).toParams()
         val correctLens = lensCorrectionActive
+        ExportService.begin(app)
         isExporting = true; exportCancelRequested = false; isExportCommitCompleted = false
         renderProgress = 0f; renderStage = app.getString(com.spektralab.android.R.string.table_output_preparing)
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.run("export") {
                 var session: com.spektralab.android.data.export.TableExportSession? = null
                 var needsRestore = false
                 var outcome: Result<String>? = null
                 try {
+                    ExportNotification.alertStart(app, "正在导出观片台")
                     withContext(Dispatchers.IO) {
                         session = com.spektralab.android.data.export.TableExportSession.prepare(app, request, ::checkExportCancellation) { index, total ->
                             renderStage = app.getString(com.spektralab.android.R.string.table_output_checking, index + 1, total)
@@ -2535,10 +2550,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         isExportCommitCompleted = true; exportCancelRequested = false
                     } }
                     outcome = Result.success(path)
+                    ExportNotification.alertDone(app, "观片台已导出")
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Throwable) {
                     if (failure !is Exception && failure !is OutOfMemoryError) throw failure
                     outcome = Result.failure(failure)
+                    ExportNotification.alertFail(app, failure.message ?: "观片台导出未完成")
                 } finally {
                     withContext(NonCancellable + Dispatchers.IO) { session?.close() }
                     if (needsRestore && !cleared) withContext(NonCancellable + engineDispatcher) {
@@ -2557,6 +2574,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             resumePreview(interrupted)
                         }
                     }
+                    ExportService.end(app)
                 }
             }
         }
@@ -2676,6 +2694,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (uri in deadSources) { flushDeadSources(); return }
         if (isApplyingEdits) return
         if (isExporting || isBatchExporting) return
+        // 自动冲印持有着引擎队列整批事务；此刻开图会置 busy 再向同一队列排队，而冲印循环又在等 busy，
+        // 两边交叉等待形成死锁。冲印期间一律拦住，不碰工作台、不排队。
+        if (autoRunning) { notifyAutoBusy(); return }
         val photo = invalidatePhotoWork()
         currentUri = uri
         smartMessage=""
@@ -2957,6 +2978,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         AutoModeStore.save(app, autoSnapshot)
         frozenExportDir = autoSnapshot.exportDir?.let { runCatching { Uri.parse(it) }.getOrNull() }
         autoDoneSet.clear(); autoDoneSet.addAll(autoSnapshot.done)
+        // 复位上一次导出残留的取消标志，避免自动流水首片被旧状态误判为已取消。
+        exportCancelRequested = false
         autoModeEnabled = true
 
         // 开启自动模式时清空当前工作台照片。
@@ -2978,9 +3001,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun disarmAutoMode() {
         autoModeEnabled = false
         autoJob?.cancel(); autoJob = null
-        pairSweepJob?.cancel(); pairSweepJob = null
         synchronized(autoPending) { autoPending.clear(); autoPendingSet.clear() }
-        synchronized(autoArrivals) { autoArrivals.clear() }
+        autoRetries.clear(); autoRetryUntil.clear()
         frozenExportDir = null
         autoRunning = false
         autoMessage = ""
@@ -2989,60 +3011,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 自动流水接片入口。
-     * @param fromPhone 系统相机拍摄：手机出不了同名 RAW+JPG 成对，JPG/RAW 都直接显影。
-     * 联机相机先按同名归堆暂存：同批到齐的成对只取 RAW 显影，JPG 旁路；度过就绪窗口仍孤片的，
-     * 单出 JPG / 单出 RAW 按正常片入显影链。
+     * 自动流水接片入口：回传什么格式都直接入显影链，不再按同名归堆旁路。
      * @return true = 已接收（调用方可以清待导入队列）。
      */
-    internal fun onAutoArrive(uri: Uri, name: String, isRaw: Boolean, fromPhone: Boolean): Boolean {
+    internal fun onAutoArrive(uri: Uri): Boolean {
         if (!autoModeEnabled) return false
         val ref = uri.toString()
         if (ref in autoDoneSet) return true
-        if (fromPhone) return enqueueAuto(uri)
-
-        val base = pairBasename(name)
-        val arrival = AutoArrival(uri, name, isRaw, System.currentTimeMillis())
-        val completeNow = synchronized(autoArrivals) {
-            val group = autoArrivals.getOrPut(base) { mutableListOf() }
-            if (group.any { it.uri.toString() == ref }) return true
-            group.add(arrival)
-            group.any { it.isRaw } && group.any { !it.isRaw }
-        }
-        if (completeNow) flushGroup(base) else schedulePairSweep()
-        return true
+        return enqueueAuto(uri)
     }
-
-    /** 成对已到齐：只入 RAW，同名 JPG 保留原图、旁路显影与图库。 */
-    private fun flushGroup(base: String) {
-        val group = synchronized(autoArrivals) { autoArrivals.remove(base) ?: return }
-        val raw = group.firstOrNull { it.isRaw }
-        if (raw != null) {
-            enqueueAuto(raw.uri)
-            // 成对 JPG 不写图库侧车、不显影，仅保留已落盘原图。
-        } else {
-            // 窗口内仍无同名 RAW：按单出 JPG 采用。
-            group.forEach { enqueueAuto(it.uri) }
-        }
-    }
-
-    /** 防抖清扫：最近一批没有新片到达后，把超过就绪窗口的孤片组收口。 */
-    private fun schedulePairSweep() {
-        pairSweepJob?.cancel()
-        pairSweepJob = viewModelScope.launch {
-            delay(AUTO_PAIR_SETTLE_MS)
-            val mature = synchronized(autoArrivals) {
-                val now = System.currentTimeMillis()
-                autoArrivals.filterValues { group ->
-                    group.all { now - it.at >= AUTO_PAIR_SETTLE_MS }
-                }.keys.toList()
-            }
-            mature.forEach { flushGroup(it) }
-        }
-    }
-
-    private fun pairBasename(name: String): String =
-        name.substringBeforeLast('.', name).trim().lowercase()
 
     /** 新回传/拍摄的照片进自动流水队列。false = 未开启 / 重复 / 达到 15 张上限。 */
     internal fun enqueueAuto(uri: Uri): Boolean {
@@ -3063,7 +3040,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun startAutoDrain() {
         if (autoJob?.isActive == true) return
         autoRunning = true
-        autoJob = viewModelScope.launch {
+        autoJob = BackgroundScope.launch {
             engineTasks.onEngine("batch-export") {
                 val lease = try {
                     com.spektralab.android.engine.host.RenderHostLease.begin(app)
@@ -3071,26 +3048,59 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.Main.immediate) { fail("无法启动自动冲印服务: ${failure.message}") }
                     return@onEngine
                 }
-                try {
-                    while (currentCoroutineContext().isActive) {
+                ExportService.begin(app)
+                    var alertedStart = false
+                    try {
+                        while (currentCoroutineContext().isActive) {
                         val uri = synchronized(autoPending) {
                             if (autoPending.isEmpty()) null
                             else autoPending.removeAt(0)?.also { autoPendingSet.remove(it.toString()) }
                         } ?: break
                         if (!autoModeEnabled) { autoPending.clear(); break }
+                        val ref = uri.toString()
+                        val until = autoRetryUntil[ref]
+                        if (until != null && android.os.SystemClock.elapsedRealtime() < until) {
+                            // 退避窗口未到：放回队尾，本轮不计数重试，先办其他片。
+                            synchronized(autoPending) {
+                                if (ref !in autoPendingSet) { autoPending.add(uri); autoPendingSet.add(ref) }
+                            }
+                            delay(AUTO_BEAT_MS)
+                            continue
+                        }
+                        if (!alertedStart) { alertedStart = true; ExportNotification.alertStart(app, "自动冲印进行中") }
                         // 等前台预览 / 手动导出空闲，避免抢引擎造成卡顿。
                         var waited = 0
-                        while (waited < 600 && (busy || isExporting || isBatchExporting || isApplyingEdits)) {
+                        // 只避让真正的导出 / 编辑提交；不等前台预览 busy——busy 由开图入口置起，
+                        // 纳入等待会与排队进同一引擎队列的开图请求交叉等待成死锁。队列本身已串行互斥。
+                        while (waited < 600 && (isExporting || isBatchExporting || isApplyingEdits)) {
                             delay(100); waited++
                         }
                         checkExportCancellation()
-                        runCatching { processAutoPhoto(uri) }
-                            .onFailure { error ->
+                        val result = runCatching { processAutoPhoto(uri) }
+                        val failure = result.exceptionOrNull()
+                        if (result.isSuccess) {
+                            autoCompleted++
+                            autoRetries.remove(ref); autoRetryUntil.remove(ref)
+                        } else {
+                            val cancelled = failure is kotlinx.coroutines.CancellationException
+                            val tries = autoRetries[ref] ?: 0
+                            if (!cancelled && tries < AUTO_RETRY_LIMIT) {
+                                // 文件可能还在后台写（连拍大 RAW 常见）：回队尾，按递增退避等它写完，不计入完成。
+                                autoRetries[ref] = tries + 1
+                                val backoff = if (tries == 0) AUTO_RETRY_BACKOFF_FIRST else AUTO_RETRY_BACKOFF_SECOND
+                                autoRetryUntil[ref] = android.os.SystemClock.elapsedRealtime() + backoff
+                                synchronized(autoPending) {
+                                    if (ref !in autoPendingSet) {
+                                        autoPending.add(uri); autoPendingSet.add(ref)
+                                    }
+                                }
+                            } else {
+                                autoRetries.remove(ref); autoRetryUntil.remove(ref)
                                 withContext(Dispatchers.Main.immediate) {
-                                    append("自动冲印跳过一张: ${error.message ?: error::class.simpleName}")
+                                    append("自动冲印跳过一张: ${failure?.message ?: failure?.javaClass?.simpleName ?: "未知错误"}")
                                 }
                             }
-                        autoCompleted++
+                        }
                         delay(AUTO_BEAT_MS)
                     }
                 } finally {
@@ -3099,10 +3109,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         runCatching { lease.releaseDevice() }
                     }
                     lease.close()
+                    ExportService.end(app)
                     withContext(Dispatchers.Main.immediate) {
                         autoRunning = false
                         ExportNotification.cancel(app)
-                        if (autoModeEnabled) autoMessage = "本轮已出 ${autoCompleted} 张"
+                        if (autoModeEnabled) {
+                            autoMessage = "本轮已出 ${autoCompleted} 张"
+                            if (autoCompleted > 0) ExportNotification.alertDone(app, "本轮已出 ${autoCompleted} 张")
+                        }
                     }
                 }
             }
@@ -3144,7 +3158,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return stored
         }
         val catalog = withContext(Dispatchers.Main.immediate) { films.toList() to papers.toList() }
-        if (catalog.first.isEmpty() || catalog.second.isEmpty()) return null
+        if (catalog.first.isEmpty() || catalog.second.isEmpty()) {
+            return null
+        }
         val rawSource = withContext(Dispatchers.IO) {
             runCatching { RawDecoder.isRaw(app, uri, queryDisplayName(uri).orEmpty()) }.getOrDefault(false)
         }
@@ -3174,8 +3190,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     base
                 }
-            } ?: return null
-            if (!currentCoroutineContext().isActive) return null
+            } ?: run {
+                return null
+            }
+            if (!currentCoroutineContext().isActive) {
+                return null
+            }
             // LUT/旁路模式：智能建议或冻结参数里的胶片链残留一并中性化，保留 LUT/曝光/几何/日期/调色。
             if (com.spektralab.android.ui.components.UiPrefs.isLutMode) suggested.neutralizeFilmForLut()
             return withContext(Dispatchers.IO) { EditStore.saveIfAbsent(app, uri, suggested) }
@@ -3203,6 +3223,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      *  要不要清自己的待导入队列，否则照片在这一步被静默丢掉（现场表现为相机回传了、图库里没有）。 */
     fun importPhotos(uris: List<Uri>, addToSession: Boolean = false): Boolean {
         if (uris.isEmpty() || busy || isApplyingEdits || isExporting || isBatchExporting) return false
+        if (autoRunning) { notifyAutoBusy(); return false }
         viewModelScope.launch {
             try {
                 // 系统选择器里的「空位」（索引还挂着、原图已删）当场拦下，别让它混进图库和工作台。
@@ -3255,6 +3276,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // 打开多张照片（图库），第一张为当前。
     fun openPhotos(uris: List<Uri>) {
+        if (autoRunning) { notifyAutoBusy(); return }
         if (isApplyingEdits) return
         if (uris.isEmpty() || isBatchExporting || isExporting) return
         // 单击首页 / 图库里那一张时，如果它本来就在工作台上，只切过去看它；
@@ -3282,6 +3304,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Queue-only callers can retain the edit; picker callers explicitly open the selected photo. */
     fun addPhotos(uris: List<Uri>, openSelected: Boolean = false) {
+        if (autoRunning) { notifyAutoBusy(); return }
         if (isApplyingEdits) return
         if (uris.isEmpty() || isBatchExporting || isExporting) return
         saveCurrentSidecar()
@@ -3300,6 +3323,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // 切换到图库中的第 [index] 张。
     fun selectPhoto(index: Int) {
+        if (autoRunning) { notifyAutoBusy(); return }
         if (isApplyingEdits) return
         if (index !in photos.indices || isBatchExporting || isExporting) return
         if (index == currentIndex && currentUri == photos[index] && (hasPhoto || photoLoadJob?.isActive == true)) return
@@ -3467,6 +3491,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val interruptedPreview = pendingPreviewWork()
         val hostLease = try { com.spektralab.android.engine.host.RenderHostLease.begin(app) }
             catch (failure: Exception) { fail("无法启动导出服务: ${failure.message}"); return }
+        ExportService.begin(app)
         isBatchExporting = true
         exportCancelRequested = false
         isExportCommitCompleted = false
@@ -3486,12 +3511,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 EditSnapshot.capture(stored)
             }
         }
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.onEngine("batch-export") {
                 val batchTs = System.currentTimeMillis()
                 var done = 0
                 var needsRestore = false
                 try {
+                    ExportNotification.alertStart(app, "批量导出 ${batchPhotos.size} 张")
                     // Resolve missing smart edits before any output; later sidecar writes cannot change this batch.
                     val edits = batchPhotos.associateWith { uri ->
                         batchEdits[uri] ?: EditSnapshot.capture(
@@ -3533,18 +3559,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     withContext(Dispatchers.Main.immediate) {
                         toast("批量导出完成 ($done 张)")
+                        if (done > 0) ExportNotification.alertDone(app, "批量完成 $done 张")
                     }
                 } catch (_: ExportCancelled) {
                     withContext(Dispatchers.Main.immediate) { append("批量导出已取消") }
                 } catch (_: OutOfMemoryError) {
-                    withContext(Dispatchers.Main.immediate) { fail("导出内存不足，请关闭其他应用或选择较小导出尺寸") }
+                    withContext(Dispatchers.Main.immediate) {
+                        fail("导出内存不足，请关闭其他应用或选择较小导出尺寸")
+                        ExportNotification.alertFail(app, "内存不足，批量导出未完成")
+                    }
                 } catch (ex: SpkException) {
                     withContext(Dispatchers.Main.immediate) {
                         if (ex.message?.contains("cancel", ignoreCase = true) == true) append("批量导出已取消")
-                        else fail("SpkException: ${ex.message}")
+                        else {
+                            fail("SpkException: ${ex.message}")
+                            ExportNotification.alertFail(app, ex.message ?: "批量导出未完成")
+                        }
                     }
                 } catch (ex: Exception) {
-                    withContext(Dispatchers.Main.immediate) { fail("${ex::class.simpleName}: ${ex.message}") }
+                    withContext(Dispatchers.Main.immediate) {
+                        fail("${ex::class.simpleName}: ${ex.message}")
+                        ExportNotification.alertFail(app, ex.message ?: "批量导出未完成")
+                    }
                 } finally {
                     activeExportTask = null
                     // 恢复当前照片预览。
@@ -3571,7 +3607,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
-        }.invokeOnCompletion { hostLease.close() }
+        }.invokeOnCompletion { hostLease.close(); ExportService.end(app) }
     }
 
     private fun runExportAction(
@@ -3597,13 +3633,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val previewHeight = previewH
         val previewInputSpace = previewInputColorSpace
         val interruptedPreview = pendingPreviewWork()
+        ExportService.begin(app)
         isExporting = true
         exportCancelRequested = false
         isExportCommitCompleted = false
         renderProgress = 0f
         renderStage = "准备$label"
 
-        viewModelScope.launch {
+        BackgroundScope.launch {
             engineTasks.run("export-action") {
                 var progressJob: Job? = null
                 try {
@@ -3683,6 +3720,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             resumePreview(interruptedPreview)
                         }
                     }
+                    ExportService.end(app)
                 }
             }
         }
@@ -4212,8 +4250,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         const val GALLERY_PREVIEW_CACHE_SIZE = 6
         const val AUTO_QUEUE_LIMIT = 15
         const val AUTO_BEAT_MS = 500L
-        /** 联机回传成对判定的就绪窗口：最后一张到达后安静这么久，仍无同名对端才按孤片收口。 */
-        const val AUTO_PAIR_SETTLE_MS = 2500L
+        /** 连拍大 RAW 后台慢写、首解读到半截时，单片回队尾重试的次数；超出才记跳过。 */
+        const val AUTO_RETRY_LIMIT = 2
+        /** 两次重试的退避窗口（毫秒）：大 RAW 十几 MB 后台写盘需要时间，不能 500ms 就立刻翻回抢读。 */
+        const val AUTO_RETRY_BACKOFF_FIRST = 1500L
+        const val AUTO_RETRY_BACKOFF_SECOND = 3500L
         const val KEY_FRAME_ROLL = "frame_roll"
     const val KEY_FRAME_MANUAL = "frame_manual"
     const val KEY_MANUAL_FRAME = "frame_manual_number"

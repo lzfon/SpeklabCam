@@ -12,7 +12,7 @@ import android.provider.MediaStore
  * 不再使用应用私有目录 camera-import/，也不再在 filesDir 下暂存 JPG。
  *
  * 落盘本身只依赖 [save]，同名由系统自动改名，不覆盖上一张；是否进 App 照片图库 / 自动显影，
- * 由自动流水按「同名 RAW+JPG 成对」规则在上层判定，本类只负责原样存回原图。
+ * 由上层自动流水直入链判定（不按同名 RAW+JPG 成对旁路），本类只负责原样存回原图。
  */
 object CameraImportStore {
     private const val MEDIA_BUCKET = "SpeklabRaw"
@@ -40,7 +40,7 @@ object CameraImportStore {
 
     /**
      * 所有回传原图（RAW / JPG）一律原样落公共目录 `Pictures/SpeklabRaw`；
-     * 成对 JPG 是否进图库 / 显影由上层配对规则决定，落盘这里不区分。
+     * 不区分格式、不做同名成对旁路，是否进图库 / 显影由上层自动流水决定，落盘这里不区分。
      */
     fun isRaw(name: String) = isRawName(name)
 

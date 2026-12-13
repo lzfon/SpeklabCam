@@ -4,7 +4,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.app.Service
@@ -16,7 +15,9 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import com.spektralab.android.R
+import com.spektralab.android.engine.host.ExportNotification
 
 /**
  * 联机保活前台服务：连接相机期间常驻前台，避免切后台、锁屏后系统回收进程 / 休眠
@@ -80,12 +81,15 @@ class TetherService : Service() {
             .setOnlyAlertOnce(true)
             .build()
 
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION, notification)
-        }
-        if (!ignoringBatteryOptimizations(pm)) notifyBatteryWhitelist(manager)
+        // startForeground 偶发被框架拒绝时不能抛崩服务；记日志留待排查（与 ExportService 同口径）。
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION, notification)
+            }
+        }.onFailure { Log.w(TAG, "startForeground failed: ${it.message}") }
+        if (!ignoringBatteryOptimizations(pm)) notifyBatteryWhitelist()
         return START_STICKY
     }
 
@@ -122,24 +126,20 @@ class TetherService : Service() {
     private fun ignoringBatteryOptimizations(pm: PowerManager): Boolean =
         runCatching { pm.isIgnoringBatteryOptimizations(packageName) }.getOrDefault(true)
 
-    /** 没进省电白名单时发一条可点的通知（只发一次），不去弹系统对话框打断操作。 */
-    private fun notifyBatteryWhitelist(manager: NotificationManager) {
-        if (getSharedPreferences("tether", Context.MODE_PRIVATE).getBoolean("battery_hint_sent", false)) return
-        getSharedPreferences("tether", Context.MODE_PRIVATE).edit().putBoolean("battery_hint_sent", true).apply()
+    /** 没进省电白名单时发一条可点的横幅；会话内只发一次，进程重启后再评估，不去弹系统对话框打断操作。 */
+    private fun notifyBatteryWhitelist() {
+        if (batteryHintSent) return
+        batteryHintSent = true
         val intent = PendingIntent.getActivity(
             this, 1,
             Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        manager.notify(
-            BATTERY_NOTIFICATION,
-            Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_export)
-                .setContentTitle("联机在锁屏后容易被断开")
-                .setContentText("点此把 SpeklabCam 加入无限制列表，锁屏也能不断连")
-                .setContentIntent(intent)
-                .setAutoCancel(true)
-                .build(),
+        ExportNotification.alertHint(
+            this, BATTERY_NOTIFICATION,
+            "联机在锁屏后容易被断开",
+            "点此把 SpeklabCam 加入无限制列表，锁屏也能不断连",
+            intent,
         )
     }
 
@@ -153,8 +153,13 @@ class TetherService : Service() {
     }
 
     private companion object {
+        const val TAG = "SpekLab:Tether"
         const val CHANNEL = "tether"
         const val NOTIFICATION = 107
         const val BATTERY_NOTIFICATION = 108
+
+        /** 会话内引导锁：进程存活只弹一次，不持久化；进程重启后重新评估。 */
+        @Volatile
+        private var batteryHintSent = false
     }
 }
