@@ -1544,5 +1544,19 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
   - 「autoDevelop 未按 LUT 关断」：三处 `!isLutMode` 把关（2707/2970/3171）与 `neutralizeFilmForLut` 出口兜底早在 1.4.57 落地，旧挂账过时，划掉。
 - **仍挂账**：0x9206 误用候选退回待确认 0x9205 稳定后删除；兜底 Whole Size 仍为 16:9 静态值、缺 3:2 候选与 X 镜像复核（待取证包对照）；B2-a/B2-b 进程级会话上移暂缓；B3-2 台账中断续跑、B3-3 联机断线自动重连；冲印拦截后 UI 层仍可能跳空编辑页（导航未拦）。4 个 presets json 仍未跟踪，提交只走显式路径。
 
+## 1.4.74 / 1093（2026-12-15）修复全新安装后选图导入 / 拍摄回传报错弹窗
+
+- **背景**：1.4.73 全新安装后两条导入链路必现弹窗——系统选择器选图导入报「这 1 张在手机相册里已经不存在了：那是系统照片选择器留下的空位，原图早已被删，没有可导入的图」；拍摄回传自动导入报「无法恢复图库记录，请重新导入。原片和编辑未更改」。覆盖升级安装不复现。
+- **根因**：
+  1. 「无法恢复图库记录」（标记功能引入的 DB 迁移回归）：全新安装沿 0→6 阶梯建表时，建表脚本（`PhotoOrganizationRepository.createSchema`）已直接带上 `photo_marks.flagged` 列与 `marks_flagged` 索引；v6→v7 迁移分支又无条件 `ALTER TABLE photo_marks ADD COLUMN flagged` / `CREATE INDEX marks_flagged`，重复创建抛「重复列 / 重复索引」，首次开库失败，被导入链路兜底成该报错。老库（停在 v6、无该列）走 ALTER 正常，故升级安装不复现，仅全新安装必现。
+  2. 「原图已不存在」（既有选择器判据误杀）：`pickerSlotIsLive` 用选择器代理地址尾号裸查 Images 表判空位；PhotoPicker 临时授权 / 权限被过滤 / 新照片尚未索引到图片表时查不到行，真实照片被误判成已删除空位。
+- **改动**：
+  1. `data/library/SavedPhotoRepository.kt`：v6 迁移分支幂等化——`PRAGMA table_info(photo_marks)` 先取列名集合，`flagged` 不存在才 `ALTER ADD COLUMN`；索引改 `CREATE INDEX IF NOT EXISTS marks_flagged`。老库升级、全新安装两条路径兼容。
+  2. `core/model/MediaSourceUri.kt`：`pickerSlotIsLive` 在 Images 表查不到后回退 Files 表；两张表都查不到再 `openInputStream` 读选择器副本前 16 字节，能打开读到字节即视为活图，只有副本也读不出才算真空位；各步 `runCatching` 默认放行，判据不可靠时不误杀正常导入。
+- **改动文件**：`app/src/main/java/com/spektralab/android/data/library/SavedPhotoRepository.kt`、`app/src/main/java/com/spektralab/android/core/model/MediaSourceUri.kt`、`app/build.gradle.kts`：versionCode 1092→**1093**，versionName 1.4.73→**1.4.74**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。干净包 53,676,792 B，SHA-256 `0CB6B1DF518BF6089335759B432E604B7F2C0E892A346D534E0E5ECEF0692A22`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.74-arm64-release-signed.apk`。
+- **复测口径**：卸载后全新安装，选图导入与拍摄回传自动导入均不再弹「已不存在 / 无法恢复图库记录」；标记记录（星级 / 色标 / 待删）在全新库 v7 下读写正常。
+- **挂账**：未入库图仅禁用+提示、未做入库后补写；页签名「标记」与图标待确认；筛选弹窗全称 chip 未改；既有主线挂账（0x9206 候选、兜底 Whole Size 16:9、B2-a/B2-b、B3-2/B3-3、拦截后跳空编辑页）保留。4 个 presets json 仍未跟踪，提交只走显式路径。
+
 
 

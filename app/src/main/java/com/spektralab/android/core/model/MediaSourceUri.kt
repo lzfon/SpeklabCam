@@ -62,15 +62,31 @@ object MediaSourceUri {
      * 系统照片选择器会留下「空位」：索引里还挂着条目，原图其实早就没了。
      * 判据是代理地址路径尾号（真机实测就是相册编号）对应的行能否查到；
      * 尾号取不到、查询抛异常、拿不到游标一律当作有效——绝不因为判据不可靠而拦下正常导入。
+     *
+     * 注意：PhotoPicker 是临时授权，裸查 Images 表在「仅授予选择器访问 / 权限被过滤 / 新照片还没索引到图片表」
+     * 时会查不到行，这时不能直接判死。Images、Files 两张表都查不到后，回退读选择器副本字节：
+     * 能打开并读到头几个字节就是活图；只有连副本都读不出，才是原图早已被删的真空位。
      */
     fun pickerSlotIsLive(context: Context, uri: Uri): Boolean {
         if (!isPicker(uri)) return true
-        val id = pickerMediaId(uri) ?: return true
-        val row = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+        val id = pickerMediaId(uri)
+        if (id != null) {
+            val tables = listOf(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Files.getContentUri("external")
+            )
+            for (base in tables) {
+                val row = ContentUris.withAppendedId(base, id)
+                val found = runCatching {
+                    context.contentResolver.query(
+                        row, arrayOf(MediaStore.MediaColumns._ID), null, null, null
+                    )?.use { it.moveToFirst() } ?: true
+                }.getOrDefault(true)
+                if (found) return true
+            }
+        }
         return runCatching {
-            val cursor = context.contentResolver.query(
-                row, arrayOf(MediaStore.MediaColumns._ID), null, null, null) ?: return@runCatching true
-            cursor.use { it.moveToFirst() }
+            context.contentResolver.openInputStream(uri)?.use { it.read(ByteArray(16)) } != null
         }.getOrDefault(true)
     }
 

@@ -397,8 +397,17 @@ internal class SavedPhotoRepository private constructor(private val directory: F
                 if (db.version == 6) repository.transaction {
                     // 待删除软标记：photo_marks 加 flagged（0/1，默认 0）。老库 ALTER 不能带 CHECK 约束，
                     // 取值由仓储层保证 0/1；新建库的 createSchema 里带 CHECK。
-                    db.execSQL("ALTER TABLE photo_marks ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0")
-                    db.execSQL("CREATE INDEX marks_flagged ON photo_marks(flagged)")
+                    // 全新库沿 0→6 阶梯建表时，createSchema 已直接带上 flagged 列与 marks_flagged 索引，
+                    // 这里必须先查列、索引用 IF NOT EXISTS，否则重复创建会让全新安装首次开库就抛异常。
+                    val markColumns = db.rawQuery("PRAGMA table_info(photo_marks)", null).use { cursor ->
+                        val names = mutableSetOf<String>()
+                        while (cursor.moveToNext()) names.add(cursor.getString(1))
+                        names
+                    }
+                    if ("flagged" !in markColumns) {
+                        db.execSQL("ALTER TABLE photo_marks ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0")
+                    }
+                    db.execSQL("CREATE INDEX IF NOT EXISTS marks_flagged ON photo_marks(flagged)")
                     db.version = 7
                 }
                 return repository
