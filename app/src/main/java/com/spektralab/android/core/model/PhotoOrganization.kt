@@ -7,7 +7,7 @@ internal enum class PhotoLabel(val id: String) {
     NONE("none"), RED("red"), YELLOW("yellow"), GREEN("green"), BLUE("blue"), PURPLE("purple");
 
     companion object {
-        fun fromId(id: String): PhotoLabel = entries.firstOrNull { it.id == id } ?: error("UNSUPPORTED_PHOTO_LABEL")
+        fun fromId(id: String): PhotoLabel = entries.firstOrNull { it.id == id } ?: NONE
     }
 }
 

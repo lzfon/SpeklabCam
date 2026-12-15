@@ -214,22 +214,20 @@ internal fun HomeScreen(
                                         CameraLinkEntry.open(CameraLinkEntry.Brand.NIKON)
                                         onOpenCameraLink()
                                     })
-                                // C 档走 USB 联机（协议 + 厂商指令），界面按机身自报能力渲染，仍在开发验证阶段。
-                                DropdownMenuItem(text = { Text("连接 C 相机") },
-                                    onClick = {
-                                        cameraMenuExpanded = false
-                                        CameraLinkEntry.open(CameraLinkEntry.Brand.CANON)
-                                        onOpenCameraLink()
-                                    })
-                                // S 档：索尼双通道已接入，与 N/C 一样可点进入。
-                                DropdownMenuItem(text = { Text("连接 S 相机") },
-                                    onClick = {
-                                        cameraMenuExpanded = false
-                                        CameraLinkEntry.open(CameraLinkEntry.Brand.SONY)
-                                        onOpenCameraLink()
-                                    })
-                                CameraBrandItem("连接 F 相机（正在开发）", false)
-                                CameraBrandItem("连接 P 相机（正在开发）", false)
+                                // C（佳能）、S（索尼）联机实现保留在代码内，首页入口暂不外露；
+                                // 需要恢复时放开下面两段 DropdownMenuItem 即可。F（富士）、P（松下）尚无实现，占位项已删除。
+                                // DropdownMenuItem(text = { Text("连接 C 相机") },
+                                //     onClick = {
+                                //         cameraMenuExpanded = false
+                                //         CameraLinkEntry.open(CameraLinkEntry.Brand.CANON)
+                                //         onOpenCameraLink()
+                                //     })
+                                // DropdownMenuItem(text = { Text("连接 S 相机") },
+                                //     onClick = {
+                                //         cameraMenuExpanded = false
+                                //         CameraLinkEntry.open(CameraLinkEntry.Brand.SONY)
+                                //         onOpenCameraLink()
+                                //     })
                             }
                         }
                         IconButton(onClick = { moreExpanded = true }, modifier = Modifier.size(48.dp)) {
@@ -868,12 +866,3 @@ private fun HomeWaterfallTile(photo: SavedPhoto, bitmap: Bitmap?, selected: Bool
     }
 }
 
-/** 相机品牌菜单项：未开发的品牌灰掉、点不动。 */
-@Composable
-private fun CameraBrandItem(label: String, enabled: Boolean) {
-    DropdownMenuItem(
-        text = { Text(label, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)) },
-        onClick = {},
-        enabled = enabled,
-    )
-}

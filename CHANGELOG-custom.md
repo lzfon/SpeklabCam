@@ -1558,5 +1558,16 @@ eutralizeFilmForLut()，清掉侧车可能残留的胶片库存/颗粒/光晕/�
 - **复测口径**：卸载后全新安装，选图导入与拍摄回传自动导入均不再弹「已不存在 / 无法恢复图库记录」；标记记录（星级 / 色标 / 待删）在全新库 v7 下读写正常。
 - **挂账**：未入库图仅禁用+提示、未做入库后补写；页签名「标记」与图标待确认；筛选弹窗全称 chip 未改；既有主线挂账（0x9206 候选、兜底 Whole Size 16:9、B2-a/B2-b、B3-2/B3-3、拦截后跳空编辑页）保留。4 个 presets json 仍未跟踪，提交只走显式路径。
 
+## 1.4.75 / 1094（2026-12-15）联机菜单收口 + 健壮性修复（通知入口修正 / 图库色标兜底 / 冗余清理）
+
+- **联机菜单收口**：首页相机链接菜单只保留「连接 N 相机」；C（佳能）、S（索尼）联机实现保留在代码内、入口暂不外露（放开对应注释即可恢复）；F（富士）、P（松下）尚无实现的占位项与随之成为死代码的 `CameraBrandItem` 一并删除。`CameraLinkScreen` 的 CANON/SONY 分流屏保留未动。
+- **通知入口修正**：`TetherService` 前台通知的 PendingIntent 原先用 applicationId（`com.spektralabcam.android.MainActivity`）拼组件名，与实际 namespace 包名 `com.spektralab.android.MainActivity` 不符，点击联机 / 自动冲印通知回不到应用；改为与 `ExportService` / `RenderHostService` / `ExportNotification` 一致的 namespace 组件名。
+- **图库色标兜底**：`PhotoLabel.fromId` 遇到库里非枚举的脏值原先直接 `error("UNSUPPORTED_PHOTO_LABEL")`，会让整页图库 / 相册列表崩；对齐 `PhotoSortOrder.fromId` 的口径，未知值退回默认 `NONE`，脏数据不再拖垮列表。
+- **冗余清理**：`TheiaRoot` 删除一行重复的 `kotlinx.coroutines.launch` 导入。
+- **审计结论**：逐条复核任务队列、DB 游标关闭、导入 / 自动冲印 drain、单张 / 重试 / 联系表导出三链路的状态标志 finally 复位、导出与联机后台服务容错、尼康心跳 / 面板轮询协程——均有界、可取消、异常兜底，未发现新的确定性死锁或进程崩溃点。
+- **改动文件**：`feature/home/HomeScreen.kt`、`data/tether/TetherService.kt`、`core/model/PhotoOrganization.kt`、`app/TheiaRoot.kt`、`app/build.gradle.kts`：versionCode 1093→**1094**，versionName 1.4.74→**1.4.75**。
+- **编译**：`gradle :app:assembleRelease --offline` BUILD SUCCESSFUL。干净包 53,676,787 B，SHA-256 `CA27CECBF71EA4DC4676C4FBD58FBEFDAD4BB5D00B6083E2E552A0F7867B35CE`，arm64-v8a，非 debuggable，证书 SHA-256 `a11fc44c…34b`。归档 `C:\dev\rel\自动冲印\speklabcam-1.4.75-arm64-release-signed.apk`。
+- **挂账**：既有主线挂账保留（0x9206 候选、兜底 Whole Size 16:9、B2-a/B2-b、B3-2/B3-3、拦截后跳空编辑页、marks 未入库补写 / 页签名图标 / 全称 chip）。4 个 presets json 仍未跟踪，提交只走显式路径。
+
 
 

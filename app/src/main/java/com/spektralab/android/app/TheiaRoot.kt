@@ -23,7 +23,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.launch
 import com.spektralab.android.AppRoute
 import com.spektralab.android.data.tether.NikonTether
 import com.spektralab.android.feature.about.AboutScreen
